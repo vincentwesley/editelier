@@ -1,6 +1,7 @@
 // Editelier render passes (D5, D20). Spaces:
 //   source Y'CbCr / R'G'B'  --input transform-->  display-linear Rec.709 (BT.1886, gamma 2.4)
-//   --inverse DRT-->  scene-linear  --grade-->  scene-linear  --DRT-->  display-linear
+//   --inverse DRT (SDR) / inverse OETF-EOTF (HLG, PQ)-->  scene-linear Rec.709 (clip scene, f16)
+//   --grade (Fix -> Look -> Film, D20/D24)-->  scene-linear  --DRT-->  display-linear (clip out)
 //   --compositor (fit, titles)-->  canvas (display-linear, f16)  --output-->  Rec.709 code values.
 // SDR sources keep their code values through a neutral grade (A-COL-01).
 // The file is split at `//#name` markers; each module is the common part plus one section.
@@ -51,6 +52,28 @@ fn to_code(l: vec3<f32>) -> vec3<f32> {
     return pow(clamp(l, vec3<f32>(0.0), vec3<f32>(1.0)), vec3<f32>(1.0 / 2.4));
 }
 
+// Display uv -> stored uv for EXIF orientation `o`.
+fn orient_uv(d: vec2<f32>, o: u32) -> vec2<f32> {
+    switch o {
+        case 2u: { return vec2<f32>(1.0 - d.x, d.y); }
+        case 3u: { return 1.0 - d; }
+        case 4u: { return vec2<f32>(d.x, 1.0 - d.y); }
+        case 5u: { return d.yx; }
+        case 6u: { return vec2<f32>(d.y, 1.0 - d.x); }
+        case 7u: { return 1.0 - d.yx; }
+        case 8u: { return vec2<f32>(1.0 - d.y, d.x); }
+        default: { return d; }
+    }
+}
+
+@vertex fn vs_full(@builtin(vertex_index) i: u32) -> VsOut {
+    let p = vec2<f32>(f32((i << 1u) & 2u), f32(i & 2u));
+    var o: VsOut;
+    o.pos = vec4<f32>(p * 2.0 - 1.0, 0.0, 1.0);
+    o.uv = vec2<f32>(p.x, 1.0 - p.y);
+    return o;
+}
+
 //#clip
 struct ClipU {
     // Y'CbCr -> R'G'B' matrix coefficients.
@@ -62,7 +85,8 @@ struct ClipU {
     full_range: f32,
     // 0 = Y'CbCr planes (a = Y, b = CbCr), 1 = R'G'B'A texture (a, straight alpha).
     mode: u32,
-    _pad0: u32,
+    // 0 = SDR (BT.1886 + inverse DRT), 1 = HLG, 2 = PQ (BT.2020 primaries).
+    transfer: u32,
     _pad1: u32,
     _pad2: u32,
 };
@@ -72,18 +96,29 @@ struct ClipU {
 @group(0) @binding(2) var samp: sampler;
 @group(0) @binding(3) var<uniform> clip_u: ClipU;
 
-@vertex fn vs_full(@builtin(vertex_index) i: u32) -> VsOut {
-    let p = vec2<f32>(f32((i << 1u) & 2u), f32(i & 2u));
-    var o: VsOut;
-    o.pos = vec4<f32>(p * 2.0 - 1.0, 0.0, 1.0);
-    o.uv = vec2<f32>(p.x, 1.0 - p.y);
-    return o;
+// HLG inverse OETF (BT.2100): signal -> scene light, 1 = peak.
+fn hlg_inv_oetf(v: vec3<f32>) -> vec3<f32> {
+    let a = 0.17883277;
+    let b = 0.28466892;
+    let c = 0.55991073;
+    let lo = v * v / 3.0;
+    let hi = (exp((v - c) / a) + b) / 12.0;
+    return select(hi, lo, v <= vec3<f32>(0.5));
 }
 
-// Per-clip grade in scene-linear. Fix -> Look -> Film go here, in that fixed order (D20).
-// M1 ships the neutral grade only.
-fn grade(scene: vec3<f32>) -> vec3<f32> {
-    return scene;
+// PQ EOTF (ST 2084): signal -> display light, 1 = 10000 cd/m2.
+fn pq_eotf(v: vec3<f32>) -> vec3<f32> {
+    let p = pow(v, vec3<f32>(1.0 / 78.84375));
+    return pow(max(p - 0.8359375, vec3<f32>(0.0)) / (18.8515625 - 18.6875 * p), vec3<f32>(1.0 / 0.1593017578125));
+}
+
+// Linear BT.2020 -> linear Rec.709 primaries (HDR sources).
+fn bt2020_to_709(c: vec3<f32>) -> vec3<f32> {
+    return vec3<f32>(
+        dot(vec3<f32>(1.6605, -0.5876, -0.0728), c),
+        dot(vec3<f32>(-0.1246, 1.1329, -0.0083), c),
+        dot(vec3<f32>(-0.0182, -0.1006, 1.1187), c),
+    );
 }
 
 fn ycbcr_to_rgb(y: f32, cb: f32, cr: f32) -> vec3<f32> {
@@ -96,7 +131,7 @@ fn ycbcr_to_rgb(y: f32, cb: f32, cr: f32) -> vec3<f32> {
     return vec3<f32>(r, g, b);
 }
 
-// Clip pass, at source size: source -> input transform -> inverse DRT -> grade -> DRT.
+// Input pass, at source size: source -> input transform -> scene-linear, straight alpha.
 @fragment fn fs_clip(in: VsOut) -> @location(0) vec4<f32> {
     let a = textureSample(tex_a, samp, in.uv);
     let b = textureSample(tex_b, samp, in.uv);
@@ -113,9 +148,17 @@ fn ycbcr_to_rgb(y: f32, cb: f32, cr: f32) -> vec3<f32> {
             code = ycbcr_to_rgb((yc - 16.0) / 219.0, (cc.r - 128.0) / 224.0, (cc.g - 128.0) / 224.0);
         }
     }
-    let out = drt(grade(inverse_drt(to_display_linear(code))));
-    // Straight alpha in, premultiplied out (the compositor blends premultiplied).
-    return vec4<f32>(out * alpha, alpha);
+    var scene: vec3<f32>;
+    if (clip_u.transfer == 1u) {
+        // HLG reference white (75 % signal, BT.2408) -> 1.
+        scene = max(bt2020_to_709(hlg_inv_oetf(max(code, vec3<f32>(0.0)))), vec3<f32>(0.0)) / 0.26502;
+    } else if (clip_u.transfer == 2u) {
+        // PQ reference white 203 cd/m2 (BT.2408) -> 1.
+        scene = max(bt2020_to_709(pq_eotf(clamp(code, vec3<f32>(0.0), vec3<f32>(1.0)))), vec3<f32>(0.0)) * (10000.0 / 203.0);
+    } else {
+        scene = inverse_drt(to_display_linear(code));
+    }
+    return vec4<f32>(scene, alpha);
 }
 
 //#quad
@@ -136,20 +179,6 @@ struct QuadU {
 @group(0) @binding(0) var quad_tex: texture_2d<f32>;
 @group(0) @binding(1) var quad_samp: sampler;
 @group(0) @binding(2) var<uniform> quad_u: QuadU;
-
-// Display uv -> stored uv for EXIF orientation `o`.
-fn orient_uv(d: vec2<f32>, o: u32) -> vec2<f32> {
-    switch o {
-        case 2u: { return vec2<f32>(1.0 - d.x, d.y); }
-        case 3u: { return 1.0 - d; }
-        case 4u: { return vec2<f32>(d.x, 1.0 - d.y); }
-        case 5u: { return d.yx; }
-        case 6u: { return vec2<f32>(d.y, 1.0 - d.x); }
-        case 7u: { return 1.0 - d.yx; }
-        case 8u: { return vec2<f32>(1.0 - d.y, d.x); }
-        default: { return d; }
-    }
-}
 
 @vertex fn vs_quad(@builtin(vertex_index) i: u32) -> VsOut {
     var corners = array<vec2<f32>, 6>(
@@ -241,4 +270,320 @@ fn byte(v: f32) -> u32 {
         uv_word = uv_word | (cb << (16u * pair)) | (cr << (16u * pair + 8u));
     }
     nv_out[(nv_u.pitch * (h + id.y) + x0) / 4u] = uv_word;
+}
+
+//#grade
+// Per-clip grade, one fused pass (D20, D24): scene-linear -> Fix -> Look -> Film -> DRT -> output
+// code-value ops -> display-linear, premultiplied. Built from a core `ResolvedGrade` (grade.rs).
+struct GradeU {
+    // Fix: 2^EV x white balance (CAT02 von Kries), rows.
+    m0: vec4<f32>,
+    m1: vec4<f32>,
+    m2: vec4<f32>,
+    // contrast, pivot (ACEScct), toe, shoulder.
+    tone: vec4<f32>,
+    // sat, vibrance, skin protect, halation threshold (scene-linear luminance).
+    col: vec4<f32>,
+    // Oklab a/b offsets: shadows (xy), highlights (zw).
+    split: vec4<f32>,
+    // split balance, display aspect, -, -.
+    split2: vec4<f32>,
+    // mono weights (rgb), -.
+    mixw: vec4<f32>,
+    // black lift rgb, white cap (output code values, 0..1).
+    lift: vec4<f32>,
+    // halation, bloom, grain, grain size (output pixels).
+    film: vec4<f32>,
+    // vignette, matte aspect, -, before/after split (display x; left of it is the source).
+    film2: vec4<f32>,
+    // per band: hue shift (deg), sat, lum, centre hue (deg).
+    bands: array<vec4<f32>, 8>,
+    // flag bits, frame index, inverse orientation code, -.
+    flags: vec4<u32>,
+};
+
+const F_FIX: u32 = 1u;
+const F_LOOK: u32 = 2u;
+const F_GLOW: u32 = 4u;
+const F_VIGNETTE: u32 = 8u;
+const F_LIFT: u32 = 16u;
+const F_GRAIN: u32 = 32u;
+const F_MATTE: u32 = 64u;
+const F_MONO: u32 = 128u;
+
+@group(0) @binding(0) var g_src: texture_2d<f32>;
+@group(0) @binding(1) var g_samp: sampler;
+@group(0) @binding(2) var<uniform> gu: GradeU;
+@group(0) @binding(3) var g_glow: texture_2d<f32>;
+
+fn fix(c: vec3<f32>) -> vec3<f32> {
+    return vec3<f32>(dot(gu.m0.xyz, c), dot(gu.m1.xyz, c), dot(gu.m2.xyz, c));
+}
+
+fn luma709(c: vec3<f32>) -> f32 {
+    return dot(vec3<f32>(0.2126, 0.7152, 0.0722), c);
+}
+
+// ACEScct (Academy S-2016-001, Apache-2.0; see THIRD_PARTY_NOTICES.md): linear <-> log grading
+// space.
+fn lin_to_cct(x: vec3<f32>) -> vec3<f32> {
+    let lo = 10.5402377416545 * x + 0.0729055341958355;
+    let hi = (log2(max(x, vec3<f32>(1e-10))) + 9.72) / 17.52;
+    return select(hi, lo, x <= vec3<f32>(0.0078125));
+}
+
+fn cct_to_lin(y: vec3<f32>) -> vec3<f32> {
+    let lo = (y - 0.0729055341958355) / 10.5402377416545;
+    let hi = exp2(min(y, vec3<f32>(1.468)) * 17.52 - 9.72);
+    return select(hi, lo, y <= vec3<f32>(0.155251141552511));
+}
+
+// Oklab (Bjorn Ottosson's published matrices), from linear Rec.709.
+fn cbrt3(v: vec3<f32>) -> vec3<f32> {
+    return sign(v) * pow(abs(v), vec3<f32>(1.0 / 3.0));
+}
+
+fn to_oklab(c: vec3<f32>) -> vec3<f32> {
+    let lms = cbrt3(vec3<f32>(
+        dot(vec3<f32>(0.4122214708, 0.5363325363, 0.0514459929), c),
+        dot(vec3<f32>(0.2119034982, 0.6806995451, 0.1073969566), c),
+        dot(vec3<f32>(0.0883024619, 0.2817188376, 0.6299787005), c),
+    ));
+    return vec3<f32>(
+        dot(vec3<f32>(0.2104542553, 0.7936177850, -0.0040720468), lms),
+        dot(vec3<f32>(1.9779984951, -2.4285922050, 0.4505937099), lms),
+        dot(vec3<f32>(0.0259040371, 0.7827717662, -0.8086757660), lms),
+    );
+}
+
+fn from_oklab(lab: vec3<f32>) -> vec3<f32> {
+    let l = vec3<f32>(
+        dot(vec3<f32>(1.0, 0.3963377774, 0.2158037573), lab),
+        dot(vec3<f32>(1.0, -0.1055613458, -0.0638541728), lab),
+        dot(vec3<f32>(1.0, -0.0894841775, -1.2914855480), lab),
+    );
+    let lms = l * l * l;
+    return vec3<f32>(
+        dot(vec3<f32>(4.0767416621, -3.3077115913, 0.2309699292), lms),
+        dot(vec3<f32>(-1.2684380046, 2.6097574011, -0.3413193965), lms),
+        dot(vec3<f32>(-0.0041960863, -0.7034186147, 1.7076147010), lms),
+    );
+}
+
+// Soft skin qualifier in OKLCh (R06 4.2): hue 55 +-25 deg feathered, chroma 0.02-0.15, not
+// near black or far above white (scene-linear L).
+fn skin_mask(l: f32, c: f32, h: f32) -> f32 {
+    let dh = abs((h + 485.0) % 360.0 - 180.0);
+    let wh = 1.0 - smoothstep(15.0, 35.0, dh);
+    let wc = smoothstep(0.01, 0.03, c) * (1.0 - smoothstep(0.13, 0.18, c));
+    let wl = smoothstep(0.1, 0.25, l) * (1.0 - smoothstep(1.4, 1.8, l));
+    return wh * wc * wl;
+}
+
+// The 8 hue bands, smoothly interpolated between neighbouring centres (periodic).
+fn band_at(h: f32) -> vec3<f32> {
+    var i = 7u;
+    for (var k = 0u; k < 8u; k++) {
+        if (h >= gu.bands[k].w) {
+            i = k;
+        }
+    }
+    let j = (i + 1u) % 8u;
+    let h0 = gu.bands[i].w;
+    var h1 = gu.bands[j].w;
+    if (j == 0u) {
+        h1 += 360.0;
+    }
+    var hh = h;
+    if (hh < h0) {
+        hh += 360.0;
+    }
+    let t = smoothstep(0.0, 1.0, (hh - h0) / (h1 - h0));
+    return mix(gu.bands[i].xyz, gu.bands[j].xyz, t);
+}
+
+// Tone in ACEScct: contrast around the pivot, then toe (below) / shoulder (above) as
+// d * e^(k s d), clamped where it would stop being monotonic.
+fn tone(x: vec3<f32>) -> vec3<f32> {
+    let p = gu.tone.y;
+    var d = (lin_to_cct(x) - p) * gu.tone.x;
+    let s = select(vec3<f32>(-gu.tone.z), vec3<f32>(gu.tone.w), d > vec3<f32>(0.0));
+    d = d * exp(max(s * 1.5 * d, vec3<f32>(-0.9)));
+    return max(cct_to_lin(p + d), vec3<f32>(0.0));
+}
+
+fn look(lin_in: vec3<f32>) -> vec3<f32> {
+    // Half per channel (film-like, contrast adds saturation), half on luminance (ratio and hue
+    // preserving), so a contrasty look doesn't also push skin and reds far past its own sat.
+    let y_in = max(luma709(lin_in), 1e-6);
+    let lin = mix(tone(lin_in), lin_in * (tone(vec3<f32>(y_in)).x / y_in), 0.5);
+
+    // Colour in OKLCh.
+    let lab = to_oklab(lin);
+    var l = lab.x;
+    var c = length(lab.yz);
+    var h = degrees(atan2(lab.z, lab.y));
+    h = select(h, h + 360.0, h < 0.0);
+    let skin = skin_mask(l, c, h);
+    let keep = 1.0 - skin * gu.col.z;
+    let band = band_at(h);
+    l *= 1.0 + band.z * 0.6 * smoothstep(0.0, 0.15, c);
+    h += band.x * keep;
+    var gain = 1.0 + (gu.col.x * band.y - 1.0) * keep;
+    if ((gu.flags.x & F_MONO) != 0u) {
+        // A mono look's saturation is not a push to protect: skin goes grey with the rest.
+        gain = gu.col.x * (1.0 + (band.y - 1.0) * keep);
+        let lm = cbrt3(vec3<f32>(dot(gu.mixw.xyz, lin))).x;
+        l = mix(lm, l, clamp(gu.col.x, 0.0, 1.0));
+    }
+    c *= max(gain, 0.0);
+    c *= max(1.0 + gu.col.y * max(1.0 - c / 0.3, 0.0) * (1.0 - skin), 0.0);
+    // Split tone: Oklab offsets weighted by luminance; balance moves the crossover.
+    let x = 0.6 + 0.3 * gu.split2.x;
+    let wh = smoothstep(x - 0.35, x + 0.35, l);
+    let ws = (1.0 - wh) * smoothstep(0.0, 0.2, l);
+    let hr = radians(h);
+    // A tint on low-chroma skin turns its hue far more than a band shift does: protect it twice.
+    let ab = c * vec2<f32>(cos(hr), sin(hr)) + (gu.split.xy * ws + gu.split.zw * wh) * keep * keep;
+    var rgb = from_oklab(vec3<f32>(l, ab));
+    // Out of gamut: pull toward the pixel's luminance until no channel is negative.
+    let y = max(luma709(rgb), 0.0);
+    let lo = min(rgb.r, min(rgb.g, rgb.b));
+    if (lo < 0.0) {
+        rgb = y + (rgb - y) * (y / max(y - lo, 1e-6));
+    }
+    return max(rgb, vec3<f32>(0.0));
+}
+
+// Soft-knee energy above the halation/bloom threshold.
+fn glow_energy(l: f32) -> f32 {
+    let t = gu.col.w;
+    let k = 0.5 * t;
+    let q = clamp(l - t + k, 0.0, 2.0 * k);
+    return max(q * q / (4.0 * k), l - t);
+}
+
+// PCG3D hash -> [0, 1).
+fn hash3(v0: vec3<u32>) -> vec3<f32> {
+    var v = v0 * 1664525u + 1013904223u;
+    v.x += v.y * v.z;
+    v.y += v.z * v.x;
+    v.z += v.x * v.y;
+    v = v ^ (v >> vec3<u32>(16u));
+    v.x += v.y * v.z;
+    v.y += v.z * v.x;
+    v.z += v.x * v.y;
+    return vec3<f32>(v >> vec3<u32>(8u)) / 16777216.0;
+}
+
+// Value noise in [-1, 1]: x = shared (luminance) grain, yzw = per channel.
+fn grain_noise(px: vec2<f32>) -> vec4<f32> {
+    let q = px / gu.film.w;
+    let i = floor(q);
+    let f = q - i;
+    let u = f * f * (3.0 - 2.0 * f);
+    let base = vec2<i32>(i);
+    var acc = vec4<f32>(0.0);
+    for (var k = 0u; k < 4u; k++) {
+        let o = vec2<i32>(i32(k & 1u), i32(k >> 1u));
+        let cell = vec2<u32>(base + o);
+        // Shared part = the mean of three uniforms, per channel = each one's deviation from it.
+        let a = hash3(vec3<u32>(cell, gu.flags.y)) * 2.0 - 1.0;
+        let m = (a.x + a.y + a.z) / 3.0;
+        let n = vec4<f32>(m * 1.7, a - m);
+        let w = select(1.0 - u.x, u.x, o.x == 1) * select(1.0 - u.y, u.y, o.y == 1);
+        acc += n * w;
+    }
+    return acc;
+}
+
+@fragment fn fs_grade(in: VsOut) -> @location(0) vec4<f32> {
+    let src = textureSample(g_src, g_samp, in.uv);
+    let glow = textureSample(g_glow, g_samp, in.uv);
+    let f = gu.flags.x;
+    let duv = orient_uv(in.uv, gu.flags.z);
+    if (duv.x < gu.film2.w) {
+        return vec4<f32>(drt(src.rgb) * src.a, src.a);
+    }
+    var lin = src.rgb;
+    if ((f & F_FIX) != 0u) {
+        lin = fix(lin);
+    }
+    let fixed = lin;
+    if ((f & F_LOOK) != 0u) {
+        lin = look(lin);
+    }
+    if ((f & F_GLOW) != 0u) {
+        // Halation only outside the bright source (an edge effect), red -> orange as it builds.
+        let inside = clamp(glow_energy(luma709(fixed)), 0.0, 1.0);
+        let hal = glow.a * (1.0 - inside);
+        let tint = mix(vec3<f32>(1.0, 0.16, 0.04), vec3<f32>(1.0, 0.45, 0.12), clamp(hal, 0.0, 1.0));
+        lin += gu.film.x * 0.8 * hal * tint + gu.film.y * 0.6 * glow.rgb;
+    }
+    if ((f & F_VIGNETTE) != 0u) {
+        let q = (duv - 0.5) * 2.0;
+        let r2 = dot(q, q) * 0.5;
+        lin *= exp2(-gu.film2.x * 2.5 * r2 * r2);
+    }
+    var out = drt(lin);
+    if ((f & (F_LIFT | F_GRAIN)) != 0u) {
+        var code = to_code(out);
+        if ((f & F_LIFT) != 0u) {
+            code = gu.lift.xyz + code * (gu.lift.w - gu.lift.xyz);
+        }
+        if ((f & F_GRAIN) != 0u) {
+            // Luminance-weighted (peak in the mids), mostly shared across channels.
+            let n = grain_noise(in.pos.xy);
+            let y = luma709(code);
+            let amp = gu.film.z * 0.07 * (0.15 + 3.4 * y * (1.0 - y));
+            code += amp * (n.x + 0.3 * n.yzw);
+        }
+        out = to_display_linear(clamp(code, vec3<f32>(0.0), vec3<f32>(1.0)));
+    }
+    if ((f & F_MATTE) != 0u) {
+        let a = gu.split2.y;
+        let m = gu.film2.y;
+        let bar = select(abs(duv.x - 0.5) * 2.0 > m / a, abs(duv.y - 0.5) * 2.0 > a / m, m > a);
+        if (bar) {
+            out = vec3<f32>(0.0);
+        }
+    }
+    return vec4<f32>(out * src.a, src.a);
+}
+
+// Glow pyramid (halation and bloom share it): prefilter (4x4 box) at 1/2, box down to 1/32, tent
+// up with a blend constant (the radius), all scene-linear. rgb = bloom energy, a = halation mask.
+@fragment fn fs_prefilter(in: VsOut) -> @location(0) vec4<f32> {
+    let t = 1.0 / vec2<f32>(textureDimensions(g_src));
+    var acc = vec4<f32>(0.0);
+    for (var k = 0u; k < 4u; k++) {
+        let o = vec2<f32>(f32(k & 1u), f32(k >> 1u)) * 2.0 - 1.0;
+        let c = fix(textureSampleLevel(g_src, g_samp, in.uv + o * t, 0.0).rgb);
+        let l = luma709(c);
+        let e = glow_energy(l);
+        acc += vec4<f32>(c * (e / max(l, 1e-4)), e);
+    }
+    return acc * 0.25;
+}
+
+@fragment fn fs_down(in: VsOut) -> @location(0) vec4<f32> {
+    let t = 1.0 / vec2<f32>(textureDimensions(g_src));
+    var acc = vec4<f32>(0.0);
+    for (var k = 0u; k < 4u; k++) {
+        let o = vec2<f32>(f32(k & 1u), f32(k >> 1u)) * 2.0 - 1.0;
+        acc += textureSampleLevel(g_src, g_samp, in.uv + o * t, 0.0);
+    }
+    return acc * 0.25;
+}
+
+@fragment fn fs_up(in: VsOut) -> @location(0) vec4<f32> {
+    let t = 1.0 / vec2<f32>(textureDimensions(g_src));
+    var acc = vec4<f32>(0.0);
+    for (var y = -1; y <= 1; y++) {
+        for (var x = -1; x <= 1; x++) {
+            let w = f32((2 - abs(x)) * (2 - abs(y)));
+            acc += w * textureSampleLevel(g_src, g_samp, in.uv + vec2<f32>(f32(x), f32(y)) * t, 0.0);
+        }
+    }
+    return acc / 16.0;
 }

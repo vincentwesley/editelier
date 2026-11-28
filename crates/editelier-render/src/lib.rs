@@ -1,6 +1,6 @@
 //! Editelier's wgpu renderer (D5, D20): imports decoded frames, converts tagged Y'CbCr to RGB,
-//! runs the per-clip stage (input transform → inverse DRT → grade → DRT) into a display-linear
-//! f16 clip texture, composites the canvas (fit/fill, titles) and writes outputs: Rec.709 code
+//! runs the per-clip stage (input transform → scene-linear, then the fused grade pass: Fix → Look
+//! → Film → DRT, D24) into a display-linear f16 clip texture, composites the canvas (fit/fill, titles) and writes outputs: Rec.709 code
 //! values for the preview surface or an RGBA8 readback, and NV12 BT.709 limited for export.
 //!
 //! The device is the caller's: the preview creates one for its surface and shares it, export and
@@ -10,19 +10,21 @@
 //! copy through [`Interop`] (shared NT-handle NV12 textures + two shared fences, same adapter);
 //! CPU frames ([`Pixels::Nv12`] etc.) remain the fallback when interop isn't available.
 
+mod grade;
 #[cfg(windows)]
 mod interop;
 mod orient;
 mod quality;
 mod text;
 
+pub use grade::BeforeAfter;
 #[cfg(windows)]
 pub use interop::{GpuImage, Interop, Nv12Frame};
 pub use orient::Orient;
 pub use quality::ssim;
 pub use text::Fonts;
 
-use editelier_core::TitleClip;
+use editelier_core::{Film, Fix, LookParams, ResolvedGrade, TitleClip};
 use std::fmt;
 use text::TitleCache;
 
@@ -51,10 +53,12 @@ pub struct Gpu {
 
 impl Gpu {
     /// Features the renderer uses when the adapter has them (P010 needs 16-bit norm textures,
-    /// zero-copy decode NV12 textures).
+    /// zero-copy decode NV12 textures, grade timing timestamp queries).
     pub fn wanted_features(adapter: &wgpu::Adapter) -> wgpu::Features {
         adapter.features()
-            & (wgpu::Features::TEXTURE_FORMAT_16BIT_NORM | wgpu::Features::TEXTURE_FORMAT_NV12)
+            & (wgpu::Features::TEXTURE_FORMAT_16BIT_NORM
+                | wgpu::Features::TEXTURE_FORMAT_NV12
+                | wgpu::Features::TIMESTAMP_QUERY)
     }
 
     /// DX12 device on the high-performance adapter (any DX12 adapter can present to an HWND).
@@ -101,11 +105,22 @@ impl Matrix {
     }
 }
 
-/// How to read a source's Y'CbCr: matrix and range.
+/// Transfer function of a source (D20): SDR goes through the inverse DRT; HLG and PQ (BT.2020
+/// primaries) go to scene-linear through their inverse OETF / EOTF.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Transfer {
+    #[default]
+    Sdr,
+    Hlg,
+    Pq,
+}
+
+/// How to read a source's Y'CbCr: matrix, range and transfer.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct SourceColor {
     pub matrix: Matrix,
     pub full_range: bool,
+    pub transfer: Transfer,
 }
 
 impl SourceColor {
@@ -121,7 +136,19 @@ impl SourceColor {
         SourceColor {
             matrix,
             full_range: matches!(range, Some("pc" | "full" | "jpeg")),
+            transfer: Transfer::Sdr,
         }
+    }
+
+    /// With the transfer from an FFmpeg `color_transfer` tag (`arib-std-b67` HLG, `smpte2084`
+    /// PQ; anything else is SDR).
+    pub fn with_transfer(self, tag: Option<&str>) -> Self {
+        let transfer = match tag {
+            Some("arib-std-b67") => Transfer::Hlg,
+            Some("smpte2084") => Transfer::Pq,
+            _ => Transfer::Sdr,
+        };
+        SourceColor { transfer, ..self }
     }
 }
 
@@ -246,7 +273,40 @@ struct Clip {
     kind: u8,
     a: wgpu::Texture,
     b: wgpu::Texture,
+    /// Scene-linear, straight alpha: the input pass output, what the grade reads.
+    scene: wgpu::Texture,
+    /// Display-linear, premultiplied: the graded clip the compositor draws.
     out: wgpu::Texture,
+    hdr: bool,
+}
+
+/// The fused grade pass and its glow pyramid passes.
+struct GradePipes {
+    grade: wgpu::RenderPipeline,
+    prefilter: wgpu::RenderPipeline,
+    down: wgpu::RenderPipeline,
+    up: wgpu::RenderPipeline,
+}
+
+/// GPU timestamps around the clip grade (A-COL-05, preview stats).
+struct GradeTimer {
+    queries: wgpu::QuerySet,
+    resolve: wgpu::Buffer,
+    read: wgpu::Buffer,
+    pending: bool,
+}
+
+/// Glow pyramid levels 1/2 .. 1/32 of a grade target size (as bit shifts).
+const GLOW_LEVELS: std::ops::RangeInclusive<u32> = 1..=5;
+
+/// A neutral resolved grade (identity look, no film).
+pub fn neutral_grade() -> ResolvedGrade {
+    ResolvedGrade {
+        fix: Fix::default(),
+        look: LookParams::default(),
+        film: Film::default(),
+        skin_protect: 0.7,
+    }
 }
 
 /// One renderer per output (preview or an export job). Holds the current clip frame, the canvas
@@ -254,6 +314,14 @@ struct Clip {
 pub struct Renderer {
     gpu: Gpu,
     clip_pipe: wgpu::RenderPipeline,
+    grade_pipes: GradePipes,
+    grade: ResolvedGrade,
+    frame: u64,
+    bypass: BeforeAfter,
+    /// The grade, bypass or frame index changed since the clip was last graded.
+    regrade: bool,
+    pyramids: Vec<((u32, u32), Vec<wgpu::Texture>)>,
+    timer: Option<GradeTimer>,
     quad_pipe: wgpu::RenderPipeline,
     out_pipes: Vec<(wgpu::TextureFormat, wgpu::RenderPipeline)>,
     nv12_pipe: wgpu::ComputePipeline,
@@ -273,6 +341,7 @@ impl Renderer {
     pub fn new(gpu: &Gpu, fonts: Fonts) -> Self {
         let device = &gpu.device;
         let clip_mod = shader(device, "clip");
+        let grade_mod = shader(device, "grade");
         let quad_module = shader(device, "quad");
         let nv_mod = shader(device, "nv12");
         let target = |format, blend| {
@@ -311,6 +380,43 @@ impl Renderer {
             "fs_clip",
             &target(CANVAS_FORMAT, None),
         );
+        let glow_blend = wgpu::BlendComponent {
+            src_factor: wgpu::BlendFactor::Constant,
+            dst_factor: wgpu::BlendFactor::OneMinusConstant,
+            operation: wgpu::BlendOperation::Add,
+        };
+        let grade_pipes = GradePipes {
+            grade: render(
+                &grade_mod,
+                "vs_full",
+                "fs_grade",
+                &target(CANVAS_FORMAT, None),
+            ),
+            prefilter: render(
+                &grade_mod,
+                "vs_full",
+                "fs_prefilter",
+                &target(CANVAS_FORMAT, None),
+            ),
+            down: render(
+                &grade_mod,
+                "vs_full",
+                "fs_down",
+                &target(CANVAS_FORMAT, None),
+            ),
+            up: render(
+                &grade_mod,
+                "vs_full",
+                "fs_up",
+                &target(
+                    CANVAS_FORMAT,
+                    Some(wgpu::BlendState {
+                        color: glow_blend,
+                        alpha: glow_blend,
+                    }),
+                ),
+            ),
+        };
         let quad_pipe = render(
             &quad_module,
             "vs_quad",
@@ -344,6 +450,41 @@ impl Renderer {
         Renderer {
             gpu: gpu.clone(),
             clip_pipe,
+            grade_pipes,
+            grade: neutral_grade(),
+            frame: 0,
+            bypass: BeforeAfter::Off,
+            regrade: false,
+            pyramids: Vec::new(),
+            timer: device
+                .features()
+                .contains(wgpu::Features::TIMESTAMP_QUERY)
+                .then(|| {
+                    let buf = |label, usage| {
+                        device.create_buffer(&wgpu::BufferDescriptor {
+                            label: Some(label),
+                            size: 16,
+                            usage,
+                            mapped_at_creation: false,
+                        })
+                    };
+                    GradeTimer {
+                        queries: device.create_query_set(&wgpu::QuerySetDescriptor {
+                            label: Some("grade-time"),
+                            ty: wgpu::QueryType::Timestamp,
+                            count: 2,
+                        }),
+                        resolve: buf(
+                            "grade-time",
+                            wgpu::BufferUsages::QUERY_RESOLVE | wgpu::BufferUsages::COPY_SRC,
+                        ),
+                        read: buf(
+                            "grade-time-read",
+                            wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
+                        ),
+                        pending: false,
+                    }
+                }),
             quad_pipe,
             out_pipes: Vec::new(),
             nv12_pipe,
@@ -448,6 +589,14 @@ impl Renderer {
                 kind,
                 a: texture(device, "clip-a", a_size, fa, usage),
                 b: texture(device, "clip-b", b_size, fb, usage),
+                scene: texture(
+                    device,
+                    "clip-scene",
+                    (w, h),
+                    CANVAS_FORMAT,
+                    wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
+                ),
+                hdr: false,
                 out: texture(
                     device,
                     "clip-out",
@@ -457,6 +606,8 @@ impl Renderer {
                 ),
             });
         }
+        let clip = self.clip.as_mut().expect("clip set above");
+        clip.hdr = f.color.transfer != Transfer::Sdr && kind != 2;
         let clip = self.clip.as_ref().expect("clip set above");
         if let Some((data, stride)) = cpu {
             let write = |t: &wgpu::Texture, offset: usize, size: (u32, u32)| {
@@ -487,7 +638,13 @@ impl Renderer {
         }
         let (kr, kb) = f.color.matrix.kr_kb();
         let mut u = floats(&[kr, kb, code_scale, f.color.full_range as u32 as f32]);
-        u.extend(words(&[(kind == 2) as u32, 0, 0, 0]));
+        let transfer = match f.color.transfer {
+            _ if kind == 2 => 0,
+            Transfer::Sdr => 0,
+            Transfer::Hlg => 1,
+            Transfer::Pq => 2,
+        };
+        u.extend(words(&[(kind == 2) as u32, transfer, 0, 0]));
         let ubuf = uniform(device, &u);
         let (a_view, b_view) = match f.pixels {
             #[cfg(windows)]
@@ -519,12 +676,14 @@ impl Renderer {
         });
         let mut enc = device.create_command_encoder(&Default::default());
         {
-            let out = Self::view(&clip.out);
-            let mut pass = begin(&mut enc, &out, Some(wgpu::Color::TRANSPARENT));
+            let scene = Self::view(&clip.scene);
+            let mut pass = begin(&mut enc, &scene, Some(wgpu::Color::TRANSPARENT));
             pass.set_pipeline(&self.clip_pipe);
             pass.set_bind_group(0, &bind, &[]);
             pass.draw(0..3, 0..1);
         }
+        self.orient = f.orient;
+        self.encode_clip_grade(&mut enc);
         match f.pixels {
             #[cfg(windows)]
             Pixels::Gpu(img) => img.submit(enc.finish())?,
@@ -532,9 +691,292 @@ impl Renderer {
                 self.gpu.queue.submit([enc.finish()]);
             }
         }
-        self.orient = f.orient;
         self.show_clip = true;
         Ok(())
+    }
+
+    /// The grade the next frames are drawn with (D24) and the frame index that seeds the grain
+    /// (deterministic exports). Takes effect on the next [`upload`](Self::upload), or on the next
+    /// [`compose`](Self::compose) for the frame already shown (no new upload needed).
+    pub fn set_grade(&mut self, grade: &ResolvedGrade, frame_index: u64) {
+        if *grade != self.grade || frame_index != self.frame {
+            self.grade = grade.clone();
+            self.frame = frame_index;
+            self.regrade = true;
+        }
+    }
+
+    /// Before/after view (hold `\` = [`BeforeAfter::Full`], the split line = `SplitAt`).
+    pub fn set_bypass(&mut self, bypass: BeforeAfter) {
+        if bypass != self.bypass {
+            self.bypass = bypass;
+            self.regrade = true;
+        }
+    }
+
+    fn grade_target(&self, clip: &Clip, split: BeforeAfter) -> grade::Target {
+        let (w, h) = self.orient.size(clip.size);
+        grade::Target {
+            frame: self.frame,
+            hdr: clip.hdr,
+            orient_inv: self.orient.inverse_code(),
+            aspect: w as f32 / h as f32,
+            split,
+        }
+    }
+
+    /// Records the grade of the current clip's scene texture into its out texture.
+    fn encode_clip_grade(&mut self, enc: &mut wgpu::CommandEncoder) {
+        let Some(clip) = &self.clip else { return };
+        let t = self.grade_target(clip, self.bypass);
+        let (scene, out) = (Self::view(&clip.scene), clip.out.clone());
+        let g = self.grade.clone();
+        let timer = self.timer.as_ref().map(|t| t.queries.clone());
+        self.encode_grade(enc, &g, &t, &scene, &out, timer.as_ref());
+        if let Some(t) = &mut self.timer {
+            enc.resolve_query_set(&t.queries, 0..2, &t.resolve, 0);
+            enc.copy_buffer_to_buffer(&t.resolve, 0, &t.read, 0, 16);
+            t.pending = true;
+        }
+        self.regrade = false;
+    }
+
+    /// GPU time of the last clip grade (glow pyramid + fused pass) in ms, when the device has
+    /// timestamp queries. Waits for that work to finish.
+    pub fn grade_gpu_ms(&mut self) -> Option<f64> {
+        let t = self.timer.as_mut().filter(|t| t.pending)?;
+        t.pending = false;
+        let read = t.read.clone();
+        let b = self.map(&read).ok()?;
+        let tick = |i: usize| u64::from_le_bytes(b[i * 8..i * 8 + 8].try_into().unwrap());
+        let ns =
+            tick(1).saturating_sub(tick(0)) as f64 * self.gpu.queue.get_timestamp_period() as f64;
+        Some(ns / 1e6)
+    }
+
+    fn pyramid(&mut self, size: (u32, u32)) -> Vec<wgpu::Texture> {
+        if let Some((_, p)) = self.pyramids.iter().find(|(s, _)| *s == size) {
+            return p.clone();
+        }
+        let levels: Vec<_> = GLOW_LEVELS
+            .map(|i| {
+                texture(
+                    &self.gpu.device,
+                    "glow",
+                    (size.0 >> i, size.1 >> i),
+                    CANVAS_FORMAT,
+                    wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
+                )
+            })
+            .collect();
+        // One for the clip size, one for thumbnails.
+        if self.pyramids.len() >= 2 {
+            self.pyramids.remove(0);
+        }
+        self.pyramids.push((size, levels.clone()));
+        levels
+    }
+
+    fn bind(&self, pipe: &wgpu::RenderPipeline, res: &[wgpu::BindingResource]) -> wgpu::BindGroup {
+        let entries: Vec<_> = res
+            .iter()
+            .enumerate()
+            .map(|(i, r)| wgpu::BindGroupEntry {
+                binding: i as u32,
+                resource: r.clone(),
+            })
+            .collect();
+        self.gpu
+            .device
+            .create_bind_group(&wgpu::BindGroupDescriptor {
+                label: None,
+                layout: &pipe.get_bind_group_layout(0),
+                entries: &entries,
+            })
+    }
+
+    /// Records the fused grade of `src` (scene-linear) into `dst`, after the glow
+    /// pyramid when halation or bloom is on (skipped entirely otherwise).
+    fn encode_grade(
+        &mut self,
+        enc: &mut wgpu::CommandEncoder,
+        g: &ResolvedGrade,
+        t: &grade::Target,
+        src: &wgpu::TextureView,
+        dst: &wgpu::Texture,
+        timer: Option<&wgpu::QuerySet>,
+    ) {
+        let stamp = |begin: bool, end: bool| {
+            timer.map(|q| wgpu::RenderPassTimestampWrites {
+                query_set: q,
+                beginning_of_pass_write_index: begin.then_some(0),
+                end_of_pass_write_index: end.then_some(1),
+            })
+        };
+        let size = (dst.width(), dst.height());
+        let dst = &Self::view(dst);
+        let (bytes, flags) = grade::uniform(g, t);
+        let ubuf = uniform(&self.gpu.device, &bytes);
+        let levels = (flags & grade::F_GLOW != 0).then(|| self.pyramid(size));
+        let samp = wgpu::BindingResource::Sampler(&self.linear);
+        let mut glow = Self::view(&self.dummy);
+        if let Some(levels) = levels {
+            let views: Vec<_> = levels.iter().map(Self::view).collect();
+            let p = &self.grade_pipes;
+            let run = |enc: &mut wgpu::CommandEncoder,
+                       pipe: &wgpu::RenderPipeline,
+                       bind: &wgpu::BindGroup,
+                       dst: &wgpu::TextureView,
+                       blend: Option<f64>,
+                       ts| {
+                let mut pass = begin_timed(
+                    enc,
+                    dst,
+                    blend.is_none().then_some(wgpu::Color::TRANSPARENT),
+                    ts,
+                );
+                pass.set_pipeline(pipe);
+                if let Some(b) = blend {
+                    pass.set_blend_constant(wgpu::Color {
+                        r: b,
+                        g: b,
+                        b,
+                        a: b,
+                    });
+                }
+                pass.set_bind_group(0, bind, &[]);
+                pass.draw(0..3, 0..1);
+            };
+            let pre = self.bind(
+                &p.prefilter,
+                &[
+                    wgpu::BindingResource::TextureView(src),
+                    samp.clone(),
+                    ubuf.as_entire_binding(),
+                ],
+            );
+            run(enc, &p.prefilter, &pre, &views[0], None, stamp(true, false));
+            for i in 1..views.len() {
+                let b = self.bind(
+                    &p.down,
+                    &[
+                        wgpu::BindingResource::TextureView(&views[i - 1]),
+                        samp.clone(),
+                    ],
+                );
+                run(enc, &p.down, &b, &views[i], None, None);
+            }
+            let spread = grade::glow_spread(g) as f64;
+            for i in (0..views.len() - 1).rev() {
+                let b = self.bind(
+                    &p.up,
+                    &[
+                        wgpu::BindingResource::TextureView(&views[i + 1]),
+                        samp.clone(),
+                    ],
+                );
+                run(enc, &p.up, &b, &views[i], Some(spread), None);
+            }
+            glow = views[0].clone();
+        }
+        let bind = self.bind(
+            &self.grade_pipes.grade,
+            &[
+                wgpu::BindingResource::TextureView(src),
+                samp,
+                ubuf.as_entire_binding(),
+                wgpu::BindingResource::TextureView(&glow),
+            ],
+        );
+        let ts = stamp(flags & grade::F_GLOW == 0, true);
+        let mut pass = begin_timed(enc, dst, Some(wgpu::Color::TRANSPARENT), ts);
+        pass.set_pipeline(&self.grade_pipes.grade);
+        pass.set_bind_group(0, &bind, &[]);
+        pass.draw(0..3, 0..1);
+    }
+
+    /// Look thumbnails (D24 strip, e.g. 192x108): the current clip frame graded with each of
+    /// `grades`, upright and fitted into `size` (black bars), as tightly packed RGBA8 Rec.709 code
+    /// values. One submission and one readback for all; grain uses the current frame index.
+    pub fn render_thumbnails(
+        &mut self,
+        grades: &[ResolvedGrade],
+        size: (u32, u32),
+    ) -> Result<Vec<Vec<u8>>> {
+        let clip = self
+            .clip
+            .as_ref()
+            .ok_or_else(|| RenderError("no clip frame to thumbnail".into()))?;
+        let (w, h) = (size.0.max(1), size.1.max(1));
+        let shown = self.orient.size(clip.size);
+        let s = (w as f32 / shown.0 as f32).min(h as f32 / shown.1 as f32);
+        let small = |v: u32| ((v as f32 * s).round() as u32).max(1);
+        let gsize = (small(clip.size.0), small(clip.size.1));
+        let t = self.grade_target(clip, BeforeAfter::Off);
+        let scene = Self::view(&clip.scene);
+        let device = self.gpu.device.clone();
+        let graded = texture(
+            &device,
+            "thumb-grade",
+            gsize,
+            CANVAS_FORMAT,
+            wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
+        );
+        let graded_view = Self::view(&graded);
+        let format = wgpu::TextureFormat::Rgba8Unorm;
+        let out = texture(
+            &device,
+            "thumb",
+            (w, h),
+            format,
+            wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
+        );
+        let out_view = Self::view(&out);
+        let row = (w * 4).next_multiple_of(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT);
+        let one = row as u64 * h as u64;
+        let buf = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("thumbs"),
+            size: one * grades.len().max(1) as u64,
+            usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+            mapped_at_creation: false,
+        });
+        let pipe = self.out_pipe(format);
+        let rect = fit_rect(self.orient.size(gsize), (w, h), Fit::Contain);
+        let bind = self.quad_bind(&pipe, &graded_view, &orient::clip_quad(rect, self.orient));
+        let mut enc = device.create_command_encoder(&Default::default());
+        for (i, g) in grades.iter().enumerate() {
+            self.encode_grade(&mut enc, g, &t, &scene, &graded, None);
+            {
+                let mut pass = begin(&mut enc, &out_view, Some(wgpu::Color::BLACK));
+                pass.set_pipeline(&pipe);
+                pass.set_bind_group(0, &bind, &[]);
+                pass.draw(0..6, 0..1);
+            }
+            enc.copy_texture_to_buffer(
+                out.as_image_copy(),
+                wgpu::TexelCopyBufferInfo {
+                    buffer: &buf,
+                    layout: wgpu::TexelCopyBufferLayout {
+                        offset: one * i as u64,
+                        bytes_per_row: Some(row),
+                        rows_per_image: None,
+                    },
+                },
+                out.size(),
+            );
+        }
+        self.gpu.queue.submit([enc.finish()]);
+        let bytes = self.map(&buf)?;
+        Ok(bytes
+            .chunks(one as usize)
+            .take(grades.len())
+            .map(|t| {
+                t.chunks(row as usize)
+                    .flat_map(|r| &r[..w as usize * 4])
+                    .copied()
+                    .collect()
+            })
+            .collect())
     }
 
     /// Show no clip (black canvas under the titles) until the next [`upload`](Self::upload).
@@ -546,6 +988,11 @@ impl Renderer {
     /// units, sizes in project pixels times `title_scale`).
     pub fn compose(&mut self, size: (u32, u32), titles: &[&TitleClip], title_scale: f32) {
         let device = self.gpu.device.clone();
+        if self.regrade && self.clip.is_some() {
+            let mut enc = device.create_command_encoder(&Default::default());
+            self.encode_clip_grade(&mut enc);
+            self.gpu.queue.submit([enc.finish()]);
+        }
         if !self.canvas.as_ref().is_some_and(|c| {
             let s = c.size();
             (s.width, s.height) == size
@@ -555,7 +1002,9 @@ impl Renderer {
                 "canvas",
                 size,
                 CANVAS_FORMAT,
-                wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
+                wgpu::TextureUsages::RENDER_ATTACHMENT
+                    | wgpu::TextureUsages::TEXTURE_BINDING
+                    | wgpu::TextureUsages::COPY_SRC,
             ));
         }
         let mut quads: Vec<(wgpu::TextureView, Vec<u8>)> = Vec::new();
@@ -729,6 +1178,39 @@ impl Renderer {
             .collect())
     }
 
+    /// The canvas as display-linear RGBA f32 (f16 on the GPU): scopes and tests (A-COL-03).
+    pub fn read_linear(&mut self) -> Result<Vec<f32>> {
+        let (w, h) = self.canvas_size()?;
+        let canvas = self.canvas.as_ref().expect("checked by canvas_size");
+        let row = (w * 8).next_multiple_of(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT);
+        let buf = self.gpu.device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("readback-f16"),
+            size: row as u64 * h as u64,
+            usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+            mapped_at_creation: false,
+        });
+        let mut enc = self.gpu.device.create_command_encoder(&Default::default());
+        enc.copy_texture_to_buffer(
+            canvas.as_image_copy(),
+            wgpu::TexelCopyBufferInfo {
+                buffer: &buf,
+                layout: wgpu::TexelCopyBufferLayout {
+                    offset: 0,
+                    bytes_per_row: Some(row),
+                    rows_per_image: None,
+                },
+            },
+            canvas.size(),
+        );
+        self.gpu.queue.submit([enc.finish()]);
+        let bytes = self.map(&buf)?;
+        Ok(bytes
+            .chunks(row as usize)
+            .flat_map(|r| r[..w as usize * 8].chunks(2))
+            .map(|b| f16_to_f32(u16::from_le_bytes([b[0], b[1]])))
+            .collect())
+    }
+
     /// The canvas as tightly packed NV12 (Y then interleaved CbCr), BT.709 limited range.
     /// The canvas width must be a multiple of 4 and the height even.
     pub fn read_nv12(&mut self) -> Result<Vec<u8>> {
@@ -847,12 +1329,38 @@ impl Renderer {
     }
 }
 
+fn f16_to_f32(h: u16) -> f32 {
+    let (s, e, m) = (
+        (h >> 15) as u32,
+        ((h >> 10) & 0x1f) as u32,
+        (h & 0x3ff) as u32,
+    );
+    let bits = match (e, m) {
+        (0, 0) => s << 31,
+        // Subnormal: m * 2^-24.
+        (0, _) => return if s == 1 { -1.0 } else { 1.0 } * m as f32 / 16_777_216.0,
+        (31, _) => (s << 31) | 0x7f80_0000 | (m << 13),
+        _ => (s << 31) | ((e + 112) << 23) | (m << 13),
+    };
+    f32::from_bits(bits)
+}
+
 fn begin<'e>(
     enc: &'e mut wgpu::CommandEncoder,
     view: &wgpu::TextureView,
     clear: Option<wgpu::Color>,
 ) -> wgpu::RenderPass<'e> {
+    begin_timed(enc, view, clear, None)
+}
+
+fn begin_timed<'e>(
+    enc: &'e mut wgpu::CommandEncoder,
+    view: &wgpu::TextureView,
+    clear: Option<wgpu::Color>,
+    timestamp_writes: Option<wgpu::RenderPassTimestampWrites>,
+) -> wgpu::RenderPass<'e> {
     enc.begin_render_pass(&wgpu::RenderPassDescriptor {
+        timestamp_writes,
         label: None,
         color_attachments: &[Some(wgpu::RenderPassColorAttachment {
             view,
@@ -888,6 +1396,20 @@ mod tests {
     }
 
     #[test]
+    fn half_floats_decode() {
+        for (h, f) in [
+            (0x3c00, 1.0),
+            (0xc000, -2.0),
+            (0x3800, 0.5),
+            (0x0001, 5.960_464_5e-8),
+            (0x7bff, 65504.0),
+        ] {
+            assert_eq!(f16_to_f32(h), f, "{h:#x}");
+        }
+        assert!(f16_to_f32(0x7e00).is_nan() && f16_to_f32(0x7c00).is_infinite());
+    }
+
+    #[test]
     fn colour_tags() {
         let c = SourceColor::from_tags(None, None, 480);
         assert_eq!((c.matrix, c.full_range), (Matrix::Bt601, false));
@@ -897,5 +1419,12 @@ mod tests {
             SourceColor::from_tags(Some("bt2020nc"), None, 2160).matrix,
             Matrix::Bt2020
         );
+        let c = SourceColor::from_tags(Some("bt2020nc"), None, 2160);
+        assert_eq!(c.transfer, Transfer::Sdr);
+        assert_eq!(
+            c.with_transfer(Some("arib-std-b67")).transfer,
+            Transfer::Hlg
+        );
+        assert_eq!(c.with_transfer(Some("smpte2084")).transfer, Transfer::Pq);
     }
 }

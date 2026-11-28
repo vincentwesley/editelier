@@ -262,6 +262,11 @@ fn render_loop(
 
         // Picture for the clock time.
         let (t, hit) = engine.display();
+        let p = engine.project();
+        let layers = p.layers_at(t);
+        let frame = p.settings.fps.frame_at(t).max(0) as u64;
+        renderer.set_grade(&crate::engine::grade_at(&p, &layers), frame);
+        renderer.set_bypass(*engine.bypass.lock().unwrap());
         let mut upload = None;
         if let Some((_, pic)) = hit {
             let key = pic.as_ref().map(|(m, f)| (*m, f.key));
@@ -279,8 +284,6 @@ fn render_loop(
                 upload = Some(u0.elapsed());
             }
         }
-        let p = engine.project();
-        let layers = p.layers_at(t);
         let titles: Vec<&TitleClip> = layers
             .iter()
             .filter_map(|l| match l {

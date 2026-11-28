@@ -2,10 +2,10 @@
 //! the same JSON (`{"cmd":"trim_end","id":3,"source_out":...}`), and [`crate::Session`] makes each
 //! one undoable. All times are frame-snapped to the project rate so cuts land on frame boundaries.
 
-use crate::Error;
 use crate::model::{
     Clip, Id, MediaKind, MediaMeta, MediaRef, MusicClip, Project, TitleClip, TitleStyle,
 };
+use crate::{Error, Grade, GradeParts};
 use craft_time::Tick;
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
@@ -117,6 +117,24 @@ pub enum Command {
         id: Id,
         at: Tick,
     },
+    /// Set `parts` of the grade on main-track clips (copy/paste, multi-select). `drag` coalesces
+    /// one strength drag.
+    SetGrade {
+        clips: Vec<Id>,
+        grade: Grade,
+        #[serde(default)]
+        parts: GradeParts,
+        drag: Option<u64>,
+    },
+    /// Set or clear the project look, used by clips with no look and a neutral fix.
+    SetProjectGrade {
+        grade: Option<Grade>,
+        drag: Option<u64>,
+    },
+    /// Copy main-track clip `from`'s grade to every main-track clip.
+    ApplyGradeToAll {
+        from: Id,
+    },
 }
 
 /// Gain range a music clip accepts, in dB.
@@ -145,13 +163,19 @@ impl Command {
             Command::SetCanvas { .. } => "set_canvas",
             Command::SplitTitle { .. } => "split_title",
             Command::SplitMusic { .. } => "split_music",
+            Command::SetGrade { .. } => "set_grade",
+            Command::SetProjectGrade { .. } => "set_project_grade",
+            Command::ApplyGradeToAll { .. } => "apply_grade_to_all",
         }
     }
 
-    /// Drag gesture id, for coalescing trims into one undo step.
+    /// Drag gesture id, for coalescing trims and strength drags into one undo step.
     pub fn drag(&self) -> Option<u64> {
         match self {
-            Command::TrimStart { drag, .. } | Command::TrimEnd { drag, .. } => *drag,
+            Command::TrimStart { drag, .. }
+            | Command::TrimEnd { drag, .. }
+            | Command::SetGrade { drag, .. }
+            | Command::SetProjectGrade { drag, .. } => *drag,
             _ => None,
         }
     }
@@ -201,6 +225,7 @@ impl Command {
                         media: *media,
                         source_in,
                         source_out,
+                        grade: Grade::default(),
                     },
                 );
                 Ok(Some(id))
@@ -474,6 +499,49 @@ impl Command {
                 left.fade_in = left.fade_in.min(left.duration());
                 music.insert(i + 1, right);
                 Ok(Some(rid))
+            }
+            Command::SetGrade {
+                clips,
+                grade,
+                parts,
+                ..
+            } => {
+                if clips.is_empty() {
+                    return Err(Error::Invalid("pick at least one clip to grade"));
+                }
+                grade.validate()?;
+                let at = clips
+                    .iter()
+                    .map(|id| main_index(p, *id))
+                    .collect::<Result<Vec<_>, _>>()?;
+                let main = Arc::make_mut(&mut p.timeline.main);
+                for i in at {
+                    let g = &mut main[i].grade;
+                    match parts {
+                        GradeParts::All => g.clone_from(grade),
+                        GradeParts::Fix => g.fix = grade.fix,
+                        GradeParts::Look => {
+                            g.look.clone_from(&grade.look);
+                            (g.strength, g.skin_protect) = (grade.strength, grade.skin_protect);
+                        }
+                        GradeParts::Film => g.film = grade.film,
+                    }
+                }
+                Ok(None)
+            }
+            Command::SetProjectGrade { grade, .. } => {
+                if let Some(g) = grade {
+                    g.validate()?;
+                }
+                p.timeline.project_grade.clone_from(grade);
+                Ok(None)
+            }
+            Command::ApplyGradeToAll { from } => {
+                let g = p.timeline.main[main_index(p, *from)?].grade.clone();
+                for c in Arc::make_mut(&mut p.timeline.main) {
+                    c.grade.clone_from(&g);
+                }
+                Ok(None)
             }
         }
     }

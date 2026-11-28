@@ -1,0 +1,16 @@
+{
+  "id": "sunlit-film",
+  "name": "Sunlit Film",
+  "blurb": "Bright retro film, blown sun, hot reds.",
+  "version": 1,
+  "params": {
+    "exposure": 0.4,
+    "contrast": 1.35,
+    "shoulder": 0.6,
+    "black_lift": [3, 7, 12],
+    "sat": 0.95,
+    "split": { "sh_hue": 260, "sh_amt": 0.35, "hi_hue": 105, "hi_amt": 0.3 },
+    "bands": [{ "sat": 1.6 }, {}, { "hue_shift": -8, "sat": 1.15 }, {}, {}, { "sat": 0.85 }, {}, {}]
+  },
+  "film": { "halation": 0.5, "halation_radius": 1.0, "bloom": 0.3, "grain": 0.45, "grain_size": 1.6 }
+}

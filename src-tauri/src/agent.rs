@@ -53,7 +53,7 @@ use windows::Win32::UI::WindowsAndMessaging::GetWindowRect;
 use windows::core::{HSTRING, PWSTR};
 
 /// The fixed allow-list. Anything else is "method not found".
-pub const METHODS: [&str; 10] = [
+pub const METHODS: [&str; 13] = [
     "run_command",
     "snapshot",
     "import_media",
@@ -64,6 +64,9 @@ pub const METHODS: [&str; 10] = [
     "export_start",
     "export_status",
     "screenshot",
+    "looks_list",
+    "grade_thumbnails",
+    "preview_before_after",
 ];
 
 const MAX_LINE: u64 = 1 << 20;
@@ -103,6 +106,17 @@ pub enum Call {
     },
     Screenshot {
         path: String,
+    },
+    LooksList {},
+    GradeThumbnails {
+        clip: String,
+        #[serde(default)]
+        at: Option<f64>,
+    },
+    PreviewBeforeAfter {
+        mode: String,
+        #[serde(default)]
+        x: Option<f64>,
     },
 }
 
@@ -417,6 +431,12 @@ fn exec(app: &AppHandle, jobs: &Jobs, call: Call) -> ApiResult<Value> {
             .get(&job)
             .cloned()
             .unwrap_or_else(|| json!({"job": job, "state": "unknown"})),
+        Call::LooksList {} => to_json(&crate::commands::looks()),
+        Call::GradeThumbnails { clip, at } => to_json(&core.grade_thumbnails(&clip, at)?),
+        Call::PreviewBeforeAfter { mode, x } => {
+            core.before_after(&mode, x)?;
+            Value::Null
+        }
         Call::Screenshot { path } => {
             let path = screenshot_path(&path)?;
             let w = app
@@ -453,14 +473,17 @@ fn frame_hash(core: &Core) -> ApiResult<Value> {
         std::thread::sleep(Duration::from_millis(20));
     };
     let mut r = Renderer::new(&gpu, Fonts::bundled());
+    let p = engine.project();
+    let layers = p.layers_at(t);
+    let frame = p.settings.fps.frame_at(t).max(0) as u64;
+    r.set_grade(&crate::engine::grade_at(&p, &layers), frame);
+    r.set_bypass(*engine.bypass.lock().unwrap());
     match hit.and_then(|(_, s)| s) {
         Some((_, f)) => r
             .upload(&f.source())
             .map_err(|e| ApiError::new("render", e.to_string()))?,
         None => r.clear_clip(),
     }
-    let p = engine.project();
-    let layers = p.layers_at(t);
     let titles: Vec<&TitleClip> = layers
         .iter()
         .filter_map(|l| match l {
@@ -627,6 +650,8 @@ mod tests {
             ("seek", json!({"ticks": 0, "extra": 1})),
             ("screenshot", json!({})),
             ("snapshot", json!({"x": 1})),
+            ("grade_thumbnails", json!({"clip": 3})),
+            ("preview_before_after", json!({"mode": "split", "x": "0.5"})),
         ] {
             let (v, _, seen) = run(&req(TOKEN, m, p));
             assert_eq!(v["error"]["code"], -32602, "{m}");

@@ -240,3 +240,85 @@ kbd { display: inline-block; min-width: 1.6em; padding: 0 0.35em; font-size: 0.8
 .toast__msg { margin: 0; flex: 1; font-size: 0.9rem; }
 .toast__close { display: inline-grid; place-items: center; width: 44px; height: 44px; flex: none; color: var(--fg); background: transparent; border: 0; cursor: pointer; }
 .toast__close:hover { color: var(--accent); }
+
+/* ---------- side tabs + Looks panel (D24) ---------- */
+.editor.is-looks { grid-template-columns: clamp(14rem, 18vw, 21rem) minmax(0, 1fr) clamp(18rem, 24vw, 26rem); }
+.side-tabs { justify-content: flex-start; gap: 0.375rem; padding: 0.375rem 0.5rem; }
+.side-tabs [role="tab"] {
+  min-height: 2.25rem; padding: 0 0.8rem; font: 400 0.75rem var(--font-label); letter-spacing: 0.06em; text-transform: uppercase;
+  color: var(--fg-muted); background: transparent; border: 1px solid var(--border-soft); border-radius: 0; cursor: pointer;
+}
+.side-tabs [role="tab"]:hover { color: var(--accent); border-color: var(--accent); }
+.side-tabs [role="tab"][aria-selected="true"] { color: var(--accent-fg); background: var(--accent); border-color: var(--accent); box-shadow: 3px 3px 0 0 var(--fx-2); }
+.side-tabs [role="tab"]:focus-visible, .look:focus-visible, .chip:focus-visible, .looks__more summary:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
+
+.looks { flex: 1; min-height: 0; overflow: auto; padding: 0.75rem; display: grid; align-content: start; gap: 0.75rem; scrollbar-color: var(--border) transparent; }
+.looks p { margin: 0; font-size: 0.85rem; }
+.looks__target { display: flex; align-items: baseline; gap: 0.5rem; min-width: 0; }
+.looks__target span:last-child { font: 600 0.95rem var(--font-head); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.looks__eyebrow { flex: none; font: 400 0.65rem var(--font-label); letter-spacing: 0.08em; text-transform: uppercase; color: var(--fx-2-ink); }
+.looks__grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 0.6rem 0.4rem; }
+.look { display: grid; gap: 0.3rem; min-width: 0; padding: 0; text-align: left; color: var(--fg); background: none; border: 0; cursor: pointer; font: inherit; }
+.look:disabled { opacity: 0.45; cursor: not-allowed; }
+/* Each tile is a film frame: hairline ring, a pixel edge number; the picked one gets the house glow frame. */
+.look__frame { position: relative; display: block; aspect-ratio: 16 / 9; overflow: hidden; background: var(--bg-elev); box-shadow: 0 0 0 1px var(--border-soft); }
+.look__frame img { display: block; width: 100%; height: 100%; object-fit: cover; }
+.look__frame img:not([src]) { visibility: hidden; }
+.look__frame::after {
+  content: attr(data-n); position: absolute; left: 0; bottom: 0; padding: 0 3px; font: 400 0.55rem/1.4 var(--font-label);
+  color: #e9f0df; background: rgb(0 0 0 / 0.6);
+}
+.look[data-look=""] .look__frame { background: repeating-linear-gradient(135deg, var(--bg-elev) 0 6px, var(--border-soft) 6px 7px); }
+.look__name { font-size: 0.72rem; letter-spacing: -0.01em; font-weight: 500; line-height: 1.25; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.look:hover:not(:disabled) .look__frame { box-shadow: 0 0 0 2px var(--border-strong); }
+.look[aria-pressed="true"] .look__frame { box-shadow: var(--fx-card-shadow); }
+.look[aria-pressed="true"] .look__name { color: var(--accent); font-weight: 600; }
+.looks__grid.is-loading .look:not([data-look=""]) .look__frame { background: var(--border-soft); }
+.looks__grid.is-loading .look:not([data-look=""]) img { opacity: 0; }
+.looks .looks__blurb { min-height: 2.5em; font-size: 0.8rem; }
+.looks__follow { font-style: italic; }
+/* Strength stays in reach under the strip however far the panel scrolls ("appears in place", R06 §6.3). */
+.looks__strength { position: sticky; bottom: -0.75rem; z-index: 3; margin: 0 -0.75rem; padding: 0.5rem 0.75rem 0.75rem; background: var(--bg); border-top: 1px solid var(--border-soft); }
+.looks__paste { display: flex; gap: 0.375rem; }
+.looks__paste .hs-select { flex: 1; min-width: 0; }
+.looks__slider > span:first-child label { color: var(--fg); font-weight: 500; }
+.looks__slider output { color: var(--accent); }
+.looks .range { min-height: 1.5rem; }
+.looks .range:disabled { opacity: 0.45; }
+.looks .looks__hint { font-size: 0.8rem; }
+.looks .hs-select { width: 100%; min-height: 2.25rem; padding: 0.3rem 2.25rem 0.3rem 0.5rem; font-size: 0.9rem; }
+
+.chip { display: inline-flex; align-items: center; gap: 0.45rem; min-height: 2.25rem; padding: 0 0.7rem; font: 500 0.85rem var(--font-body); color: var(--fg); background: transparent; border: 1px solid var(--border-soft); border-radius: 0; cursor: pointer; }
+.chip::before { content: ""; width: 8px; height: 8px; box-shadow: 0 0 0 1px var(--border); }
+.chip[aria-pressed="true"] { border-color: var(--accent); background: var(--accent-soft); }
+.chip[aria-pressed="true"]::before { background: var(--accent); box-shadow: 0 0 0 1px var(--accent); }
+.chip:hover:not(:disabled) { border-color: var(--accent); }
+.chip:disabled { opacity: 0.45; cursor: not-allowed; }
+
+.seg { display: flex; flex-wrap: wrap; margin: 0; padding: 0; border: 0; min-width: 0; }
+.seg legend { padding: 0; margin-bottom: 0.3rem; font-size: 0.875rem; color: var(--fg-muted); }
+.seg__opt { flex: 1 1 auto; position: relative; display: grid; place-items: center; min-height: 2.25rem; padding: 0 0.5rem; font-size: 0.8rem; text-align: center; border: 1px solid var(--border-soft); cursor: pointer; }
+.seg__opt + .seg__opt { margin-left: -1px; }
+.seg__opt input { position: absolute; inset: 0; margin: 0; opacity: 0; cursor: inherit; }
+.seg__opt:has(:checked) { z-index: 1; color: var(--accent); border-color: var(--accent); background: var(--accent-soft); font-weight: 600; }
+.seg__opt:has(:focus-visible) { z-index: 2; outline: 2px solid var(--focus); outline-offset: 1px; }
+.seg__opt:has(:disabled) { opacity: 0.45; cursor: not-allowed; }
+
+.looks__more { border-top: 1px solid var(--border-soft); padding-top: 0.5rem; display: grid; gap: 0.75rem; }
+.looks__more summary { min-height: 2.25rem; display: flex; align-items: center; font: 600 0.9rem var(--font-head); cursor: pointer; }
+
+/* Before/after bar under the preview: the divider is a range exactly as wide as the preview. */
+.compare { display: grid; place-items: center; min-height: 2rem; padding: 0 0.75rem 0.25rem; }
+.compare__flag { font: 400 0.7rem var(--font-label); letter-spacing: 0.1em; text-transform: uppercase; padding: 0.15rem 0.6rem; color: var(--accent-fg); background: var(--accent); }
+.compare__split { display: flex; align-items: center; gap: 0.5rem; max-width: 100%; }
+.compare__end { font: 400 0.6rem var(--font-label); letter-spacing: 0.08em; text-transform: uppercase; color: var(--fg-muted); }
+.compare__x { appearance: none; min-width: 0; height: 1.75rem; margin: 0; background: linear-gradient(var(--border), var(--border)) center / 100% 2px no-repeat; cursor: ew-resize; }
+.compare__x::-webkit-slider-thumb { appearance: none; width: 6px; height: 1.75rem; background: var(--accent); box-shadow: 2px 2px 0 0 var(--fx-2); }
+.compare__x:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
+
+@media (prefers-reduced-motion: no-preference) {
+  .look__frame { transition: box-shadow var(--dur-fast) var(--ease-out), transform 0.24s var(--fx-ease); }
+  .look:hover:not(:disabled) .look__frame, .look[aria-pressed="true"] .look__frame { transform: translate(-1px, -1px); }
+  .looks__grid.is-loading .look:not([data-look=""]) .look__frame { animation: hs-pulse 1.4s ease-in-out infinite; }
+  .look__frame img { transition: opacity var(--dur-open) var(--fx-step); }
+}

@@ -3,12 +3,14 @@
 
 mod command;
 mod file;
+mod grade;
 mod model;
 mod session;
 
 pub use command::Command;
 pub use craft_time::{FrameRate, TICKS_PER_SECOND, Tick, TimeRange};
 pub use file::{FORMAT_VERSION, from_json, to_json};
+pub use grade::*;
 pub use model::*;
 pub use session::Session;
 
@@ -35,7 +37,7 @@ impl fmt::Display for Error {
             Error::Json(e) => write!(f, "project file is not valid: {e}"),
             Error::UnsupportedVersion { found, supported } => write!(
                 f,
-                "project file version {found} is not supported (this Editelier reads version {supported}); update Editelier to open it"
+                "project file version {found} is not supported (this Editelier reads up to version {supported}); update Editelier to open it"
             ),
         }
     }

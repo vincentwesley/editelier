@@ -214,7 +214,7 @@ export function draw(): void {
     const x1 = toX(starts[i]! + clipLength(clip));
     const moving = drag?.kind === "move" && drag.moved && drag.hit.id === clip.id;
     if (moving) ctx.globalAlpha = 0.4;
-    clipBox(x0, x1, Y.main, MAIN, c.accent, m?.name ?? "Missing media", state.selection === clip.id, c);
+    clipBox(x0, x1, Y.main, MAIN, c.accent, m?.name ?? "Missing media", state.selection === clip.id || state.picked.includes(clip.id), c);
     const img = m?.thumbnail ? thumb(m.thumbnail) : null;
     if (img && x1 - x0 > 72) {
       const th = MAIN - 32;
@@ -416,7 +416,13 @@ export function initTimeline(seek: (t: Ticks) => void): void {
       return;
     }
     const hit = hitTest(x, y);
-    update({ selection: hit?.id ?? null });
+    // Ctrl/Shift-click adds main clips to the selection (for grading several at once); no drag.
+    if ((e.ctrlKey || e.shiftKey) && hit?.track === "main" && state.selection && state.selection !== hit.id) {
+      const on = state.picked.includes(hit.id);
+      update({ picked: on ? state.picked.filter((id) => id !== hit.id) : [...state.picked, hit.id] });
+      return;
+    }
+    update({ selection: hit?.id ?? null, picked: [] });
     if (!hit) {
       drag = { kind: "scrub" };
       seek(snap(toT(x), e.altKey, true));

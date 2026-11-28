@@ -173,7 +173,8 @@ pub fn color_of(p: &ProbeInfo) -> SourceColor {
             v.color.matrix.as_deref(),
             v.color.range.as_deref(),
             v.height,
-        ),
+        )
+        .with_transfer(v.color.transfer.as_deref()),
         None => SourceColor::from_tags(Some("bt709"), Some("pc"), 1080),
     }
 }

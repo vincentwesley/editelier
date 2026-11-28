@@ -1,0 +1,22 @@
+{
+  "id": "print-classic",
+  "name": "Print Classic",
+  "blurb": "Rich and dense, with deep shadows.",
+  "version": 1,
+  "params": {
+    "contrast": 1.25,
+    "toe": 0.4,
+    "sat": 0.9,
+    "bands": [
+      { "lum": -0.15 },
+      { "lum": -0.15 },
+      { "lum": -0.15 },
+      { "hue_shift": -8, "lum": -0.15 },
+      { "lum": -0.15 },
+      { "lum": -0.15 },
+      { "lum": -0.15 },
+      { "lum": -0.15 }
+    ]
+  },
+  "film": { "halation": 0.2, "grain": 0.25 }
+}

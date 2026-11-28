@@ -31,6 +31,9 @@ export const ACTIONS = {
   save: "Save project",
   export: "Export",
   cheatSheet: "Keyboard shortcuts",
+  copyGrade: "Copy grade",
+  pasteGrade: "Paste grade",
+  holdBefore: "Hold to see the original (before the grade)",
 } as const;
 export type Action = keyof typeof ACTIONS;
 export type Keymap = Partial<Record<Action, string[]>>;
@@ -65,13 +68,16 @@ const base: Keymap = {
   save: ["Ctrl+S"],
   export: ["Ctrl+E"],
   cheatSheet: ["Shift+/"],
+  copyGrade: ["Ctrl+Alt+C"],
+  pasteGrade: ["Ctrl+Alt+V"],
+  holdBefore: ["\\"],
 };
 
 export const KEYMAPS: Record<KeymapId, { label: string; keys: Keymap }> = {
   editelier: { label: "Editelier (simple single keys)", keys: base },
   premiere: {
     label: "Premiere-style",
-    keys: { ...base, split: ["Ctrl+K"], rippleDelete: ["Shift+Delete"], toggleSnap: ["S"], zoomFit: ["\\"], export: ["Ctrl+M"], clearInOut: ["Ctrl+Shift+X"] },
+    keys: { ...base, split: ["Ctrl+K"], rippleDelete: ["Shift+Delete"], toggleSnap: ["S"], zoomFit: ["\\"], holdBefore: ["Shift+\\"], export: ["Ctrl+M"], clearInOut: ["Ctrl+Shift+X"] },
   },
   resolve: {
     label: "Resolve-style",

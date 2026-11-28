@@ -245,6 +245,12 @@ pub fn run(job: Job, tools: Tools, gpu: &Gpu, mut progress: impl FnMut(f32)) -> 
                     return Ok(busy); // decode failed; its error wins
                 };
                 let t = Instant::now();
+                let layers = job.project.layers_at(fps.tick_of(f0 + n));
+                // Timeline frame index: grain is the same in every export of this frame.
+                renderer.set_grade(
+                    &crate::engine::grade_at(&job.project, &layers),
+                    (f0 + n).max(0) as u64,
+                );
                 match pic {
                     Some((m, f)) => {
                         if last != Some((m, f.key)) {
@@ -257,7 +263,6 @@ pub fn run(job: Job, tools: Tools, gpu: &Gpu, mut progress: impl FnMut(f32)) -> 
                         last = None;
                     }
                 }
-                let layers = job.project.layers_at(fps.tick_of(f0 + n));
                 let titles: Vec<&TitleClip> = layers
                     .iter()
                     .filter_map(|l| match l {
@@ -510,6 +515,99 @@ mod tests {
         // b is 29.97 fps on a 30 fps timeline: timeline 10/30 s holds b's frame 9 (PTS 0.3003 s).
         check(100, &b, 9);
         check(150, &a, 15);
+    }
+
+    /// D24 end to end: a look set through the command path changes the export, the same export
+    /// twice is identical (grain seeded by timeline frame), and the look strip renders 12
+    /// thumbnails of 192x108.
+    #[test]
+    fn export_applies_look_deterministically() {
+        let a =
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("../test-media/cfr30_1080p_h264_aac.mp4");
+        if !a.is_file() {
+            return eprintln!("SKIP: run scripts/make-test-media.ps1");
+        }
+        if oracle(&["-version"], Path::new("x"), &[]).is_none() {
+            return eprintln!("SKIP: no system ffmpeg oracle");
+        }
+        let Ok(gpu) = Gpu::headless() else {
+            return eprintln!("SKIP: no GPU");
+        };
+        let tmp = std::env::temp_dir().join("editelier-look-e2e");
+        let _ = std::fs::remove_dir_all(&tmp);
+        std::fs::create_dir_all(&tmp).unwrap();
+        let core = Core::new(
+            Dirs {
+                cache: tmp.join("cache"),
+                data: tmp.join("data"),
+                videos: None,
+                documents: None,
+            },
+            Some(gpu.clone()),
+        );
+        let Some(tools) = core.tools.clone() else {
+            return eprintln!("SKIP: FFmpeg helper missing (scripts/fetch-ffmpeg.ps1)");
+        };
+        let fps = FrameRate::FPS_30;
+        core.replace_doc(
+            Session::new(Project::new(Settings {
+                fps,
+                ..Settings::default()
+            })),
+            None,
+        );
+        core.import(None, &[a.display().to_string()]).unwrap();
+        core.run_command("timeline.append", &json!({"media_id": "1"}))
+            .unwrap();
+        let clip = core.engine.project().timeline.main[0].id.to_string();
+
+        let thumbs = core.grade_thumbnails(&clip, Some(0.0)).unwrap();
+        assert_eq!(thumbs.len(), 12);
+        for t in &thumbs {
+            use base64::Engine as _;
+            let b64 = t.strip_prefix("data:image/png;base64,").unwrap();
+            let png = base64::engine::general_purpose::STANDARD
+                .decode(b64)
+                .unwrap();
+            let r = png::Decoder::new(std::io::Cursor::new(png))
+                .read_info()
+                .unwrap();
+            assert_eq!((r.info().width, r.info().height), (192, 108));
+        }
+        assert_ne!(thumbs[0], thumbs[10], "Sunlit Film and Silver differ");
+        assert!(core.grade_thumbnails("999", None).is_err());
+        assert!(core.grade_thumbnails(&clip, Some(f64::NAN)).is_err());
+
+        let export = |name: &str| {
+            let project = core.engine.project();
+            let out = tmp.join(name);
+            run_job(
+                Job {
+                    media: core.lib.read().unwrap().clone(),
+                    preset: preset_for("youtube-1080", &project).unwrap(),
+                    project: project.clone(),
+                    path: out.clone(),
+                    range: (Tick::ZERO, fps.tick_of(30)),
+                    cancel: CancelToken::default(),
+                },
+                tools.clone(),
+                &gpu,
+            );
+            [5, 20].map(|n| grey_frame(&out, n))
+        };
+        let neutral = export("neutral.mp4");
+        core.run_command(
+            "grade.set",
+            &json!({"clip_ids": [clip], "grade": {"look": "sunlit-film"}}),
+        )
+        .unwrap();
+        let graded = export("look1.mp4");
+        assert_ne!(neutral, graded, "the look changes the export");
+        assert_eq!(
+            graded,
+            export("look2.mp4"),
+            "same export twice is identical"
+        );
     }
 
     /// A-PERF-03/04 bench: a 60 s timeline of `test-media/bench20_{1080p,2160p}30.mp4` (the clip

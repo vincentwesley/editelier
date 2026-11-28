@@ -43,9 +43,11 @@ Static TTF instances (converted from the house kit's WOFF2 variable fonts with f
 
 All permissive: `wgpu` 30 and its `wgpu-*`/`naga` crates (MIT OR Apache-2.0), `cosmic-text` 0.19, `fontdb`, `swash`, `skrifa`/`read-fonts`, `harfrust`, `unicode-*` (MIT OR Apache-2.0; `unicode-linebreak` Apache-2.0), `slotmap`, `foldhash` (Zlib), `libloading` (ISC), `codespan-reporting` (Apache-2.0), `self_cell` (Apache-2.0 OR GPL-2.0-only; taken under Apache-2.0). Full list: `cargo tree -p editelier-render -e normal -f "{p} {l}"`.
 
+ACEScct curve constants (Academy S-2016-001), Apache-2.0, https://github.com/aces-aswf/aces — used in `crates/editelier-render/src/shaders.wgsl` (`lin_to_cct` / `cct_to_lin`).
+
 ## Rust crates (`src-tauri`, the app)
 
-Beyond the crates above and Tauri's own (listed in `docs/spikes/preview-surface.md`): `cpal` 0.18 (Apache-2.0) with `dasp_*` (MIT OR Apache-2.0) for audio output, `tauri-plugin-dialog` 2.8 (Apache-2.0 OR MIT) with `rfd` (MIT) for file pickers, `ebur128` (MIT, via `editelier-export`). Full list: `cargo tree -p editelier -e normal -f "{p} {l}"`.
+Beyond the crates above and Tauri's own (listed in `docs/spikes/preview-surface.md`): `cpal` 0.18 (Apache-2.0) with `dasp_*` (MIT OR Apache-2.0) for audio output, `tauri-plugin-dialog` 2.8 (Apache-2.0 OR MIT) with `rfd` (MIT) for file pickers, `ebur128` (MIT, via `editelier-export`), `png` 0.18 with `fdeflate`/`flate2`/`miniz_oxide`/`crc32fast` (MIT OR Apache-2.0) and `base64` 0.23 (MIT OR Apache-2.0) for look thumbnails. Full list: `cargo tree -p editelier -e normal -f "{p} {l}"`.
 
 ## MPL-2.0 Rust crates (compiled into the app, unmodified)
 

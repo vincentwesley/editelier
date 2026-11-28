@@ -50,12 +50,58 @@ export interface MediaRef {
   offline?: boolean;
 }
 
+// ---- colour grade (D24, crates/editelier-core/src/grade.rs) ----
+
+/** Per-clip correction before the look: exposure in EV (-3..3), temp / tint -1..1. */
+export interface Fix {
+  exposure: number;
+  temp: number;
+  tint: number;
+}
+
+/** Film layer; amounts 0..1, halation_radius 0.25..4, grain_size 0.5..4, matte = bar aspect 1..3 or null. */
+export interface Film {
+  halation: number;
+  halation_radius: number;
+  bloom: number;
+  grain: number;
+  grain_size: number;
+  vignette: number;
+  matte: number | null;
+}
+
+/** A clip's (or the project's) grade. A clip with no look and a neutral fix follows the project grade. */
+export interface Grade {
+  fix: Fix;
+  /** Look id from `looks_list`, or null for none. */
+  look: string | null;
+  /** 0..1.5 (the UI shows 0-150 %). */
+  strength: number;
+  /** null = the look's own film. */
+  film: Film | null;
+  /** 0..1, default 0.7 (some looks raise their own floor). */
+  skin_protect: number;
+}
+export type GradeParts = "all" | "fix" | "look" | "film";
+
+export const NEUTRAL_GRADE: Grade = { fix: { exposure: 0, temp: 0, tint: 0 }, look: null, strength: 1, film: null, skin_protect: 0.7 };
+
+export interface LookInfo {
+  id: string;
+  name: string;
+  blurb: string;
+}
+
+/** Viewer before/after: whole frame ungraded, or a split at `x` (0..1 of the width, default 0.5). */
+export type BeforeAfter = { mode: "off" } | { mode: "full" } | { mode: "split"; x?: number };
+
 /** Main track clip. The main track is magnetic: its position is the sum of the clips before it. */
 export interface Clip {
   id: string;
   media_id: string;
   source_in: Ticks;
   source_out: Ticks;
+  grade: Grade;
 }
 
 export type TitleFont = "Space Grotesk" | "Inter" | "JetBrains Mono";
@@ -89,6 +135,8 @@ export interface Timeline {
   main: Clip[];
   titles: TitleClip[];
   music: MusicClip[];
+  /** Project look, used by clips with no look and a neutral fix. */
+  project_grade: Grade | null;
 }
 
 export interface Project {
@@ -176,5 +224,10 @@ export interface CommandMap {
   "title.update": { id: string; start?: Ticks; text?: string; style?: Partial<TitleStyle> };
   "music.add": { media_id: string; start: Ticks };
   "music.update": { id: string; start?: Ticks; gain_db?: number; fade_in?: Ticks; fade_out?: Ticks };
+  /** Set `parts` (default all) of `grade` on main-track clips. Same `drag` number = one undo step (strength drags). */
+  "grade.set": { clip_ids: string[]; grade: Grade; parts?: GradeParts; drag?: number };
+  "grade.set_project": { grade: Grade | null; drag?: number };
+  /** Copy clip `from`'s grade to every main-track clip. */
+  "grade.apply_to_all": { from: string };
 }
 export type CommandName = keyof CommandMap;

@@ -118,6 +118,9 @@ fn main() {
             commands::export_start,
             commands::export_cancel,
             commands::reveal_path,
+            commands::looks_list,
+            commands::grade_thumbnails,
+            commands::preview_before_after,
             commands::transport_play,
             commands::transport_seek,
         ])

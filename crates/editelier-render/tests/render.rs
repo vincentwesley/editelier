@@ -1,7 +1,9 @@
-//! GPU tests: neutral grade round trip (A-COL-01) and the title golden frame (A-QUAL-03).
-//! Skip with a message when no DX12 adapter is present. `UPDATE_GOLDEN=1` rewrites goldens.
+//! GPU tests: neutral grade round trip (A-COL-01), look golden frames (A-COL-02), strength
+//! (A-COL-03), skin protect (A-COL-04), grade cost (A-COL-05) and the title golden frame
+//! (A-QUAL-03). Skip with a message when no DX12 adapter is present. `UPDATE_GOLDEN=1` rewrites
+//! goldens.
 
-use editelier_core::{Tick, TitleClip, TitleStyle};
+use editelier_core::{Grade, Library, ResolvedGrade, Tick, TitleClip, TitleStyle};
 use editelier_render::*;
 use std::path::{Path, PathBuf};
 
@@ -40,6 +42,7 @@ fn neutral_grade_round_trips_nv12_709_limited() {
         color: SourceColor {
             matrix: Matrix::Bt709,
             full_range: false,
+            transfer: Transfer::Sdr,
         },
         orient: Orient::default(),
     })
@@ -75,6 +78,7 @@ fn neutral_grade_round_trips_rgba_still() {
         color: SourceColor {
             matrix: Matrix::Bt709,
             full_range: true,
+            transfer: Transfer::Sdr,
         },
         orient: Orient::default(),
     })
@@ -206,6 +210,7 @@ fn letterbox_keeps_bars_black() {
         color: SourceColor {
             matrix: Matrix::Bt709,
             full_range: true,
+            transfer: Transfer::Sdr,
         },
         orient: Orient::default(),
     })
@@ -251,6 +256,7 @@ fn orientation_turns_the_clip_upright() {
             color: SourceColor {
                 matrix: Matrix::Bt709,
                 full_range: true,
+                transfer: Transfer::Sdr,
             },
             orient: o,
         })
@@ -264,5 +270,341 @@ fn orientation_turns_the_clip_upright() {
         };
         let got = [at(1, 1), at(w - 2, 1), at(1, h - 2), at(w - 2, h - 2)];
         assert_eq!(got, want, "EXIF {code}");
+    }
+}
+
+// ---- Grade (D24): synthetic charts, looks, skin protect, cost.
+
+const CW: usize = 160;
+const CH: usize = 90;
+
+/// Oklab from linear Rec.709 (Ottosson).
+fn oklab(c: [f32; 3]) -> [f32; 3] {
+    let m = |r: [f32; 3]| r[0] * c[0] + r[1] * c[1] + r[2] * c[2];
+    let l = m([0.412_221_46, 0.536_332_55, 0.051_445_995]).cbrt();
+    let mm = m([0.211_903_5, 0.680_699_5, 0.107_396_96]).cbrt();
+    let s = m([0.088_302_46, 0.281_718_85, 0.629_978_7]).cbrt();
+    [
+        0.210_454_26 * l + 0.793_617_8 * mm - 0.004_072_047 * s,
+        1.977_998_5 * l - 2.428_592_2 * mm + 0.450_593_7 * s,
+        0.025_904_037 * l + 0.782_771_77 * mm - 0.808_675_77 * s,
+    ]
+}
+
+fn from_oklab([l, a, b]: [f32; 3]) -> [f32; 3] {
+    let l_ = (l + 0.396_337_78 * a + 0.215_803_76 * b).powi(3);
+    let m_ = (l - 0.105_561_346 * a - 0.063_854_17 * b).powi(3);
+    let s_ = (l - 0.089_484_18 * a - 1.291_485_5 * b).powi(3);
+    [
+        4.076_741_7 * l_ - 3.307_711_6 * m_ + 0.230_969_94 * s_,
+        -1.268_438 * l_ + 2.609_757_4 * m_ - 0.341_319_38 * s_,
+        -0.004_196_086_3 * l_ - 0.703_418_6 * m_ + 1.707_614_7 * s_,
+    ]
+}
+
+/// OKLCh (L, C, hue degrees) of RGB code values, read as BT.1886 display light.
+fn lch(code: [f32; 3]) -> [f32; 3] {
+    let [l, a, b] = oklab(code.map(|v| (v / 255.0).powf(2.4)));
+    let h = b.atan2(a).to_degrees();
+    [l, a.hypot(b), if h < 0.0 { h + 360.0 } else { h }]
+}
+
+fn to_code(lin: [f32; 3]) -> [u8; 3] {
+    lin.map(|v| (v.clamp(0.0, 1.0).powf(1.0 / 2.4) * 255.0).round() as u8)
+}
+
+/// Skin patches along the vectorscope I-line (123°): BT.709 Y' and Cb/Cr amount.
+const SKIN: [(f32, f32); 8] = [
+    (0.35, 0.06),
+    (0.42, 0.08),
+    (0.5, 0.1),
+    (0.55, 0.07),
+    (0.62, 0.11),
+    (0.68, 0.09),
+    (0.74, 0.08),
+    (0.8, 0.06),
+];
+
+fn skin_code((y, s): (f32, f32)) -> [u8; 3] {
+    let a = 123f32.to_radians();
+    let (cb, cr) = (s * a.cos(), s * a.sin());
+    let r = y + 1.5748 * cr;
+    let b = y + 1.8556 * cb;
+    let g = (y - 0.2126 * r - 0.0722 * b) / 0.7152;
+    [r, g, b].map(|v| (v.clamp(0.0, 1.0) * 255.0).round() as u8)
+}
+
+/// Chart regions: (name, x0, y0, x1, y1).
+const REGIONS: [(&str, usize, usize, usize, usize); 3] = [
+    ("grey", 0, 0, 160, 20),
+    ("colour", 0, 30, 160, 60),
+    ("skin", 0, 60, 160, 90),
+];
+
+/// Synthetic chart, RGBA8 full range. `F-chart-grey` (rows 0..30): 16-step grey ramp, then a dark
+/// strip with three white squares (halation/bloom sources); colour patches (rows 30..60): the 8
+/// band hues at two lightness/chroma levels; `F-chart-skin` (rows 60..90): 8 I-line skin patches.
+fn chart() -> Vec<u8> {
+    let mut v = vec![0u8; CW * CH * 4];
+    for y in 0..CH {
+        for x in 0..CW {
+            let c: [u8; 3] = match y {
+                0..20 => [(x / 10 * 17) as u8; 3],
+                20..30 if (x % 50) >= 20 && (x % 50) < 30 => [255; 3],
+                20..30 => [30; 3],
+                30..60 => {
+                    let hue = [30.0f32, 60.0, 100.0, 140.0, 200.0, 260.0, 300.0, 330.0][x / 20];
+                    let (l, c) = if y < 45 { (0.7, 0.12) } else { (0.5, 0.08) };
+                    let h = hue.to_radians();
+                    to_code(from_oklab([l, c * h.cos(), c * h.sin()]))
+                }
+                _ => skin_code(SKIN[x / 20]),
+            };
+            v[(y * CW + x) * 4..][..4].copy_from_slice(&[c[0], c[1], c[2], 255]);
+        }
+    }
+    v
+}
+
+fn chart_renderer(gpu: &Gpu) -> Renderer {
+    let img = chart();
+    let mut r = Renderer::new(gpu, Fonts::bundled());
+    r.upload(&SourceFrame {
+        width: CW as u32,
+        height: CH as u32,
+        pixels: Pixels::Rgba8 {
+            data: &img,
+            stride: CW * 4,
+        },
+        color: SourceColor {
+            matrix: Matrix::Bt709,
+            full_range: true,
+            transfer: Transfer::Sdr,
+        },
+        orient: Orient::default(),
+    })
+    .unwrap();
+    r
+}
+
+fn graded(r: &mut Renderer, g: &ResolvedGrade, frame: u64) -> Vec<u8> {
+    r.set_grade(g, frame);
+    r.compose((CW as u32, CH as u32), &[], 1.0);
+    r.read_rgba8().unwrap()
+}
+
+fn look(id: &str, strength: f32, skin_protect: f32) -> ResolvedGrade {
+    Grade {
+        look: Some(id.into()),
+        strength,
+        skin_protect,
+        ..Grade::default()
+    }
+    .resolve(Library::builtin())
+}
+
+/// Mean code value of a 6x6 block centred in the 20x10 skin patch `i` (rows 70..80).
+fn skin_patch(out: &[u8], i: usize) -> [f32; 3] {
+    let mut acc = [0.0f32; 3];
+    for y in 72..78 {
+        for x in i * 20 + 7..i * 20 + 13 {
+            for (c, a) in acc.iter_mut().enumerate() {
+                *a += out[(y * CW + x) * 4 + c] as f32 / 36.0;
+            }
+        }
+    }
+    acc
+}
+
+fn hue_diff(a: f32, b: f32) -> f32 {
+    ((a - b + 540.0) % 360.0 - 180.0).abs()
+}
+
+#[test]
+fn look_golden_frames() {
+    let Some(gpu) = gpu() else { return };
+    let mut r = chart_renderer(&gpu);
+    for l in Library::builtin().looks() {
+        let out = graded(&mut r, &look(&l.id, 1.0, 0.7), 7);
+        let stats: Vec<String> = REGIONS
+            .iter()
+            .map(|&(name, x0, y0, x1, y1)| {
+                let (mut sl, mut sc, mut n) = (0.0, 0.0, 0.0);
+                for y in y0..y1 {
+                    for x in x0..x1 {
+                        let p = &out[(y * CW + x) * 4..][..3];
+                        let [l, c, _] = lch([p[0] as f32, p[1] as f32, p[2] as f32]);
+                        (sl, sc, n) = (sl + l, sc + c, n + 1.0);
+                    }
+                }
+                format!("{name} L {:.3} C {:.3}", sl / n, sc / n)
+            })
+            .collect();
+        eprintln!("{:<15} {}", l.id, stats.join(" | "));
+        check_golden(&format!("look-{}", l.id), CW as u32, CH as u32, &out);
+    }
+}
+
+#[test]
+fn strength_zero_is_identity_and_150_stays_finite() {
+    let Some(gpu) = gpu() else { return };
+    let mut r = chart_renderer(&gpu);
+    let neutral = graded(&mut r, &neutral_grade(), 0);
+    let worst = neutral
+        .iter()
+        .zip(chart())
+        .map(|(a, b)| a.abs_diff(b))
+        .max();
+    assert!(worst <= Some(1), "neutral chart round-trips: {worst:?}");
+    for l in Library::builtin().looks() {
+        assert_eq!(
+            graded(&mut r, &look(&l.id, 0.0, 0.7), 0),
+            neutral,
+            "{} at 0 %",
+            l.id
+        );
+        r.set_grade(&look(&l.id, 1.5, 0.7), 3);
+        r.compose((CW as u32, CH as u32), &[], 1.0);
+        let lin = r.read_linear().unwrap();
+        assert!(
+            lin.iter().all(|v| v.is_finite() && *v >= 0.0 && *v <= 1.0),
+            "{} at 150 %: non-finite or out-of-range output",
+            l.id
+        );
+    }
+}
+
+#[test]
+fn skin_protect_keeps_skin_on_the_line() {
+    let Some(gpu) = gpu() else { return };
+    let mut r = chart_renderer(&gpu);
+    let src = chart();
+    // Worst skin-patch hue shift per look, protect on (default 0.7) and off.
+    let worst = |r: &mut Renderer, id: &str, protect: f32| {
+        let out = graded(r, &look(id, 1.0, protect), 0);
+        (0..SKIN.len())
+            .filter_map(|i| {
+                let [_, _, h0] = lch(skin_patch(&src, i));
+                let [_, c, h] = lch(skin_patch(&out, i));
+                // Mono looks leave no hue to keep.
+                (c >= 0.02).then(|| hue_diff(h, h0))
+            })
+            .fold(0.0f32, f32::max)
+    };
+    let (mut on_max, mut off_max, mut bad) = (0.0f32, 0.0f32, Vec::new());
+    for l in Library::builtin().looks() {
+        let (on, off) = (worst(&mut r, &l.id, 0.7), worst(&mut r, &l.id, 0.0));
+        eprintln!(
+            "skin hue shift {:<15} protect on {on:5.1} deg, off {off:5.1} deg",
+            l.id
+        );
+        if on > 15.0 {
+            bad.push(format!("{} {on:.1}", l.id));
+        }
+        (on_max, off_max) = (on_max.max(on), off_max.max(off));
+    }
+    assert!(bad.is_empty(), "skin off the line by > 15 deg: {bad:?}");
+    assert!(off_max > on_max, "protect off shows the raw shift");
+}
+
+#[test]
+fn before_after_and_thumbnails() {
+    let Some(gpu) = gpu() else { return };
+    let mut r = chart_renderer(&gpu);
+    let neutral = graded(&mut r, &neutral_grade(), 0);
+    let g = look("silver", 1.0, 0.7);
+    let silver = graded(&mut r, &g, 0);
+    r.set_bypass(BeforeAfter::Full);
+    assert_eq!(graded(&mut r, &g, 0), neutral, "full before = source");
+    r.set_bypass(BeforeAfter::SplitAt(0.5));
+    let split = graded(&mut r, &g, 0);
+    let px = |v: &[u8], x: usize, y: usize| v[(y * CW + x) * 4..][..3].to_vec();
+    assert_eq!(px(&split, 30, 40), px(&neutral, 30, 40));
+    assert_eq!(px(&split, 130, 40), px(&silver, 130, 40));
+    r.set_bypass(BeforeAfter::Off);
+    let lib = Library::builtin();
+    let grades: Vec<_> = lib.looks().iter().map(|l| look(&l.id, 1.0, 0.7)).collect();
+    let thumbs = r.render_thumbnails(&grades, (192, 108)).unwrap();
+    assert_eq!(thumbs.len(), 12);
+    assert!(thumbs.iter().all(|t| t.len() == 192 * 108 * 4));
+    let i = lib.looks().iter().position(|l| l.id == "silver").unwrap();
+    let p = &thumbs[i][(54 * 192 + 96) * 4..][..3];
+    assert!(
+        p[0].abs_diff(p[1]) <= 3 && p[1].abs_diff(p[2]) <= 3,
+        "silver thumb is grey: {p:?}"
+    );
+}
+
+#[test]
+fn grade_cost_1080p() {
+    let Some(gpu) = gpu() else { return };
+    let info = gpu.adapter.get_info();
+    let real = info.device_type != wgpu::DeviceType::Cpu
+        && matches!(info.vendor, 0x8086 | 0x1002 | 0x10de);
+    let (w, h) = (1920usize, 1080usize);
+    let mut img = ramp(w, h);
+    for p in img.chunks_mut(4).step_by(97) {
+        p[..3].copy_from_slice(&[255, 255, 255]);
+    }
+    let mut r = Renderer::new(&gpu, Fonts::bundled());
+    r.upload(&SourceFrame {
+        width: w as u32,
+        height: h as u32,
+        pixels: Pixels::Rgba8 {
+            data: &img,
+            stride: w * 4,
+        },
+        color: SourceColor {
+            matrix: Matrix::Bt709,
+            full_range: true,
+            transfer: Transfer::Sdr,
+        },
+        orient: Orient::default(),
+    })
+    .unwrap();
+    if r.grade_gpu_ms().is_none() {
+        eprintln!("SKIP: no GPU timestamp queries");
+        return;
+    }
+    // GPU time of the grade (glow pyramid + fused pass), p50 and p95 over 50 frames. Each timed
+    // frame follows two untimed ones so the GPU stays busy, as in playback (an idle iGPU drops
+    // its clock and the numbers then measure the power state, not the grade).
+    let mut time = |g: &ResolvedGrade| {
+        let mut t: Vec<f64> = (0..60u64)
+            .filter_map(|i| {
+                for k in 0..3 {
+                    r.set_grade(g, i * 3 + k);
+                    r.compose((w as u32, h as u32), &[], 1.0);
+                }
+                r.grade_gpu_ms()
+            })
+            .skip(10)
+            .collect();
+        t.sort_by(f64::total_cmp);
+        (t[t.len() / 2], t[t.len() * 95 / 100])
+    };
+    let neutral = time(&neutral_grade());
+    let mut no_film = look("sunlit-film", 1.0, 0.7);
+    no_film.film = Default::default();
+    let no_film = time(&no_film);
+    let full150 = time(&look("sunlit-film", 1.5, 0.7));
+    // Heaviest look: every op plus halation, bloom and grain.
+    let (p50, p95) = time(&look("sunlit-film", 1.0, 0.7));
+    eprintln!(
+        "A-COL-05 grade GPU time 1080p on {} ({:?}), p50/p95 ms: neutral {:.2}/{:.2}, \
+         sunlit-film without film {:.2}/{:.2}, sunlit-film 100 % {p50:.2}/{p95:.2}, 150 % {:.2}/{:.2}",
+        info.name,
+        info.device_type,
+        neutral.0,
+        neutral.1,
+        no_film.0,
+        no_film.1,
+        full150.0,
+        full150.1
+    );
+    if real {
+        assert!(p95 <= 8.0, "grade p95 {p95:.2} ms > 8 ms");
+    } else {
+        eprintln!("SKIP budget: not an Intel/AMD/NVIDIA GPU");
     }
 }

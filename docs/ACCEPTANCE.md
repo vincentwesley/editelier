@@ -90,6 +90,7 @@ Method: offscreen render through the full grade pipeline (input transform → Fi
 | A-COL-03 (M2) | Strength 0 % and 100 % per look | 0 % = A-COL-01 identity; 100 % = the A-COL-02 golden; 150 % renders finite (no NaN/Inf), clamped |
 | A-COL-04 (M2) | Skin protect on, each look at 100 % on `F-chart-skin` | every skin patch's hue within ±15° of the skin line (OKLCh, measured from the chart); protection off shows the look's raw shift (sanity) |
 | A-COL-05 (M2) | Grade cost: 100 % look incl. film layer, GPU timestamps, A-PERF conditions | ≤ 5 ms/frame 1080p p95 on Iris Xe |
+| A-COL-02..04 status (m2-wire, 2026-11-28) | Goldens regenerated for Sunlit Film (exposure 0.4), Warm Close-up (white cap 200) and Teal & Ember (skin protect floor 0.8) | wired end to end: preview, export (CPU and zero-copy) and agent `frame_hash` draw each clip's resolved grade; `export_applies_look_deterministically` (src-tauri) checks a look changes the export and two exports match |
 | A-COL-06 (M5) | `.cube` parser: fuzz (cargo-fuzz, 10 min at milestone) + malformed corpus (bad size, wrong entry count, NaN/Inf, out-of-domain, > 64 MB, truncated, non-UTF-8) | no panic or OOM; every malformed file rejected with a plain-language error; valid LUTs match a CPU tetrahedral reference within 1/1023 |
 
 ## A-IMPORT: corpus

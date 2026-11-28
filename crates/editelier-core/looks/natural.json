@@ -1,0 +1,8 @@
+{
+  "id": "natural",
+  "name": "Natural",
+  "blurb": "Just fixed: balanced, true colour.",
+  "version": 1,
+  "params": { "contrast": 1.05 },
+  "film": {}
+}

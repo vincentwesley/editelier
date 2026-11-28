@@ -1,6 +1,7 @@
 //! Project model and read-only queries. Collections are `Arc`'d so a project clone is cheap and an
 //! edit copies only the collection it touches (copy-on-write undo snapshots).
 
+use crate::Grade;
 use craft_time::{FrameRate, Tick};
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
@@ -66,12 +67,15 @@ impl MediaRef {
 
 /// A clip on the magnetic main track. Its timeline start is the sum of the clips before it.
 /// Speed is fixed at 1.0 in M1.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Clip {
     pub id: Id,
     pub media: Id,
     pub source_in: Tick,
     pub source_out: Tick,
+    /// Absent in version 1 files: neutral.
+    #[serde(default)]
+    pub grade: Grade,
 }
 
 impl Clip {
@@ -133,6 +137,9 @@ pub struct Timeline {
     pub main: Arc<Vec<Clip>>,
     pub titles: Arc<Vec<TitleClip>>,
     pub music: Arc<Vec<MusicClip>>,
+    /// Project look (D24), used by clips with no look and a neutral fix. Absent in version 1.
+    #[serde(default)]
+    pub project_grade: Option<Grade>,
 }
 
 /// App-level project facts the shell shows and saves: display name, canvas aspect id, chosen
