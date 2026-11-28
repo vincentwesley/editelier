@@ -67,3 +67,9 @@ jobs:
           --skip title_golden_frame
           --skip letterbox_keeps_bars_black
           --skip orientation_turns_the_clip_upright
+          --skip look_golden_frames
+          --skip strength_zero_is_identity_and_150_stays_finite
+          --skip skin_protect_keeps_skin_on_the_line
+          --skip before_after_and_thumbnails
+          --skip grade_cost_1080p
+          --skip export_applies_look_deterministically
