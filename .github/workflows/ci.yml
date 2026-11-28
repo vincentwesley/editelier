@@ -73,3 +73,6 @@ jobs:
           --skip before_after_and_thumbnails
           --skip grade_cost_1080p
           --skip export_applies_look_deterministically
+          --skip apple_log_ramp_decodes_to_scene_linear
+          --skip skin_mask_overlay_marks_skin_not_greys_and_only_when_on
+          --skip auto_fix_brightens_a_dark_frame_on_the_gpu

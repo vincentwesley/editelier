@@ -1,6 +1,6 @@
 # Handover
 
-Updated at each stopping point. Current: **v0.1.0 released (GitHub pre-release, 2026-11-28); M2 Looks core loop on `main`**.
+Updated at each stopping point. Current: **v0.1.0 released (GitHub pre-release, 2026-11-28); M2 Looks complete on local `main` (unpushed), M2 exit regression run pending**.
 
 ## Done + verified
 - M0: research `docs/research/01–06`, decisions D1–D24, plan, acceptance, legal review, privacy, needs-Vin. Public repo `vincentwesley/editelier`.
@@ -13,7 +13,7 @@ Updated at each stopping point. Current: **v0.1.0 released (GitHub pre-release, 
 
 ## Not done + why
 - MSIX install checks A-MSIX-02..04: dev cert not trusted (owner admin step).
-- M2 remainder in progress: auto Fix, Apple Log input, "show protected area" mask, A-COL-02..05 in the accept runner.
+- M2 remainder done (auto Fix, Apple Log, skin mask, A-COL-02..05 pass). M1 accept regression on M2 code not yet re-run (stopped for low memory); main not pushed until it passes.
 - Owner footage for C-colour / C-phone-* fixtures (NEEDS-VIN).
 
 ## Needs Vin

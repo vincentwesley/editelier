@@ -15,6 +15,9 @@ Owner-only steps, in the order they're needed. Everything else is handled withou
    `Import-Certificate -FilePath "$env:LOCALAPPDATA\Editelier-dev\editelier-dev.cer" -CertStoreLocation Cert:\LocalMachine\TrustedPeople`
    It only trusts packages signed by our local dev key on this laptop.
 
+4b. **LICENSE wording** (decide once): D12 says "Copyright (c) 2026 Vin's Atelier"; the root house rule says "Copyright (c) 2026 Vincent Wesley (Vin's Atelier)". An uncommitted edit to the second form appeared in the repo on 2026-11-28 (another session?); it was reverted to D12. Say which one you want.
+4c. **House credits card** (`_house/credits`): it credits the artist by Instagram handles only; Editelier's copy now also says "Logo by Portus Workstation" per the house rule. Fix `_house` too if you want it everywhere (not touched: outside this project).
+
 ## Optional
 4. **Domain** (costs money, your call): editelier.app and editelier.dev were free on 2026-11-25; editelier.com is taken. Without one, the landing page uses a `*.pages.dev` address.
 5. **Test footage**: a few phone clips with no people in them: 4K HEVC (HDR on), 1080p normal, a short screen recording. Drop them in `test-media/owner/` in the repo folder (gitignored, never published).
