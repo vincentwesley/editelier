@@ -1,0 +1,15 @@
+{
+  "id": "faded-memory",
+  "name": "Faded Memory",
+  "blurb": "Matte pastel, like a nostalgic print.",
+  "version": 1,
+  "params": {
+    "contrast": 0.85,
+    "black_lift": [22, 22, 22],
+    "white_cap": 235,
+    "sat": 0.75,
+    "split": { "hi_hue": 85, "hi_amt": 0.2 },
+    "bands": [{}, {}, {}, { "hue_shift": 10 }, {}, {}, {}, {}]
+  },
+  "film": { "grain": 0.35, "vignette": 0.2 }
+}

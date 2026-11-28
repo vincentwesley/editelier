@@ -229,7 +229,7 @@ fn undo_all_and_redo_all_are_byte_exact() {
                 .map_or(999, |c| c.id)
         };
         let t = |r: &mut Rng| frames(r.next(2000) as i64);
-        let cmd = match rng.next(12) {
+        let cmd = match rng.next(15) {
             0 | 1 => Command::InsertClip {
                 media: 1 + rng.next(2),
                 source_in: t(&mut rng),
@@ -279,6 +279,29 @@ fn undo_all_and_redo_all_are_byte_exact() {
                 start: t(&mut rng),
                 source_in: t(&mut rng),
                 source_out: t(&mut rng),
+            },
+            12 => Command::SetGrade {
+                clips: vec![main_id(&mut rng)],
+                grade: Grade {
+                    look: Some(Library::builtin().looks()[rng.next(12) as usize].id.clone()),
+                    strength: rng.next(16) as f32 / 10.0,
+                    ..Grade::default()
+                },
+                parts: [GradeParts::All, GradeParts::Look][rng.next(2) as usize],
+                drag: Some(step / 3),
+            },
+            13 => Command::SetProjectGrade {
+                grade: (rng.next(2) == 0).then_some(Grade {
+                    fix: Fix {
+                        exposure: 0.5,
+                        ..Fix::default()
+                    },
+                    ..Grade::default()
+                }),
+                drag: None,
+            },
+            14 => Command::ApplyGradeToAll {
+                from: main_id(&mut rng),
             },
             _ => Command::SetMusicGain {
                 id: music_id(&mut rng),
@@ -503,7 +526,7 @@ fn commands_and_projects_round_trip_through_json() {
     })
     .unwrap();
     let json = to_json(s.project());
-    assert!(json.contains("\"version\": 1"));
+    assert!(json.contains("\"version\": 2"));
     let back = from_json(&json).unwrap();
     assert_eq!(back, **s.project());
     assert_eq!(to_json(&back), json);
@@ -512,11 +535,11 @@ fn commands_and_projects_round_trip_through_json() {
 #[test]
 fn project_load_rejects_future_and_broken_files() {
     let json = to_json(&Project::new(Settings::default()));
-    let future = json.replace("\"version\": 1", "\"version\": 2");
+    let future = json.replace("\"version\": 2", "\"version\": 3");
     assert_eq!(
         from_json(&future),
         Err(Error::UnsupportedVersion {
-            found: 2,
+            found: 3,
             supported: FORMAT_VERSION
         })
     );
@@ -524,10 +547,10 @@ fn project_load_rejects_future_and_broken_files() {
         from_json(&future)
             .unwrap_err()
             .to_string()
-            .contains("version 2")
+            .contains("version 3")
     );
     assert!(matches!(
-        from_json(&json.replace("\"version\": 1,", "")),
+        from_json(&json.replace("\"version\": 2,", "")),
         Err(Error::Json(_))
     ));
     assert!(matches!(from_json("not json"), Err(Error::Json(_))));
@@ -635,4 +658,121 @@ fn split_title_and_music_rename_and_canvas() {
     );
     s.undo();
     assert_eq!(s.project().settings.width, 1920);
+}
+
+/// A file written by M1 (format 1): no grades anywhere.
+const V1_FILE: &str = r#"{
+  "version": 1,
+  "info": { "name": "Old", "aspect": "16:9", "export_preset": "youtube-1080", "keymap": "editelier" },
+  "settings": { "width": 1920, "height": 1080, "fps": { "num": 30, "den": 1 }, "sample_rate": 48000 },
+  "media": [{ "id": 1, "path": "a.mp4", "meta": { "kind": "video", "duration": 7056000000000, "fps": { "num": 30, "den": 1 }, "is_vfr": false, "has_audio": true } }],
+  "timeline": { "main": [{ "id": 2, "media": 1, "source_in": 0, "source_out": 705600000000 }], "titles": [], "music": [] },
+  "next_id": 3
+}"#;
+
+#[test]
+fn v1_projects_load_with_neutral_grades_and_resave_as_v2() {
+    let p = from_json(V1_FILE).unwrap();
+    assert_eq!(p.timeline.main[0].grade, Grade::default());
+    assert_eq!(p.timeline.project_grade, None);
+    let lib = Library::builtin();
+    let r = p.resolved_grade(2, lib).unwrap();
+    assert_eq!((r.look, r.film), (LookParams::default(), Film::default()));
+    assert_eq!(p.resolved_grade(99, lib), None);
+    let json = to_json(&p);
+    assert!(json.contains("\"version\": 2") && json.contains("\"skin_protect\": 0.7"));
+    assert_eq!(from_json(&json).unwrap(), p);
+}
+
+#[test]
+fn grade_commands_project_fallback_and_strength_drag() {
+    let mut s = session();
+    let (a, b) = (insert(&mut s, 1, 0, 30), insert(&mut s, 1, 30, 60));
+    let lib = Library::builtin();
+    let look = |id: &str, strength: f32| Grade {
+        look: Some(id.into()),
+        strength,
+        ..Grade::default()
+    };
+    // Project look reaches clips that have no look of their own.
+    s.execute(&Command::SetProjectGrade {
+        grade: Some(look("silver", 1.0)),
+        drag: None,
+    })
+    .unwrap();
+    let silver = &lib.get("silver").unwrap().params;
+    assert_eq!(s.project().resolved_grade(a, lib).unwrap().look, *silver);
+    // A clip with its own fix no longer follows the project.
+    let warm = Grade {
+        fix: Fix {
+            temp: 0.3,
+            ..Fix::default()
+        },
+        ..Grade::default()
+    };
+    s.execute(&Command::SetGrade {
+        clips: vec![a],
+        grade: warm.clone(),
+        parts: GradeParts::Fix,
+        drag: None,
+    })
+    .unwrap();
+    let r = s.project().resolved_grade(a, lib).unwrap();
+    assert_eq!((r.fix.temp, r.look), (0.3, LookParams::default()));
+    assert_eq!(s.project().resolved_grade(b, lib).unwrap().look, *silver);
+    // One strength drag is one undo step.
+    let before = s.project().clone();
+    for k in 0..=15 {
+        s.execute(&Command::SetGrade {
+            clips: vec![a, b],
+            grade: look("golden-hour", k as f32 / 10.0),
+            parts: GradeParts::Look,
+            drag: Some(5),
+        })
+        .unwrap();
+    }
+    let g = &s.project().timeline.main[0].grade;
+    assert_eq!(
+        (g.strength, g.fix.temp),
+        (1.5, 0.3),
+        "parts=look keeps the fix"
+    );
+    assert_eq!(s.undo(), Some("set_grade"));
+    assert_eq!(**s.project(), *before);
+    s.redo();
+    s.execute(&Command::ApplyGradeToAll { from: a }).unwrap();
+    assert_eq!(
+        s.project().timeline.main[1].grade,
+        s.project().timeline.main[0].grade
+    );
+    // Bad grades and ids are refused; JSON uses the registry names.
+    for bad in [
+        look("no-such-look", 1.0),
+        look("silver", 1.6),
+        Grade {
+            skin_protect: f32::NAN,
+            ..Grade::default()
+        },
+    ] {
+        let cmd = Command::SetGrade {
+            clips: vec![a],
+            grade: bad,
+            parts: GradeParts::All,
+            drag: None,
+        };
+        assert!(s.execute(&cmd).is_err());
+    }
+    assert_eq!(
+        s.execute(&Command::ApplyGradeToAll { from: 999 }),
+        Err(Error::NotFound(999))
+    );
+    let cmd: Command = serde_json::from_str(
+        r#"{"cmd":"set_grade","clips":[2],"grade":{"look":"natural","strength":0.5}}"#,
+    )
+    .unwrap();
+    assert_eq!(cmd.name(), "set_grade");
+    assert!(
+        serde_json::from_str::<Command>(r#"{"cmd":"set_project_grade","grade":{"evil":1}}"#)
+            .is_err()
+    );
 }

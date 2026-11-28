@@ -1,0 +1,14 @@
+{
+  "id": "neon-night",
+  "name": "Neon Night",
+  "blurb": "City night in cyan and magenta light.",
+  "version": 1,
+  "params": {
+    "exposure": -0.3,
+    "contrast": 1.2,
+    "black_lift": [4, 4, 4],
+    "split": { "sh_hue": 250, "sh_amt": 0.2 },
+    "bands": [{}, { "hue_shift": -5 }, {}, {}, { "sat": 1.35 }, {}, {}, { "sat": 1.35 }]
+  },
+  "film": { "halation": 0.35, "bloom": 0.4, "grain": 0.3 }
+}

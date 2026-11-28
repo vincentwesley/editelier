@@ -31,14 +31,17 @@ impl Session {
     }
 
     /// Apply `cmd` as one undo step; a failed command leaves everything untouched. Consecutive
-    /// commands with the same `drag` id (trims from one mouse drag) share a single undo step.
+    /// commands of one kind with the same `drag` id (trims or strength from one mouse drag) share a single undo step.
     pub fn execute(&mut self, cmd: &Command) -> Result<Option<Id>, Error> {
         let mut next = (*self.project).clone();
         let created = cmd.apply(&mut next)?;
         let drag = cmd.drag();
         let coalesce = drag.is_some()
             && self.redo.is_empty()
-            && self.undo.last().is_some_and(|e| e.drag == drag);
+            && self
+                .undo
+                .last()
+                .is_some_and(|e| e.drag == drag && e.label == cmd.name());
         let before = std::mem::replace(&mut self.project, Arc::new(next));
         if !coalesce {
             self.undo.push(Entry {

@@ -3,8 +3,9 @@
 use crate::{Error, Project};
 use serde::{Deserialize, Serialize};
 
-/// The project file format this build writes and reads.
-pub const FORMAT_VERSION: u32 = 1;
+/// The project file format this build writes; it reads every version from 1 up to this one.
+/// 2 added clip and project grades (D24), which default to neutral when a v1 file lacks them.
+pub const FORMAT_VERSION: u32 = 2;
 
 #[derive(Serialize)]
 struct Out<'a> {
@@ -31,7 +32,7 @@ pub fn to_json(p: &Project) -> String {
 pub fn from_json(s: &str) -> Result<Project, Error> {
     let json = |e: serde_json::Error| Error::Json(e.to_string());
     let Version { version } = serde_json::from_str(s).map_err(json)?;
-    if version != u64::from(FORMAT_VERSION) {
+    if !(1..=u64::from(FORMAT_VERSION)).contains(&version) {
         return Err(Error::UnsupportedVersion {
             found: version,
             supported: FORMAT_VERSION,
