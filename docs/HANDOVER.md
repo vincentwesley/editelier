@@ -1,26 +1,20 @@
 # Handover
 
-Updated at each stopping point. Current: **M1 feature-complete, not yet tagged**, `main`, 2026-11-26.
+Updated at each stopping point. Current: **v0.1.0 released (GitHub pre-release, 2026-11-28); M2 Looks core loop on `main`**.
 
 ## Done + verified
-- M0: research `docs/research/01–06`, decisions D1–D22, plan, acceptance, legal review, privacy, needs-Vin. Public repo `vincentwesley/editelier` (pre-public gate + security review passed).
-- Preview surface: wgpu DX12 child HWND above WebView2, 60 fps on Iris Xe (`docs/spikes/preview-surface.md`).
-- `editelier-core`: tick time (vendored craft-time, MIT), magnetic main track + title + music tracks, undoable commands, project JSON v1 (tests green).
-- `editelier-media`: probe (VFR, rotation, colour tags), PTS/keyframe index, frame-exact MF decode (DXVA), thumbnails, waveforms, proxies, EXIF (8 orientations), A/V start alignment, streamed audio cache (tests green).
-- `editelier-export`: MF encoders (QSV found; AMF/NVENC paths ready), presets, ebur128 + true-peak limiter; VMAF ≈ 99.9 on synthetic pattern; conformant MP4 (ffprobe).
-- `editelier-render`: YUV→linear Rec.709, identity grade stage (neutral round trip ≤ 1/255), titles (house fonts), orientation, NV12 output.
-- App: Tauri commands per the UI contract, playback, export job; zero-copy decode→render→encode.
-- Perf (Iris Xe, under load): export 1080p ≈ 1.9–2.2× realtime, 4K ≈ 1.0×; preview 1080p 30/30 fps, 4K proxy ≈ 40 fps, 4K original ≈ 38 fps bench.
-- UI: welcome ("What are you making?"), editor, canvas timeline, keymaps (default/Premiere-style/Resolve-style), export dialog, About, toasts; Vitest 31, Playwright 18 + axe both themes.
-- Real-app e2e (off-screen WebView2, agent channel): 8/8 flows incl. export verified by ffprobe.
-- MSIX: `cargo xtask package --dev-cert` builds a signed 76 MB package (dev only; bundles the dev LGPLv3 FFmpeg).
-- Security: agent channel reviewed clean; UNC/WebDAV project-path leak fixed; ffmpeg restricted to file protocol.
+- M0: research `docs/research/01–06`, decisions D1–D24, plan, acceptance, legal review, privacy, needs-Vin. Public repo `vincentwesley/editelier`.
+- **M1 (tagged `v0.1.0`)**: editing core, media (probe incl. MF colour fill D23, index, MF decode, proxies, EXIF, A/V offset), renderer (grade stage, titles, NV12, orientation), playback, export (MF QSV/AMF/NVENC/software, presets, loudness), UI (welcome, editor, timeline, keymaps, export dialog, About + credits card), own LGPLv2.1 FFmpeg 8.1.3, MSIX (dev-signed) + portable ZIP (`cargo xtask package [--dev-cert|--portable]`), Windows CI.
+- Acceptance (M1, 2026-11-28): see `docs/ACCEPTANCE.md` "Last run": CUT/QUAL/PERF/UI/COL-01/IMPORT/LEGAL pass (some partial); MSIX-02..04 blocked on the dev cert. Perf: export 1080p 4.0×, 4K 1.85× realtime; 4K proxy preview 60 fps.
+- Usability walkthroughs (first-timer, pro switcher) + design review: `docs/usability/2026-11-28-m1.md`; fixes merged.
+- Legal review 2026-11-28: portable ZIP + FFmpeg swap steps, not-affiliated note, MPL notices, external links open in the browser (allow-listed, only app schemes navigate the window), privacy wording.
+- **Release:** https://github.com/vincentwesley/editelier/releases/tag/v0.1.0 (portable ZIP, test-signed MSIX + .cer, FFmpeg source zip, SHA256SUMS).
+- **M2 Looks (on main, not tagged):** D24 grade model (core), 12 built-in looks (MIT JSON), strength 0–150 %, skin protect, fused WGSL grade (Fix → ACEScct Look → DRT → film: halation/bloom/grain/vignette/matte), HLG/PQ input, before/after, look thumbnails, grade commands (Tauri + agent), Looks panel UI. Grade cost 4.98 ms p95 at 1080p on Iris Xe. Security review clean.
 
 ## Not done + why
-- Own LGPLv2.1 FFmpeg build: needs Docker/WSL2/MSYS2 toolchain; until then the MSIX must not be published (A-LEGAL-01 fails by design).
-- MSIX install/launch/uninstall checks: need the dev cert trusted (owner admin step).
-- UI-driven export in e2e: native folder picker can't be automated yet.
-- Usability walkthroughs, design review, full acceptance run, CI, v0.1.0 tag: next session (see `docs/next-session.md`).
+- MSIX install checks A-MSIX-02..04: dev cert not trusted (owner admin step).
+- M2 remainder in progress: auto Fix, Apple Log input, "show protected area" mask, A-COL-02..05 in the accept runner.
+- Owner footage for C-colour / C-phone-* fixtures (NEEDS-VIN).
 
 ## Needs Vin
 See `docs/NEEDS-VIN.md`.
