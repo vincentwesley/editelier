@@ -13,7 +13,7 @@ Updated at each stopping point. Current: **v0.1.0 released (GitHub pre-release, 
 
 ## Not done + why
 - MSIX install checks A-MSIX-02..04: dev cert not trusted (owner admin step).
-- M2 remainder done (auto Fix, Apple Log, skin mask, A-COL-02..05 pass). M1 accept regression on M2 code not yet re-run (stopped for low memory); main not pushed until it passes.
+- M2 remainder done (auto Fix, Apple Log, skin mask, A-COL-02..05 pass). M1 accept on M2 code: groups 1 + PERF pass (perf regression fixed); A-UI-01..06 still to run (low-memory guard stopped it twice); main not pushed until it passes.
 - Owner footage for C-colour / C-phone-* fixtures (NEEDS-VIN).
 
 ## Needs Vin

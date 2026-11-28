@@ -21,7 +21,8 @@ Easy, really good colour-graded cinematic video AND photos (vibrant, film-like, 
 ## Current state (2026-11-28, end of session 4)
 - **v0.1.0 released** (GitHub pre-release, tag `v0.1.0` at 147b20b): portable ZIP, test-signed MSIX + `.cer`, FFmpeg LGPL source zip, SHA256SUMS. M1 acceptance "Last run" table in `docs/ACCEPTANCE.md`; usability walkthroughs `docs/usability/2026-11-28-m1.md`; legal review ticked (2026-11-28).
 - **M2 Looks is on local `main`, NOT pushed** (ahead of origin; see `git log origin/main..main`): D24 grade model + 12 looks (core), fused WGSL grade + film layer + HLG/PQ/Apple Log input + skin mask + auto Fix (render), grade commands/thumbnails/before-after (shell + agent), Looks panel (UI), D25 (Apple Log detection). A-COL-01..05 pass (A-COL-05: 3.36 ms p95 at 1080p, budget 5). Workspace tests, clippy, UI check/build/Playwright all green. Security review of the new IPC: clean.
-- **Not yet done for M2 exit:** re-run the M1 accept groups on the M2 code (the run was stopped for low memory before it printed anything). Run each group as its own command, with the laptop idle: (1) CUT/QUAL/IMPORT/LEGAL/MSIX-01, (2) PERF-01..04, (3) UI-01..06. If green: push main (CI runs; skip list already has the M2 GPU tests), update the Last run table, tag `v0.2.0` + pre-release like v0.1.0 (`cargo xtask package --dev-cert`, `--portable`).
+- **M2 exit status (2026-11-28 evening):** on M2 main, group 1 (CUT/QUAL/IMPORT/LEGAL/MSIX-01) 18/18 pass; PERF-01..04 pass after the regression fix (neutral export back to v0.1.0 speed, 4K proxy 59.7 fps; a 100 % look roughly doubles export time). **Still to run: A-UI-01..06** (stopped twice by the low-memory guard; close Discord/Chrome first). If green: push main (CI skip list already covers the M2 GPU tests), update the Last run table, tag `v0.2.0` + pre-release like v0.1.0 (`cargo xtask package --dev-cert` and `--portable`).
+- **Shared-target gotcha:** binaries built from a builder worktree embed that worktree's path (`CARGO_MANIFEST_DIR`). After worktrees are removed, `touch xtask/src/main.rs` (and rebuild the app) before running `cargo xtask` from main, or npm calls fail with "directory name is invalid". `test-media/` can vanish: `cargo xtask fetch-media` regenerates it.
 
 ## Next (in order)
 1. M2 exit (above), then try the looks on real footage (owner clips in `test-media/owner/` when they exist) and tune look JSON in `crates/editelier-core/looks/`.
@@ -33,6 +34,7 @@ Easy, really good colour-graded cinematic video AND photos (vibrant, film-like, 
 - 10-bit (P010) frames still go through the CPU on the zero-copy path.
 - HLG/PQ/Apple Log go through the DRT (M2); HLG/PQ proxies still take the SDR path (unverified). Apple Log detection is a heuristic (ProRes + BT.2020 + unnamed transfer) with a per-media override. Video flips from display matrix not handled (rotation is). HEIC untested (no local encoder).
 - Shipped ffprobe can't read H.264/HEVC bitstreams; MF fills bit depth + colour for the first video stream only (D23). 4:2:2/4:4:4/12-bit profiles and DCI-P3 primaries stay unknown.
+- Graded export is ~2× the neutral cost (grade is a second full-res pass); fuse non-film looks into the input pass if export speed with looks matters.
 - MF limits: no B-frames, AAC max 192 kbps, moov relocation ≤ 4 GiB, no lossless H.264.
 - 150% DPI untested; live drag-resize flicker not eyeballed.
 - `e2e-app` npm audit: high findings only via `extract-zip` (puppeteer download, dev-only, unused).
