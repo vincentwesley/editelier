@@ -51,6 +51,19 @@ pub struct Engine {
     pub bypass: Mutex<BeforeAfter>,
 }
 
+/// Same decoded picture at every timeline frame: settings, media and the main track's
+/// (media, in, out) sequence are equal.
+fn same_pictures(a: &Project, b: &Project) -> bool {
+    let key = |p: &Project| {
+        p.timeline
+            .main
+            .iter()
+            .map(|c| (c.media, c.source_in, c.source_out))
+            .collect::<Vec<_>>()
+    };
+    a.settings == b.settings && a.media == b.media && key(a) == key(b)
+}
+
 /// The grade the main-track clip in `layers` renders with (D24); neutral where there is none.
 /// Titles are never graded (D20).
 pub fn grade_at(p: &Project, layers: &[Layer]) -> ResolvedGrade {
@@ -97,9 +110,13 @@ impl Engine {
     }
 
     /// A new project state (edit, undo, open): cached frames are stale.
+    /// Frames stay cached when only grades, titles or music changed: the ring holds decoded
+    /// source pictures and the grade is applied at render time (D24).
     pub fn set_project(&self, p: Arc<Project>) {
-        *self.project.write().unwrap() = p;
-        self.invalidate();
+        let old = std::mem::replace(&mut *self.project.write().unwrap(), p.clone());
+        if !same_pictures(&old, &p) {
+            self.invalidate();
+        }
     }
 
     /// Media changed (proxy ready, audio loaded): drop cached frames.
@@ -363,5 +380,77 @@ impl Engine {
         }
         self.audio_live.store(false, Ordering::Relaxed);
         drop(stream);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use editelier_core::{
+        Command, FrameRate, Grade, GradeParts, MediaKind, MediaMeta, Session, Settings,
+        TICKS_PER_SECOND,
+    };
+
+    #[test]
+    fn grade_edits_keep_decoded_frames() {
+        let mut s = Session::new(Project::new(Settings::default()));
+        let media = s
+            .execute(&Command::AddMedia {
+                path: "a.mp4".into(),
+                meta: MediaMeta {
+                    kind: MediaKind::Video,
+                    duration: Tick(10 * TICKS_PER_SECOND),
+                    fps: Some(FrameRate::FPS_30),
+                    is_vfr: false,
+                    has_audio: false,
+                },
+            })
+            .unwrap()
+            .unwrap();
+        let clip = s
+            .execute(&Command::InsertClip {
+                media,
+                source_in: Tick::ZERO,
+                source_out: Tick(5 * TICKS_PER_SECOND),
+                index: None,
+            })
+            .unwrap()
+            .unwrap();
+        let e = Engine::new(Library::default());
+        e.set_project(s.project().clone());
+        let cached = |e: &Engine| e.ring.lock().unwrap().len();
+        e.ring.lock().unwrap().insert(0, None);
+        let grade = Grade {
+            look: Some("golden-hour".into()),
+            strength: 0.6,
+            ..Grade::default()
+        };
+        s.execute(&Command::SetGrade {
+            clips: vec![clip],
+            grade: grade.clone(),
+            parts: GradeParts::All,
+            drag: Some(1),
+        })
+        .unwrap();
+        s.execute(&Command::SetProjectGrade {
+            grade: Some(grade),
+            drag: None,
+        })
+        .unwrap();
+        s.execute(&Command::ApplyGradeToAll { from: clip }).unwrap();
+        e.set_project(s.project().clone());
+        assert_eq!(cached(&e), 1, "grade edits keep the cache");
+        assert_eq!(
+            e.project().timeline.main[0].grade.look.as_deref(),
+            Some("golden-hour")
+        );
+        s.execute(&Command::TrimEnd {
+            id: clip,
+            source_out: Tick(4 * TICKS_PER_SECOND),
+            drag: None,
+        })
+        .unwrap();
+        e.set_project(s.project().clone());
+        assert_eq!(cached(&e), 0, "a trim drops cached frames");
     }
 }

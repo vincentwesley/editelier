@@ -43,6 +43,8 @@ pub struct Core {
     pub dirs: Dirs,
     pub gpu: Option<Gpu>,
     jobs: Mutex<HashMap<String, CancelToken>>,
+    /// Look-strip renderer, built on first use.
+    thumbs: Mutex<Option<Renderer>>,
     /// Bumped when the project is replaced: background work for the old one stops.
     generation: AtomicU64,
     counter: AtomicU64,
@@ -112,6 +114,7 @@ impl Core {
             dirs,
             gpu,
             jobs: Mutex::new(HashMap::new()),
+            thumbs: Mutex::new(None),
             generation: AtomicU64::new(0),
             counter: AtomicU64::new(1),
         })
@@ -655,10 +658,11 @@ impl Core {
             .get(&media)
             .cloned()
             .ok_or_else(|| ApiError::new("media_offline", "That clip's media is offline."))?;
-        // ponytail: a fresh decoder + renderer per call (MF decoders aren't Send); keep them on
-        // a worker thread if the strip refresh gets slow.
+        // ponytail: a fresh decoder per call (MF decoders aren't Send); keep one on a worker
+        // thread if the strip refresh gets slow.
         let frame = Decoders::new(tools, None).decode(&e, st, true)?;
-        let mut r = Renderer::new(&gpu, Fonts::bundled());
+        let mut cached = self.thumbs.lock().unwrap();
+        let r = cached.get_or_insert_with(|| Renderer::new(&gpu, Fonts::bundled()));
         let base = p.grade_of(id).cloned().unwrap_or_default();
         r.set_grade(
             &base.resolve(GradeLibrary::builtin()),
