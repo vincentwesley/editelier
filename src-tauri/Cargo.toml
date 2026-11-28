@@ -24,6 +24,9 @@ editelier-render = { path = "../crates/editelier-render" }
 wgpu = { version = "30.0.2", default-features = false, features = ["dx12", "wgsl"] }
 raw-window-handle = "0.6.2"
 pollster = "1.0.3"
+# Look thumbnails as PNG data URLs; both already in the tree via Tauri.
+png = "0.18.1"
+base64 = "0.23.1"
 # Same major as tauri 2.12 uses, so HWND types match and no second copy is built.
 windows = { version = "0.62.2", features = [
   "Win32_Foundation",

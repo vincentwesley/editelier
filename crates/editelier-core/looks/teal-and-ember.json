@@ -3,6 +3,7 @@
   "name": "Teal & Ember",
   "blurb": "Classic warm-cool separation, kept restrained.",
   "version": 1,
+  "skin_protect_min": 0.8,
   "params": {
     "contrast": 1.2,
     "split": { "sh_hue": 210, "sh_amt": 0.3, "hi_hue": 60, "hi_amt": 0.25 },

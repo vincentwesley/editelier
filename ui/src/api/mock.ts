@@ -9,13 +9,16 @@ import {
   type CommandMap,
   type CommandName,
   type EventMap,
+  type Grade,
   type KeymapId,
+  type LookInfo,
   type MediaRef,
   type PresetId,
   type Project,
   type RecentProject,
   type Snapshot,
   type Ticks,
+  NEUTRAL_GRADE,
 } from "./types";
 
 const fail = (code: string, message: string): never => {
@@ -61,6 +64,46 @@ function fakeMedia(path: string, n: number): MediaRef {
   };
 }
 
+/** The 12 built-in looks (crates/editelier-core/looks), with a hue for the placeholder thumbnails (-1 = mono). */
+const LOOKS: (LookInfo & { hue: number })[] = [
+  { id: "sunlit-film", name: "Sunlit Film", blurb: "Bright retro film, blown sun, hot reds.", hue: 20 },
+  { id: "quiet-street", name: "Quiet Street", blurb: "Muted, cool and soft, with autumn accents.", hue: 210 },
+  { id: "blue-hour-room", name: "Blue Hour Room", blurb: "Moody night interior in teal light.", hue: 190 },
+  { id: "warm-close-up", name: "Warm Close-up", blurb: "Soft golden skin against a cool fill.", hue: 35 },
+  { id: "clean-pop", name: "Clean Pop", blurb: "Crisp, bright and colourful, with natural skin.", hue: 320 },
+  { id: "golden-hour", name: "Golden Hour", blurb: "Warm sunset glow.", hue: 45 },
+  { id: "teal-and-ember", name: "Teal & Ember", blurb: "Classic warm-cool separation, kept restrained.", hue: 175 },
+  { id: "faded-memory", name: "Faded Memory", blurb: "Matte pastel, like a nostalgic print.", hue: 280 },
+  { id: "print-classic", name: "Print Classic", blurb: "Rich and dense, with deep shadows.", hue: 10 },
+  { id: "neon-night", name: "Neon Night", blurb: "City night in cyan and magenta light.", hue: 300 },
+  { id: "silver", name: "Silver", blurb: "Punchy black and white.", hue: -1 },
+  { id: "natural", name: "Natural", blurb: "Just fixed: balanced, true colour.", hue: 100 },
+];
+
+/** Same checks the core makes on a grade (strength 0..1.5, skin protect 0..1, fix ranges, known look). */
+function checkGrade(g: Partial<Grade>): Grade {
+  const inRange = (v: unknown, lo: number, hi: number) => typeof v === "number" && v >= lo && v <= hi;
+  const full: Grade = { ...structuredClone(NEUTRAL_GRADE), ...g, fix: { ...NEUTRAL_GRADE.fix, ...g.fix } };
+  const ok =
+    inRange(full.strength, 0, 1.5) &&
+    inRange(full.skin_protect, 0, 1) &&
+    inRange(full.fix.exposure, -3, 3) &&
+    inRange(full.fix.temp, -1, 1) &&
+    inRange(full.fix.tint, -1, 1);
+  if (!ok) fail("invalid", "a grade value is out of range");
+  if (full.look !== null && !LOOKS.some((l) => l.id === full.look)) fail("invalid", "unknown look");
+  return full;
+}
+
+/** A coloured gradient placeholder per look, blended from the media's hue by strength (192x108 like the real strip). */
+function lookThumb(look: (typeof LOOKS)[number], base: number, strength: number): string {
+  const s = Math.min(strength, 1);
+  const sat = look.hue < 0 ? 0 : Math.round(30 + 30 * s);
+  const hue = look.hue < 0 ? 0 : Math.round(base * (1 - s) + look.hue * s) % 360;
+  const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="192" height="108"><defs><linearGradient id="g" x2="1" y2="1"><stop offset="0" stop-color="hsl(${hue} ${sat}% 45%)"/><stop offset="1" stop-color="hsl(${(hue + 40) % 360} ${sat}% 15%)"/></linearGradient></defs><rect width="192" height="108" fill="url(#g)"/></svg>`;
+  return `data:image/svg+xml,${encodeURIComponent(svg)}`;
+}
+
 const SAMPLE_MEDIA = ["Beach day 4K.mp4", "Phone clip VFR.mp4", "Interview.mp4", "Theme song.mp3"];
 
 export interface MockOptions {
@@ -80,6 +123,7 @@ export function createMock({ tick = 120 }: MockOptions = {}): Backend {
   const jobs = new Map<string, ReturnType<typeof setInterval>>();
   let playTimer: ReturnType<typeof setInterval> | undefined;
   let playhead: Ticks = 0;
+  let lastDrag: number | undefined;
 
   const emit = <K extends keyof EventMap>(event: K, payload: EventMap[K]) =>
     listeners.get(event)?.forEach((cb) => cb(structuredClone(payload)));
@@ -117,7 +161,7 @@ export function createMock({ tick = 120 }: MockOptions = {}): Backend {
           tl.music.push({ id: id("a"), media_id, start: 0, source_in: 0, source_out: m.probe.duration, gain_db: 0, fade_in: 0, fade_out: 0 });
           return "Add music";
         }
-        const clip = { id: id("c"), media_id, source_in: 0, source_out: floorFrame(m.probe.duration) };
+        const clip = { id: id("c"), media_id, source_in: 0, source_out: floorFrame(m.probe.duration), grade: structuredClone(NEUTRAL_GRADE) };
         tl.main.splice(name === "timeline.append" ? tl.main.length : Math.max(0, Math.min(index, tl.main.length)), 0, clip);
         return "Add clip";
       }
@@ -238,6 +282,30 @@ export function createMock({ tick = 120 }: MockOptions = {}): Backend {
         if (u.fade_out !== undefined) c.fade_out = Math.max(0, Math.min(len, u.fade_out));
         return u.start !== undefined ? "Move music" : "Music volume and fades";
       }
+      case "grade.set": {
+        const { clip_ids, grade, parts = "all" } = a as CommandMap["grade.set"];
+        if (!clip_ids.length) fail("invalid", "pick at least one clip to grade");
+        const g = checkGrade(grade);
+        for (const cid of clip_ids) {
+          const c = tl.main.find((x) => x.id === cid) ?? fail("not_found", "That clip is gone.");
+          if (parts === "all") c.grade = structuredClone(g);
+          else if (parts === "fix") c.grade.fix = { ...g.fix };
+          else if (parts === "film") c.grade.film = structuredClone(g.film);
+          else Object.assign(c.grade, { look: g.look, strength: g.strength, skin_protect: g.skin_protect });
+        }
+        return "Grade";
+      }
+      case "grade.set_project": {
+        const { grade } = a as CommandMap["grade.set_project"];
+        tl.project_grade = grade === null ? null : checkGrade(grade);
+        return "Project look";
+      }
+      case "grade.apply_to_all": {
+        const { from } = a as CommandMap["grade.apply_to_all"];
+        const src = tl.main.find((x) => x.id === from) ?? fail("not_found", "That clip is gone.");
+        for (const c of tl.main) c.grade = structuredClone(src.grade);
+        return "Apply grade to all";
+      }
       default:
         return fail("unknown_command", `Unknown command ${String(name)}.`);
     }
@@ -255,7 +323,10 @@ export function createMock({ tick = 120 }: MockOptions = {}): Backend {
     }
     const next = structuredClone(p);
     const label = apply(next, name, args as never);
-    undoStack.push({ label, project: p });
+    // Same drag number as the last edit = one gesture, one undo step (as the core coalesces).
+    const drag = typeof args.drag === "number" ? args.drag : undefined;
+    if (drag === undefined || drag !== lastDrag || !undoStack.length) undoStack.push({ label, project: p });
+    lastDrag = drag;
     redoStack = [];
     project = next;
     setTimeout(() => emit("autosaved", { at: new Date().toISOString() }), tick);
@@ -286,7 +357,7 @@ export function createMock({ tick = 120 }: MockOptions = {}): Backend {
         export_preset: preset,
         keymap: (a.keymap as KeymapId) ?? "editelier",
         media: [],
-        timeline: { main: [], titles: [], music: [] },
+        timeline: { main: [], titles: [], music: [], project_grade: null },
       };
       undoStack = [];
       redoStack = [];
@@ -355,6 +426,21 @@ export function createMock({ tick = 120 }: MockOptions = {}): Backend {
       jobs.delete(String(a.job));
     },
     reveal_path: () => undefined,
+    looks_list: () => LOOKS.map(({ id, name, blurb }) => ({ id, name, blurb })),
+    grade_thumbnails(a) {
+      const p = need();
+      const c = p.timeline.main.find((x) => x.id === a.clip) ?? fail("not_found", "That clip is gone.");
+      if (a.at != null && !Number.isFinite(a.at)) fail("invalid", "That is not a time.");
+      const g = c.grade.look === null && p.timeline.project_grade ? p.timeline.project_grade : c.grade;
+      const base = hash(media(p, c.media_id).name) % 360;
+      return LOOKS.map((l) => lookThumb(l, base, g.strength));
+    },
+    preview_before_after(a) {
+      const x = a.x ?? null;
+      if (a.mode === "split") {
+        if (x !== null && !(typeof x === "number" && x >= 0 && x <= 1)) fail("invalid", "The split must be between 0 and 1.");
+      } else if ((a.mode !== "off" && a.mode !== "full") || x !== null) fail("invalid", "Before/after is off, full or split.");
+    },
     transport_seek(a) {
       playhead = Math.max(0, Number(a.ticks) || 0);
     },

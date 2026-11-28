@@ -41,6 +41,7 @@ Strength (0–150 %) lerps every value from identity and clamps to these ranges;
 - **Warm Close-up skin rotate +10° / skin sat 0.9**: the orange band (60°, where skin sits).
 - **Print Classic "density"** (lum −0.15 × chroma): `lum −0.15` on all 8 bands (bands are chroma
   weighted).
-- **Teal & Ember skin protect min 0.8**: not a look field; `Grade.skin_protect` is per grade.
+- **Teal & Ember skin protect min 0.8**: the optional look field `skin_protect_min` (0..1);
+  `Grade::resolve` uses max(grade `skin_protect`, look minimum).
 - **Natural "auto Fix"**: auto exposure/WB is a separate feature; the look is contrast 1.05 only.
 - **Sunlit Film "yellow-green" band**: the yellow band (100°).

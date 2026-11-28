@@ -4,7 +4,7 @@
   "blurb": "Bright retro film, blown sun, hot reds.",
   "version": 1,
   "params": {
-    "exposure": 0.6,
+    "exposure": 0.4,
     "contrast": 1.35,
     "shoulder": 0.6,
     "black_lift": [3, 7, 12],

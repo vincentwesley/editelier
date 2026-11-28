@@ -988,11 +988,13 @@ dependencies = [
 name = "editelier"
 version = "0.1.0"
 dependencies = [
+ "base64 0.23.1",
  "cpal",
  "editelier-core",
  "editelier-export",
  "editelier-media",
  "editelier-render",
+ "png",
  "pollster",
  "raw-window-handle",
  "serde",

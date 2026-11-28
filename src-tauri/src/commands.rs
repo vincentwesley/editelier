@@ -5,11 +5,13 @@
 use crate::api::{self, ApiError, ApiResult, ProxyState, Snapshot, invalid};
 use crate::engine::Engine;
 use crate::export;
-use crate::library::{self, Library, Proxy};
-use editelier_core::{Command, Id, Project, ProjectInfo, Session, Settings, Tick};
+use crate::library::{self, Decoders, Library, Proxy};
+use editelier_core::{
+    Command, Grade, Id, Library as GradeLibrary, Project, ProjectInfo, Session, Settings, Tick,
+};
 use editelier_export::CancelToken;
 use editelier_media::{Tools, cache, ffmpeg, needs_proxy, win};
-use editelier_render::Gpu;
+use editelier_render::{BeforeAfter, Fonts, Gpu, Renderer};
 use serde::Serialize;
 use serde_json::Value;
 use std::collections::HashMap;
@@ -616,6 +618,132 @@ impl Core {
             c.cancel();
         }
     }
+
+    /// Main-track clip `clip`'s frame at timeline time `at` (default: the playhead, kept inside
+    /// the clip) under each built-in look at the clip's strength, fix and skin protect: 12 PNG
+    /// data URLs of [`THUMB`] size, in strip order.
+    pub fn grade_thumbnails(&self, clip: &str, at: Option<f64>) -> ApiResult<Vec<String>> {
+        let gone = || ApiError::new("not_found", "That clip is gone.");
+        let id: Id = clip.parse().map_err(|_| gone())?;
+        if at.is_some_and(|a| !a.is_finite()) {
+            return Err(invalid("That is not a time."));
+        }
+        let gpu = self
+            .gpu
+            .clone()
+            .ok_or_else(|| ApiError::new("no_gpu", "Looks need a DirectX 12 graphics card."))?;
+        let tools = self.tools()?.clone();
+        let p = self.engine.project();
+        let (start, c) = p.main_clips().find(|(_, c)| c.id == id).ok_or_else(gone)?;
+        let last = start + c.duration() - p.settings.fps.frame_duration();
+        let want = at.map_or_else(|| self.engine.position().0, |a| Tick(a as i64));
+        let t = p.settings.fps.snap(want.clamp(start, last.max(start)));
+        let layers = p.layers_at(t);
+        let (media, st) = layers
+            .iter()
+            .find_map(|l| match l {
+                editelier_core::Layer::Video {
+                    media, source_time, ..
+                } => Some((*media, *source_time)),
+                _ => None,
+            })
+            .ok_or_else(gone)?;
+        let e = self
+            .lib
+            .read()
+            .unwrap()
+            .get(&media)
+            .cloned()
+            .ok_or_else(|| ApiError::new("media_offline", "That clip's media is offline."))?;
+        // ponytail: a fresh decoder + renderer per call (MF decoders aren't Send); keep them on
+        // a worker thread if the strip refresh gets slow.
+        let frame = Decoders::new(tools, None).decode(&e, st, true)?;
+        let mut r = Renderer::new(&gpu, Fonts::bundled());
+        let base = p.grade_of(id).cloned().unwrap_or_default();
+        r.set_grade(
+            &base.resolve(GradeLibrary::builtin()),
+            p.settings.fps.frame_at(t).max(0) as u64,
+        );
+        r.upload(&frame.source()).map_err(render_err)?;
+        let grades: Vec<_> = GradeLibrary::builtin()
+            .looks()
+            .iter()
+            .map(|l| {
+                Grade {
+                    look: Some(l.id.clone()),
+                    film: None,
+                    ..base.clone()
+                }
+                .resolve(GradeLibrary::builtin())
+            })
+            .collect();
+        r.render_thumbnails(&grades, THUMB)
+            .map_err(render_err)?
+            .iter()
+            .map(|rgba| png_data_url(THUMB, rgba))
+            .collect()
+    }
+
+    /// Viewer before/after (D24): `off`, `full` (hold the backslash key) or `split` at `x`
+    /// (0..=1 of the width, default the middle).
+    pub fn before_after(&self, mode: &str, x: Option<f64>) -> ApiResult<()> {
+        let b = match (mode, x) {
+            ("off", None) => BeforeAfter::Off,
+            ("full", None) => BeforeAfter::Full,
+            ("split", x) => {
+                let x = x.unwrap_or(0.5);
+                if !(0.0..=1.0).contains(&x) {
+                    return Err(invalid("The split must be between 0 and 1."));
+                }
+                BeforeAfter::SplitAt(x as f32)
+            }
+            _ => return Err(invalid("Before/after is off, full or split.")),
+        };
+        *self.engine.bypass.lock().unwrap() = b;
+        Ok(())
+    }
+}
+
+/// Look thumbnail size (D24 strip).
+pub const THUMB: (u32, u32) = (192, 108);
+
+fn render_err(e: editelier_render::RenderError) -> ApiError {
+    ApiError::new("render", e.to_string())
+}
+
+fn png_data_url((w, h): (u32, u32), rgba: &[u8]) -> ApiResult<String> {
+    use base64::Engine as _;
+    let mut out = Vec::new();
+    let mut enc = png::Encoder::new(&mut out, w, h);
+    enc.set_color(png::ColorType::Rgba);
+    enc.set_depth(png::BitDepth::Eight);
+    enc.write_header()
+        .and_then(|mut wr| wr.write_image_data(rgba))
+        .map_err(|e| ApiError::new("render", e.to_string()))?;
+    Ok(format!(
+        "data:image/png;base64,{}",
+        base64::engine::general_purpose::STANDARD.encode(out)
+    ))
+}
+
+/// A built-in look for the UI strip.
+#[derive(Serialize)]
+pub struct LookInfo {
+    id: String,
+    name: String,
+    blurb: String,
+}
+
+pub fn looks() -> Vec<LookInfo> {
+    GradeLibrary::builtin()
+        .looks()
+        .iter()
+        .map(|l| LookInfo {
+            id: l.id.clone(),
+            name: l.name.clone(),
+            blurb: l.blurb.clone(),
+        })
+        .collect()
 }
 
 /// `dir/stem.ext`, or `dir/stem (2).ext` and so on when taken.
@@ -864,6 +992,30 @@ pub async fn reveal_path(path: String) -> Res<()> {
     }
     cmd.spawn()?;
     Ok(())
+}
+
+#[tauri::command]
+pub async fn looks_list() -> Res<Vec<LookInfo>> {
+    Ok(looks())
+}
+
+#[tauri::command]
+pub async fn grade_thumbnails(
+    state: State<'_, crate::AppState>,
+    clip: String,
+    at: Option<f64>,
+) -> Res<Vec<String>> {
+    let c = core(&state);
+    blocking(move || c.grade_thumbnails(&clip, at)).await
+}
+
+#[tauri::command]
+pub async fn preview_before_after(
+    state: State<'_, crate::AppState>,
+    mode: String,
+    x: Option<f64>,
+) -> Res<()> {
+    core(&state).before_after(&mode, x)
 }
 
 #[tauri::command]

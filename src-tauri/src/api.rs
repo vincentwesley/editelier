@@ -3,8 +3,8 @@
 
 use crate::library::{Library, Proxy};
 use editelier_core::{
-    Command, Error as CoreError, FrameRate, Id, MediaKind, Project, Session, TICKS_PER_SECOND,
-    Tick, TitleClip, TitleStyle,
+    Command, Error as CoreError, FrameRate, Grade, GradeParts, Id, MediaKind, Project, Session,
+    TICKS_PER_SECOND, Tick, TitleClip, TitleStyle,
 };
 use serde::Serialize;
 use serde_json::Value;
@@ -138,6 +138,8 @@ struct ClipOut {
     media_id: String,
     source_in: i64,
     source_out: i64,
+    /// The clip's own grade (D24; neutral = follows `project_grade`).
+    grade: Grade,
 }
 
 #[derive(Serialize)]
@@ -174,6 +176,7 @@ struct TimelineOut {
     main: Vec<ClipOut>,
     titles: Vec<TitleOut>,
     music: Vec<MusicOut>,
+    project_grade: Option<Grade>,
 }
 
 #[derive(Serialize)]
@@ -212,6 +215,9 @@ pub fn label(name: &'static str) -> &'static str {
         "set_music_gain" => "Music volume and fades",
         "rename" => "Rename project",
         "set_canvas" => "Change canvas",
+        "set_grade" => "Grade",
+        "set_project_grade" => "Project look",
+        "apply_grade_to_all" => "Apply grade to all",
         other => other,
     }
 }
@@ -314,6 +320,7 @@ pub fn snapshot(
                         media_id: c.media.to_string(),
                         source_in: c.source_in.0,
                         source_out: c.source_out.0,
+                        grade: c.grade.clone(),
                     })
                     .collect(),
                 titles: t
@@ -346,6 +353,7 @@ pub fn snapshot(
                         fade_out: c.fade_out.0,
                     })
                     .collect(),
+                project_grade: t.project_grade.clone(),
             },
         },
         undo_label: session.undo_label().map(label),
@@ -402,6 +410,22 @@ fn opt_ticks(v: &Value, key: &str) -> ApiResult<Option<Tick>> {
             .map(|f| Some(Tick(f.round() as i64)))
             .ok_or_else(|| invalid("times must be numbers")),
     }
+}
+
+fn drag(v: &Value) -> ApiResult<Option<u64>> {
+    match v.get("drag") {
+        None | Some(Value::Null) => Ok(None),
+        Some(x) => x
+            .as_u64()
+            .map(Some)
+            .ok_or_else(|| invalid("drag is a gesture number")),
+    }
+}
+
+/// A grade from the UI; ranges (strength 0..=1.5, skin protect 0..=1, look id) are checked by
+/// the core command.
+fn grade(v: &Value) -> ApiResult<Grade> {
+    serde_json::from_value(v.clone()).map_err(|_| invalid("That grade isn't valid."))
 }
 
 fn text(v: &Value, key: &str) -> ApiResult<Option<String>> {
@@ -663,6 +687,38 @@ pub fn translate(p: &Project, name: &str, a: &Value) -> ApiResult<Vec<Command>> 
             }
             out
         }
+        "grade.set" => {
+            let clips = a
+                .get("clip_ids")
+                .and_then(Value::as_array)
+                .filter(|c| c.len() <= 10_000)
+                .ok_or_else(|| invalid("pick clips to grade"))?
+                .iter()
+                .map(|c| c.as_str().and_then(|s| s.parse().ok()))
+                .collect::<Option<Vec<Id>>>()
+                .ok_or_else(|| ApiError::new("not_found", "That clip is gone."))?;
+            let parts = match a.get("parts") {
+                None | Some(Value::Null) => GradeParts::All,
+                Some(p) => serde_json::from_value(p.clone())
+                    .map_err(|_| invalid("parts is all, fix, look or film"))?,
+            };
+            vec![Command::SetGrade {
+                clips,
+                grade: grade(a.get("grade").unwrap_or(&Value::Null))?,
+                parts,
+                drag: drag(a)?,
+            }]
+        }
+        "grade.set_project" => vec![Command::SetProjectGrade {
+            grade: match a.get("grade") {
+                None | Some(Value::Null) => None,
+                Some(g) => Some(grade(g)?),
+            },
+            drag: drag(a)?,
+        }],
+        "grade.apply_to_all" => vec![Command::ApplyGradeToAll {
+            from: id_of(a, "from")?,
+        }],
         other => {
             return Err(ApiError::new(
                 "unknown_command",
@@ -808,6 +864,65 @@ mod tests {
             "top"
         );
         assert_eq!(snap["undo_label"], "Change canvas");
+    }
+
+    #[test]
+    fn grade_edits_map_to_core_and_snapshot() {
+        let mut s = session();
+        run(&mut s, "timeline.append", json!({"media_id": "1"}));
+        run(&mut s, "timeline.append", json!({"media_id": "1"}));
+        let ids: Vec<String> = s
+            .project()
+            .timeline
+            .main
+            .iter()
+            .map(|c| c.id.to_string())
+            .collect();
+        let g = json!({"look": "golden-hour", "strength": 0.5});
+        run(
+            &mut s,
+            "grade.set",
+            json!({"clip_ids": [ids[0]], "grade": g, "parts": "look", "drag": 4}),
+        );
+        run(
+            &mut s,
+            "grade.set",
+            json!({"clip_ids": [ids[0]], "grade": {"look": "golden-hour", "strength": 0.8}, "parts": "look", "drag": 4}),
+        );
+        let c = &s.project().timeline.main[0];
+        assert_eq!(
+            (c.grade.look.as_deref(), c.grade.strength),
+            (Some("golden-hour"), 0.8)
+        );
+        assert_eq!(s.undo_label(), Some("set_grade"));
+        run(&mut s, "grade.apply_to_all", json!({"from": ids[0]}));
+        assert_eq!(s.project().timeline.main[1].grade.strength, 0.8);
+        run(
+            &mut s,
+            "grade.set_project",
+            json!({"grade": {"look": "silver"}}),
+        );
+        for bad in [
+            json!({"clip_ids": [ids[0]], "grade": {"strength": 1.6}}),
+            json!({"clip_ids": [ids[0]], "grade": {"look": "nope"}}),
+        ] {
+            let cmds = translate(s.project(), "grade.set", &bad).unwrap();
+            assert!(s.execute(&cmds[0]).is_err(), "{bad}");
+        }
+        for bad in [
+            json!({"clip_ids": [ids[0]], "grade": {"evil": 1}}),
+            json!({"clip_ids": "1", "grade": {}}),
+            json!({"clip_ids": [ids[0]], "grade": {}, "parts": "everything"}),
+            json!({"clip_ids": [ids[0]], "grade": {}, "drag": -1}),
+        ] {
+            assert!(translate(s.project(), "grade.set", &bad).is_err(), "{bad}");
+        }
+        let lib = Library::default();
+        let snap = serde_json::to_value(snapshot(&s, None, 1, &lib)).unwrap();
+        let tl = &snap["project"]["timeline"];
+        assert_eq!(tl["main"][1]["grade"]["look"], "golden-hour");
+        assert_eq!(tl["project_grade"]["look"], "silver");
+        assert_eq!(snap["undo_label"], "Project look");
     }
 
     #[test]

@@ -266,6 +266,9 @@ pub struct Look {
     pub name: String,
     pub blurb: String,
     pub version: u32,
+    /// Floor for the grade's skin protect while this look is applied (0..=1).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub skin_protect_min: Option<f32>,
     pub params: LookParams,
     pub film: Film,
 }
@@ -285,7 +288,10 @@ impl Look {
                 "a look needs a kebab-case id, a name and a blurb",
             ));
         }
-        if l.params.fitted() != l.params || l.film.fitted() != l.film {
+        if l.params.fitted() != l.params
+            || l.film.fitted() != l.film
+            || l.skin_protect_min.is_some_and(|v| !AMOUNT.contains(&v))
+        {
             return Err(Error::Invalid("a look value is out of range"));
         }
         Ok(l)
@@ -385,7 +391,8 @@ impl Grade {
             fix: self.fix.fitted(),
             look: look.map_or_else(LookParams::default, |l| l.params.at(s)),
             film,
-            skin_protect: fit(self.skin_protect, AMOUNT, 0.7),
+            skin_protect: fit(self.skin_protect, AMOUNT, 0.7)
+                .max(look.and_then(|l| l.skin_protect_min).unwrap_or(0.0)),
         }
     }
 
@@ -462,6 +469,17 @@ mod tests {
         let names: Vec<_> = lib.looks().iter().map(|l| l.name.as_str()).collect();
         assert_eq!(names[0], "Sunlit Film");
         assert_eq!(names[11], "Natural");
+        let teal = Grade {
+            look: Some("teal-and-ember".into()),
+            skin_protect: 0.2,
+            ..Grade::default()
+        };
+        assert_eq!(teal.resolve(lib).skin_protect, 0.8, "look floor wins");
+        let high = Grade {
+            skin_protect: 0.9,
+            ..teal
+        };
+        assert_eq!(high.resolve(lib).skin_protect, 0.9, "clip above floor kept");
     }
 
     #[test]

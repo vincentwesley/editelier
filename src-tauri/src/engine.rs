@@ -8,9 +8,9 @@
 
 use crate::library::{Decoders, Library, OwnedFrame};
 use crate::mix;
-use editelier_core::{Id, Layer, Project, Tick};
+use editelier_core::{Id, Layer, Project, ResolvedGrade, Tick};
 use editelier_media::Tools;
-use editelier_render::Interop;
+use editelier_render::{BeforeAfter, Interop, neutral_grade};
 use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
 use std::sync::{Arc, Condvar, Mutex, OnceLock, RwLock};
@@ -47,6 +47,22 @@ pub struct Engine {
     pub stats: Mutex<DecodeStats>,
     /// Zero-copy decode into the preview's GPU; set once before the decode loop starts.
     pub interop: OnceLock<Interop>,
+    /// Viewer before/after (D24); read by the preview thread every frame.
+    pub bypass: Mutex<BeforeAfter>,
+}
+
+/// The grade the main-track clip in `layers` renders with (D24); neutral where there is none.
+/// Titles are never graded (D20).
+pub fn grade_at(p: &Project, layers: &[Layer]) -> ResolvedGrade {
+    layers
+        .iter()
+        .find_map(|l| match l {
+            Layer::Video { clip, .. } => {
+                p.resolved_grade(*clip, editelier_core::Library::builtin())
+            }
+            _ => None,
+        })
+        .unwrap_or_else(neutral_grade)
 }
 
 const RING: usize = 12;
@@ -72,6 +88,7 @@ impl Engine {
             stop: AtomicBool::new(false),
             stats: Mutex::new(DecodeStats::default()),
             interop: OnceLock::new(),
+            bypass: Mutex::new(BeforeAfter::Off),
         })
     }
 

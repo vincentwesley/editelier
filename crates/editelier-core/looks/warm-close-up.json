@@ -7,7 +7,7 @@
     "exposure": -0.5,
     "contrast": 0.95,
     "shoulder": -0.6,
-    "white_cap": 175,
+    "white_cap": 200,
     "black_lift": [9, 13, 12],
     "split": { "sh_hue": 50, "sh_amt": 0.2, "hi_hue": 95, "hi_amt": 0.2, "balance": -0.2 },
     "bands": [{ "sat": 1.1 }, { "hue_shift": 10, "sat": 0.9 }, {}, {}, { "sat": 1.2 }, {}, {}, {}]
