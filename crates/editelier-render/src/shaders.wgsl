@@ -147,6 +147,24 @@ fn ycbcr_to_rgb(y: f32, cb: f32, cr: f32) -> vec3<f32> {
 
 // Input pass, at source size: source -> input transform -> scene-linear, straight alpha.
 @fragment fn fs_clip(in: VsOut) -> @location(0) vec4<f32> {
+    return clip_scene(in);
+}
+
+struct ClipOut {
+    @location(0) scene: vec4<f32>,
+    @location(1) out: vec4<f32>,
+};
+
+// Neutral grade fused into the input pass (no second full-res pass): the scene as fs_clip, plus
+// what fs_grade makes of it with no flags (DRT of the f16-rounded scene, premultiplied).
+@fragment fn fs_clip_neutral(in: VsOut) -> ClipOut {
+    let s = clip_scene(in);
+    let q = vec3<f32>(unpack2x16float(pack2x16float(s.rg)), unpack2x16float(pack2x16float(s.ba)).x);
+    let a = unpack2x16float(pack2x16float(s.ba)).y;
+    return ClipOut(s, vec4<f32>(drt(q) * a, a));
+}
+
+fn clip_scene(in: VsOut) -> vec4<f32> {
     let a = textureSample(tex_a, samp, in.uv);
     let b = textureSample(tex_b, samp, in.uv);
     var code = a.rgb;

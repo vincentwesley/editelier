@@ -322,6 +322,8 @@ pub fn neutral_grade() -> ResolvedGrade {
 pub struct Renderer {
     gpu: Gpu,
     clip_pipe: wgpu::RenderPipeline,
+    /// The input pass with a neutral grade fused in: writes the scene and the out texture.
+    clip_neutral_pipe: wgpu::RenderPipeline,
     grade_pipes: GradePipes,
     grade: ResolvedGrade,
     frame: u64,
@@ -391,6 +393,9 @@ impl Renderer {
             "fs_clip",
             &target(CANVAS_FORMAT, None),
         );
+        let [one] = target(CANVAS_FORMAT, None);
+        let clip_neutral_pipe =
+            render(&clip_mod, "vs_full", "fs_clip_neutral", &[one.clone(), one]);
         let glow_blend = wgpu::BlendComponent {
             src_factor: wgpu::BlendFactor::Constant,
             dst_factor: wgpu::BlendFactor::OneMinusConstant,
@@ -467,6 +472,7 @@ impl Renderer {
         Renderer {
             gpu: gpu.clone(),
             clip_pipe,
+            clip_neutral_pipe,
             grade_pipes,
             grade: neutral_grade(),
             frame: 0,
@@ -474,7 +480,30 @@ impl Renderer {
             skin_view: false,
             regrade: false,
             targets: Vec::new(),
-            timer: device
+            timer: None,
+            quad_pipe,
+            out_pipes: Vec::new(),
+            nv12_pipe,
+            quad_module,
+            linear,
+            dummy,
+            clip: None,
+            orient: Orient::default(),
+            show_clip: false,
+            canvas: None,
+            nv12_buf: None,
+            titles: TitleCache::new(fonts),
+            fit: Fit::Contain,
+        }
+    }
+
+    /// Turns on GPU timestamps around the clip grade, read with
+    /// [`grade_gpu_ms`](Self::grade_gpu_ms). Off by default (timing every frame costs the hot
+    /// path); false when the device has no timestamp queries.
+    pub fn time_grades(&mut self) -> bool {
+        let device = &self.gpu.device;
+        if self.timer.is_none() {
+            self.timer = device
                 .features()
                 .contains(wgpu::Features::TIMESTAMP_QUERY)
                 .then(|| {
@@ -502,21 +531,9 @@ impl Renderer {
                         ),
                         pending: false,
                     }
-                }),
-            quad_pipe,
-            out_pipes: Vec::new(),
-            nv12_pipe,
-            quad_module,
-            linear,
-            dummy,
-            clip: None,
-            orient: Orient::default(),
-            show_clip: false,
-            canvas: None,
-            nv12_buf: None,
-            titles: TitleCache::new(fonts),
-            fit: Fit::Contain,
+                });
         }
+        self.timer.is_some()
     }
 
     pub fn gpu(&self) -> &Gpu {
@@ -673,9 +690,22 @@ impl Renderer {
             _ if kind == 2 => (Self::view(&clip.a), Self::view(&self.dummy)),
             _ => (Self::view(&clip.a), Self::view(&clip.b)),
         };
+        self.orient = f.orient;
+        // A neutral grade (no flag bits) is fused into the input pass; timing wants the real pass.
+        let neutral = self.timer.is_none()
+            && grade::uniform(
+                &self.grade,
+                &self.grade_target(clip, self.bypass, self.skin_view),
+            )
+            .1 == 0;
+        let pipe = if neutral {
+            &self.clip_neutral_pipe
+        } else {
+            &self.clip_pipe
+        };
         let bind = device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("clip"),
-            layout: &self.clip_pipe.get_bind_group_layout(0),
+            layout: &pipe.get_bind_group_layout(0),
             entries: &[
                 wgpu::BindGroupEntry {
                     binding: 0,
@@ -697,17 +727,43 @@ impl Renderer {
         });
         let mut enc = device.create_command_encoder(&Default::default());
         {
-            let scene = Self::view(&clip.scene);
-            let mut pass = begin(&mut enc, &scene, Some(wgpu::Color::TRANSPARENT));
-            pass.set_pipeline(&self.clip_pipe);
+            let views = [Self::view(&clip.scene), Self::view(&clip.out)];
+            let attach = |v| {
+                Some(wgpu::RenderPassColorAttachment {
+                    view: v,
+                    depth_slice: None,
+                    resolve_target: None,
+                    ops: wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
+                        store: wgpu::StoreOp::Store,
+                    },
+                })
+            };
+            let n = if neutral { 2 } else { 1 };
+            let color: Vec<_> = views[..n].iter().map(attach).collect();
+            let mut pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
+                color_attachments: &color,
+                ..Default::default()
+            });
+            pass.set_pipeline(pipe);
             pass.set_bind_group(0, &bind, &[]);
             pass.draw(0..3, 0..1);
         }
-        self.orient = f.orient;
-        self.encode_clip_grade(&mut enc);
+        if neutral {
+            self.regrade = false;
+        } else {
+            // Input pass alone: the decode slot goes back to D3D11 as soon as it is read, not
+            // after the grade.
+            #[cfg(windows)]
+            if let Pixels::Gpu(img) = f.pixels {
+                img.submit(enc.finish())?;
+                enc = device.create_command_encoder(&Default::default());
+            }
+            self.encode_clip_grade(&mut enc);
+        }
         match f.pixels {
             #[cfg(windows)]
-            Pixels::Gpu(img) => img.submit(enc.finish())?,
+            Pixels::Gpu(img) if neutral => img.submit(enc.finish())?,
             _ => {
                 self.gpu.queue.submit([enc.finish()]);
             }
@@ -720,11 +776,12 @@ impl Renderer {
     /// (deterministic exports). Takes effect on the next [`upload`](Self::upload), or on the next
     /// [`compose`](Self::compose) for the frame already shown (no new upload needed).
     pub fn set_grade(&mut self, grade: &ResolvedGrade, frame_index: u64) {
-        if *grade != self.grade || frame_index != self.frame {
+        // The frame index only seeds the grain: without grain a new index is no regrade.
+        if *grade != self.grade || (frame_index != self.frame && grade.film.grain > 0.0) {
             self.grade = grade.clone();
-            self.frame = frame_index;
             self.regrade = true;
         }
+        self.frame = frame_index;
     }
 
     /// Before/after view (hold `\` = [`BeforeAfter::Full`], the split line = `SplitAt`).
