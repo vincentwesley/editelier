@@ -130,6 +130,8 @@ struct MediaOut {
     thumbnail: Option<String>,
     /// Missing, unreadable or not on a local drive: shown as offline, nothing renders.
     offline: bool,
+    /// Decoded as Apple Log (detected on import or set in the Inspector).
+    apple_log: bool,
 }
 
 #[derive(Serialize)]
@@ -218,6 +220,7 @@ pub fn label(name: &'static str) -> &'static str {
         "set_grade" => "Grade",
         "set_project_grade" => "Project look",
         "apply_grade_to_all" => "Apply grade to all",
+        "set_apple_log" => "Source is Apple Log",
         other => other,
     }
 }
@@ -293,6 +296,7 @@ pub fn snapshot(
                 proxy: e.map_or(ProxyState::None, |e| (&e.proxy).into()),
                 thumbnail: e.and_then(|e| e.thumb.as_deref()).map(asset_url),
                 offline: e.is_none(),
+                apple_log: m.apple_log,
             }
         })
         .collect();
@@ -719,6 +723,13 @@ pub fn translate(p: &Project, name: &str, a: &Value) -> ApiResult<Vec<Command>> 
         "grade.apply_to_all" => vec![Command::ApplyGradeToAll {
             from: id_of(a, "from")?,
         }],
+        "media.set_apple_log" => vec![Command::SetAppleLog {
+            media: id_of(a, "media_id")?,
+            on: a
+                .get("on")
+                .and_then(Value::as_bool)
+                .ok_or_else(|| invalid("on is true or false"))?,
+        }],
         other => {
             return Err(ApiError::new(
                 "unknown_command",
@@ -923,6 +934,17 @@ mod tests {
         assert_eq!(tl["main"][1]["grade"]["look"], "golden-hour");
         assert_eq!(tl["project_grade"]["look"], "silver");
         assert_eq!(snap["undo_label"], "Project look");
+        run(
+            &mut s,
+            "media.set_apple_log",
+            json!({"media_id": "1", "on": true}),
+        );
+        let snap = serde_json::to_value(snapshot(&s, None, 1, &lib)).unwrap();
+        assert_eq!(snap["project"]["media"][0]["apple_log"], true);
+        assert_eq!(snap["undo_label"], "Source is Apple Log");
+        for bad in [json!({"media_id": "1"}), json!({"media_id": "1", "on": 1})] {
+            assert!(translate(s.project(), "media.set_apple_log", &bad).is_err());
+        }
     }
 
     #[test]

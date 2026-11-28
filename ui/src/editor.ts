@@ -302,6 +302,14 @@ function renderInspector(p: Project): void {
         m ? h("dt", {}, "Size") : null,
         m ? h("dd", {}, `${m.probe.width}×${m.probe.height}, ${m.probe.codec.toUpperCase()}`) : null,
       ),
+      m?.kind === "video"
+        ? h(
+            "label",
+            { class: "field field--check", title: "iPhone ProRes Log footage: decode it with the Apple Log curve" },
+            h("input", { type: "checkbox", id: "in-apple-log", class: "hs-check", checked: !!m.apple_log, onchange: (e: Event) => void edit("media.set_apple_log", { media_id: m.id, on: (e.target as HTMLInputElement).checked }) }),
+            h("span", {}, "Source is Apple Log"),
+          )
+        : null,
       m?.probe.is_vfr ? h("p", { class: "note" }, "Phone footage with a variable frame rate. Editelier keeps every frame in sync and evens it out when you export.") : null,
       h("div", { class: "row" }, h("button", { type: "button", class: "tbtn", "data-action": "split" }, "Split at playhead"), del(c.id)),
     ];

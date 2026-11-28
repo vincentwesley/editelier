@@ -85,7 +85,7 @@ struct ClipU {
     full_range: f32,
     // 0 = Y'CbCr planes (a = Y, b = CbCr), 1 = R'G'B'A texture (a, straight alpha).
     mode: u32,
-    // 0 = SDR (BT.1886 + inverse DRT), 1 = HLG, 2 = PQ (BT.2020 primaries).
+    // 0 = SDR (BT.1886 + inverse DRT), 1 = HLG, 2 = PQ, 3 = Apple Log (BT.2020 primaries).
     transfer: u32,
     _pad1: u32,
     _pad2: u32,
@@ -112,7 +112,21 @@ fn pq_eotf(v: vec3<f32>) -> vec3<f32> {
     return pow(max(p - 0.8359375, vec3<f32>(0.0)) / (18.8515625 - 18.6875 * p), vec3<f32>(1.0 / 0.1593017578125));
 }
 
-// Linear BT.2020 -> linear Rec.709 primaries (HDR sources).
+// Apple Log inverse (Apple Log Profile White Paper, 2023): signal -> scene light, 0.18 = mid grey.
+fn apple_log_inv(p: vec3<f32>) -> vec3<f32> {
+    let r0 = -0.05641088;
+    let rt = 0.01;
+    let c = 47.28711236;
+    let b = 0.00964052;
+    let g = 0.08550479;
+    let beta = 0.69336945;
+    let pt = c * (rt - r0) * (rt - r0);
+    let hi = exp2((p - beta) / g) - b;
+    let lo = sqrt(max(p, vec3<f32>(0.0)) / c) + r0;
+    return select(lo, hi, p >= vec3<f32>(pt));
+}
+
+// Linear BT.2020 -> linear Rec.709 primaries (HDR and log sources).
 fn bt2020_to_709(c: vec3<f32>) -> vec3<f32> {
     return vec3<f32>(
         dot(vec3<f32>(1.6605, -0.5876, -0.0728), c),
@@ -155,6 +169,8 @@ fn ycbcr_to_rgb(y: f32, cb: f32, cr: f32) -> vec3<f32> {
     } else if (clip_u.transfer == 2u) {
         // PQ reference white 203 cd/m2 (BT.2408) -> 1.
         scene = max(bt2020_to_709(pq_eotf(clamp(code, vec3<f32>(0.0), vec3<f32>(1.0)))), vec3<f32>(0.0)) * (10000.0 / 203.0);
+    } else if (clip_u.transfer == 3u) {
+        scene = max(bt2020_to_709(apple_log_inv(code)), vec3<f32>(0.0));
     } else {
         scene = inverse_drt(to_display_linear(code));
     }
@@ -310,6 +326,7 @@ const F_LIFT: u32 = 16u;
 const F_GRAIN: u32 = 32u;
 const F_MATTE: u32 = 64u;
 const F_MONO: u32 = 128u;
+const F_SKIN_VIEW: u32 = 256u;
 
 @group(0) @binding(0) var g_src: texture_2d<f32>;
 @group(0) @binding(1) var g_samp: sampler;
@@ -412,11 +429,23 @@ fn tone(x: vec3<f32>) -> vec3<f32> {
     return max(cct_to_lin(p + d), vec3<f32>(0.0));
 }
 
-fn look(lin_in: vec3<f32>) -> vec3<f32> {
-    // Half per channel (film-like, contrast adds saturation), half on luminance (ratio and hue
-    // preserving), so a contrasty look doesn't also push skin and reds far past its own sat.
+// Half per channel (film-like, contrast adds saturation), half on luminance (ratio and hue
+// preserving), so a contrasty look doesn't also push skin and reds far past its own sat.
+fn toned(lin_in: vec3<f32>) -> vec3<f32> {
     let y_in = max(luma709(lin_in), 1e-6);
-    let lin = mix(tone(lin_in), lin_in * (tone(vec3<f32>(y_in)).x / y_in), 0.5);
+    return mix(tone(lin_in), lin_in * (tone(vec3<f32>(y_in)).x / y_in), 0.5);
+}
+
+// The skin-protect mask of a linear colour (what look() attenuates).
+fn skin_of(lin: vec3<f32>) -> f32 {
+    let lab = to_oklab(lin);
+    var h = degrees(atan2(lab.z, lab.y));
+    h = select(h, h + 360.0, h < 0.0);
+    return skin_mask(lab.x, length(lab.yz), h);
+}
+
+fn look(lin_in: vec3<f32>) -> vec3<f32> {
+    let lin = toned(lin_in);
 
     // Colour in OKLCh.
     let lab = to_oklab(lin);
@@ -547,6 +576,16 @@ fn grain_noise(px: vec2<f32>) -> vec4<f32> {
         if (bar) {
             out = vec3<f32>(0.0);
         }
+    }
+    if ((f & F_SKIN_VIEW) != 0u && gu.col.z > 0.0) {
+        // "Show protected area" (preview only): lavender zebra over the masked pixels.
+        var t = fixed;
+        if ((f & F_LOOK) != 0u) {
+            t = toned(fixed);
+        }
+        let m = skin_of(t);
+        let stripe = select(0.0, 1.0, ((u32(in.pos.x + in.pos.y) / 4u) & 1u) == 0u);
+        out = mix(out, vec3<f32>(0.37, 0.28, 0.73), m * (0.35 + 0.4 * stripe));
     }
     return vec4<f32>(out * src.a, src.a);
 }

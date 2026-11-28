@@ -120,6 +120,8 @@ fn main() {
             commands::reveal_path,
             commands::looks_list,
             commands::grade_thumbnails,
+            commands::grade_auto_fix,
+            commands::preview_show_skin_mask,
             commands::preview_before_after,
             commands::transport_play,
             commands::transport_seek,

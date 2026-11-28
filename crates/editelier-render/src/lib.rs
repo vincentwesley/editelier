@@ -10,6 +10,7 @@
 //! copy through [`Interop`] (shared NT-handle NV12 textures + two shared fences, same adapter);
 //! CPU frames ([`Pixels::Nv12`] etc.) remain the fallback when interop isn't available.
 
+mod auto;
 mod grade;
 #[cfg(windows)]
 mod interop;
@@ -17,6 +18,7 @@ mod orient;
 mod quality;
 mod text;
 
+pub use auto::auto_fix;
 pub use grade::BeforeAfter;
 #[cfg(windows)]
 pub use interop::{GpuImage, Interop, Nv12Frame};
@@ -106,13 +108,15 @@ impl Matrix {
 }
 
 /// Transfer function of a source (D20): SDR goes through the inverse DRT; HLG and PQ (BT.2020
-/// primaries) go to scene-linear through their inverse OETF / EOTF.
+/// primaries) go to scene-linear through their inverse OETF / EOTF, Apple Log (BT.2020 primaries)
+/// through its published inverse curve.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Transfer {
     #[default]
     Sdr,
     Hlg,
     Pq,
+    AppleLog,
 }
 
 /// How to read a source's Y'CbCr: matrix, range and transfer.
@@ -318,7 +322,9 @@ pub struct Renderer {
     grade: ResolvedGrade,
     frame: u64,
     bypass: BeforeAfter,
-    /// The grade, bypass or frame index changed since the clip was last graded.
+    /// Preview-only skin-protect overlay ("show protected area"); never set by export.
+    skin_view: bool,
+    /// The grade, bypass, overlay or frame index changed since the clip was last graded.
     regrade: bool,
     pyramids: Vec<((u32, u32), Vec<wgpu::Texture>)>,
     timer: Option<GradeTimer>,
@@ -454,6 +460,7 @@ impl Renderer {
             grade: neutral_grade(),
             frame: 0,
             bypass: BeforeAfter::Off,
+            skin_view: false,
             regrade: false,
             pyramids: Vec::new(),
             timer: device
@@ -594,7 +601,9 @@ impl Renderer {
                     "clip-scene",
                     (w, h),
                     CANVAS_FORMAT,
-                    wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
+                    wgpu::TextureUsages::RENDER_ATTACHMENT
+                        | wgpu::TextureUsages::TEXTURE_BINDING
+                        | wgpu::TextureUsages::COPY_SRC,
                 ),
                 hdr: false,
                 out: texture(
@@ -643,6 +652,7 @@ impl Renderer {
             Transfer::Sdr => 0,
             Transfer::Hlg => 1,
             Transfer::Pq => 2,
+            Transfer::AppleLog => 3,
         };
         u.extend(words(&[(kind == 2) as u32, transfer, 0, 0]));
         let ubuf = uniform(device, &u);
@@ -714,7 +724,16 @@ impl Renderer {
         }
     }
 
-    fn grade_target(&self, clip: &Clip, split: BeforeAfter) -> grade::Target {
+    /// Zebra over the pixels skin protect would attenuate (preview only: exports and
+    /// thumbnails never draw it).
+    pub fn set_skin_view(&mut self, on: bool) {
+        if on != self.skin_view {
+            self.skin_view = on;
+            self.regrade = true;
+        }
+    }
+
+    fn grade_target(&self, clip: &Clip, split: BeforeAfter, skin_view: bool) -> grade::Target {
         let (w, h) = self.orient.size(clip.size);
         grade::Target {
             frame: self.frame,
@@ -722,13 +741,14 @@ impl Renderer {
             orient_inv: self.orient.inverse_code(),
             aspect: w as f32 / h as f32,
             split,
+            skin_view,
         }
     }
 
     /// Records the grade of the current clip's scene texture into its out texture.
     fn encode_clip_grade(&mut self, enc: &mut wgpu::CommandEncoder) {
         let Some(clip) = &self.clip else { return };
-        let t = self.grade_target(clip, self.bypass);
+        let t = self.grade_target(clip, self.bypass, self.skin_view);
         let (scene, out) = (Self::view(&clip.scene), clip.out.clone());
         let g = self.grade.clone();
         let timer = self.timer.as_ref().map(|t| t.queries.clone());
@@ -912,7 +932,7 @@ impl Renderer {
         let s = (w as f32 / shown.0 as f32).min(h as f32 / shown.1 as f32);
         let small = |v: u32| ((v as f32 * s).round() as u32).max(1);
         let gsize = (small(clip.size.0), small(clip.size.1));
-        let t = self.grade_target(clip, BeforeAfter::Off);
+        let t = self.grade_target(clip, BeforeAfter::Off, false);
         let scene = Self::view(&clip.scene);
         let device = self.gpu.device.clone();
         let graded = texture(
@@ -977,6 +997,44 @@ impl Renderer {
                     .collect()
             })
             .collect())
+    }
+
+    /// Auto Fix (R06 §4.2) of the current clip frame: its scene-linear picture box-downsampled to
+    /// 256x144 on the GPU, read back and run through [`auto_fix`].
+    pub fn auto_fix(&mut self) -> Result<Fix> {
+        let clip = self
+            .clip
+            .as_ref()
+            .ok_or_else(|| RenderError("no clip frame to fix".into()))?;
+        let small = texture(
+            &self.gpu.device,
+            "auto-fix",
+            (256, 144),
+            CANVAS_FORMAT,
+            wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
+        );
+        let scene = Self::view(&clip.scene);
+        let pipe = &self.grade_pipes.down;
+        let bind = self.bind(
+            pipe,
+            &[
+                wgpu::BindingResource::TextureView(&scene),
+                wgpu::BindingResource::Sampler(&self.linear),
+            ],
+        );
+        let mut enc = self.gpu.device.create_command_encoder(&Default::default());
+        {
+            let mut pass = begin(
+                &mut enc,
+                &Self::view(&small),
+                Some(wgpu::Color::TRANSPARENT),
+            );
+            pass.set_pipeline(pipe);
+            pass.set_bind_group(0, &bind, &[]);
+            pass.draw(0..3, 0..1);
+        }
+        self.gpu.queue.submit([enc.finish()]);
+        Ok(auto_fix(&self.read_f16(&small)?))
     }
 
     /// Show no clip (black canvas under the titles) until the next [`upload`](Self::upload).
@@ -1180,8 +1238,24 @@ impl Renderer {
 
     /// The canvas as display-linear RGBA f32 (f16 on the GPU): scopes and tests (A-COL-03).
     pub fn read_linear(&mut self) -> Result<Vec<f32>> {
-        let (w, h) = self.canvas_size()?;
-        let canvas = self.canvas.as_ref().expect("checked by canvas_size");
+        self.canvas_size()?;
+        let canvas = self.canvas.clone().expect("checked by canvas_size");
+        self.read_f16(&canvas)
+    }
+
+    /// The current clip frame after the input transform: scene-linear Rec.709 RGBA f32, straight
+    /// alpha, at source size (tests, scopes).
+    pub fn read_scene(&mut self) -> Result<Vec<f32>> {
+        let clip = self
+            .clip
+            .as_ref()
+            .ok_or_else(|| RenderError("no clip frame".into()))?;
+        self.read_f16(&clip.scene)
+    }
+
+    /// An `Rgba16Float` texture (with `COPY_SRC`) as RGBA f32.
+    fn read_f16(&self, canvas: &wgpu::Texture) -> Result<Vec<f32>> {
+        let (w, h) = (canvas.width(), canvas.height());
         let row = (w * 8).next_multiple_of(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT);
         let buf = self.gpu.device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("readback-f16"),

@@ -53,7 +53,7 @@ use windows::Win32::UI::WindowsAndMessaging::GetWindowRect;
 use windows::core::{HSTRING, PWSTR};
 
 /// The fixed allow-list. Anything else is "method not found".
-pub const METHODS: [&str; 13] = [
+pub const METHODS: [&str; 15] = [
     "run_command",
     "snapshot",
     "import_media",
@@ -66,7 +66,9 @@ pub const METHODS: [&str; 13] = [
     "screenshot",
     "looks_list",
     "grade_thumbnails",
+    "grade_auto_fix",
     "preview_before_after",
+    "preview_show_skin_mask",
 ];
 
 const MAX_LINE: u64 = 1 << 20;
@@ -113,10 +115,18 @@ pub enum Call {
         #[serde(default)]
         at: Option<f64>,
     },
+    GradeAutoFix {
+        clip: String,
+        #[serde(default)]
+        at: Option<f64>,
+    },
     PreviewBeforeAfter {
         mode: String,
         #[serde(default)]
         x: Option<f64>,
+    },
+    PreviewShowSkinMask {
+        on: bool,
     },
 }
 
@@ -433,8 +443,13 @@ fn exec(app: &AppHandle, jobs: &Jobs, call: Call) -> ApiResult<Value> {
             .unwrap_or_else(|| json!({"job": job, "state": "unknown"})),
         Call::LooksList {} => to_json(&crate::commands::looks()),
         Call::GradeThumbnails { clip, at } => to_json(&core.grade_thumbnails(&clip, at)?),
+        Call::GradeAutoFix { clip, at } => to_json(&core.grade_auto_fix(&clip, at)?),
         Call::PreviewBeforeAfter { mode, x } => {
             core.before_after(&mode, x)?;
+            Value::Null
+        }
+        Call::PreviewShowSkinMask { on } => {
+            core.show_skin_mask(on);
             Value::Null
         }
         Call::Screenshot { path } => {
@@ -478,6 +493,7 @@ fn frame_hash(core: &Core) -> ApiResult<Value> {
     let frame = p.settings.fps.frame_at(t).max(0) as u64;
     r.set_grade(&crate::engine::grade_at(&p, &layers), frame);
     r.set_bypass(*engine.bypass.lock().unwrap());
+    r.set_skin_view(engine.skin_view.load(std::sync::atomic::Ordering::Relaxed));
     match hit.and_then(|(_, s)| s) {
         Some((_, f)) => r
             .upload(&f.source())
@@ -652,6 +668,8 @@ mod tests {
             ("snapshot", json!({"x": 1})),
             ("grade_thumbnails", json!({"clip": 3})),
             ("preview_before_after", json!({"mode": "split", "x": "0.5"})),
+            ("grade_auto_fix", json!({"clip": 3})),
+            ("preview_show_skin_mask", json!({"on": "yes"})),
         ] {
             let (v, _, seen) = run(&req(TOKEN, m, p));
             assert_eq!(v["error"]["code"], -32602, "{m}");

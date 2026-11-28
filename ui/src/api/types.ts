@@ -48,6 +48,8 @@ export interface MediaRef {
   thumbnail: string | null;
   /** Missing, unreadable or not on a local drive (project paths never reach network shares). */
   offline?: boolean;
+  /** Decoded as Apple Log (detected on import or set in the Inspector). */
+  apple_log?: boolean;
 }
 
 // ---- colour grade (D24, crates/editelier-core/src/grade.rs) ----
@@ -90,6 +92,8 @@ export interface LookInfo {
   id: string;
   name: string;
   blurb: string;
+  /** Skin protect never goes below this while the look is on (null = no floor). */
+  skin_protect_min?: number | null;
 }
 
 /** Viewer before/after: whole frame ungraded, or a split at `x` (0..1 of the width, default 0.5). */
@@ -229,5 +233,7 @@ export interface CommandMap {
   "grade.set_project": { grade: Grade | null; drag?: number };
   /** Copy clip `from`'s grade to every main-track clip. */
   "grade.apply_to_all": { from: string };
+  /** Mark video media as Apple Log (or not). */
+  "media.set_apple_log": { media_id: string; on: boolean };
 }
 export type CommandName = keyof CommandMap;

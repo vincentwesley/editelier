@@ -72,7 +72,7 @@ const LOOKS: (LookInfo & { hue: number })[] = [
   { id: "warm-close-up", name: "Warm Close-up", blurb: "Soft golden skin against a cool fill.", hue: 35 },
   { id: "clean-pop", name: "Clean Pop", blurb: "Crisp, bright and colourful, with natural skin.", hue: 320 },
   { id: "golden-hour", name: "Golden Hour", blurb: "Warm sunset glow.", hue: 45 },
-  { id: "teal-and-ember", name: "Teal & Ember", blurb: "Classic warm-cool separation, kept restrained.", hue: 175 },
+  { id: "teal-and-ember", name: "Teal & Ember", blurb: "Classic warm-cool separation, kept restrained.", hue: 175, skin_protect_min: 0.8 },
   { id: "faded-memory", name: "Faded Memory", blurb: "Matte pastel, like a nostalgic print.", hue: 280 },
   { id: "print-classic", name: "Print Classic", blurb: "Rich and dense, with deep shadows.", hue: 10 },
   { id: "neon-night", name: "Neon Night", blurb: "City night in cyan and magenta light.", hue: 300 },
@@ -306,6 +306,14 @@ export function createMock({ tick = 120 }: MockOptions = {}): Backend {
         for (const c of tl.main) c.grade = structuredClone(src.grade);
         return "Apply grade to all";
       }
+      case "media.set_apple_log": {
+        const { media_id, on } = a as CommandMap["media.set_apple_log"];
+        const m = media(p, media_id);
+        if (m.kind !== "video") fail("invalid", "only video can be Apple Log");
+        if (typeof on !== "boolean") fail("invalid", "on is true or false");
+        m.apple_log = on;
+        return "Source is Apple Log";
+      }
       default:
         return fail("unknown_command", `Unknown command ${String(name)}.`);
     }
@@ -426,14 +434,25 @@ export function createMock({ tick = 120 }: MockOptions = {}): Backend {
       jobs.delete(String(a.job));
     },
     reveal_path: () => undefined,
-    looks_list: () => LOOKS.map(({ id, name, blurb }) => ({ id, name, blurb })),
+    looks_list: () => LOOKS.map(({ id, name, blurb, skin_protect_min }) => ({ id, name, blurb, skin_protect_min: skin_protect_min ?? null })),
     grade_thumbnails(a) {
       const p = need();
       const c = p.timeline.main.find((x) => x.id === a.clip) ?? fail("not_found", "That clip is gone.");
       if (a.at != null && !Number.isFinite(a.at)) fail("invalid", "That is not a time.");
       const g = c.grade.look === null && p.timeline.project_grade ? p.timeline.project_grade : c.grade;
       const base = hash(media(p, c.media_id).name) % 360;
-      return LOOKS.map((l) => lookThumb(l, base, g.strength));
+      return [...LOOKS.map((l) => lookThumb(l, base, g.strength)), lookThumb({ ...LOOKS[0]!, hue: base }, base, 0)];
+    },
+    grade_auto_fix(a) {
+      const p = need();
+      const c = p.timeline.main.find((x) => x.id === a.clip) ?? fail("not_found", "That clip is gone.");
+      if (a.at != null && !Number.isFinite(a.at)) fail("invalid", "That is not a time.");
+      // A stable fake estimate from the media name (the real one reads the frame).
+      const h = hash(media(p, c.media_id).name);
+      return { exposure: ((h % 9) - 2) / 10, temp: -((h >> 4) % 20) / 100, tint: ((h >> 8) % 7) / 100 };
+    },
+    preview_show_skin_mask(a) {
+      if (typeof a.on !== "boolean") fail("invalid", "on is true or false");
     },
     preview_before_after(a) {
       const x = a.x ?? null;

@@ -776,3 +776,31 @@ fn grade_commands_project_fallback_and_strength_drag() {
             .is_err()
     );
 }
+
+#[test]
+fn apple_log_flag_is_undoable_video_only_and_absent_by_default() {
+    let mut s = session();
+    assert!(
+        !to_json(s.project()).contains("apple_log"),
+        "false is not written"
+    );
+    s.execute(&Command::SetAppleLog { media: 1, on: true })
+        .unwrap();
+    assert!(s.project().media(1).unwrap().apple_log);
+    let json = to_json(s.project());
+    assert!(json.contains("\"apple_log\": true"));
+    assert_eq!(from_json(&json).unwrap(), **s.project());
+    assert_eq!(s.undo(), Some("set_apple_log"));
+    assert!(!s.project().media(1).unwrap().apple_log);
+    assert!(
+        s.execute(&Command::SetAppleLog { media: 3, on: true })
+            .is_err()
+    );
+    assert!(
+        s.execute(&Command::SetAppleLog {
+            media: 99,
+            on: true
+        })
+        .is_err()
+    );
+}

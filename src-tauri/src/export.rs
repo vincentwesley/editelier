@@ -562,7 +562,7 @@ mod tests {
         let clip = core.engine.project().timeline.main[0].id.to_string();
 
         let thumbs = core.grade_thumbnails(&clip, Some(0.0)).unwrap();
-        assert_eq!(thumbs.len(), 12);
+        assert_eq!(thumbs.len(), 13, "12 looks, then None");
         for t in &thumbs {
             use base64::Engine as _;
             let b64 = t.strip_prefix("data:image/png;base64,").unwrap();
@@ -577,6 +577,12 @@ mod tests {
         assert_ne!(thumbs[0], thumbs[10], "Sunlit Film and Silver differ");
         assert!(core.grade_thumbnails("999", None).is_err());
         assert!(core.grade_thumbnails(&clip, Some(f64::NAN)).is_err());
+        let fix = core.grade_auto_fix(&clip, Some(0.0)).unwrap();
+        assert!(
+            fix.exposure.abs() <= 3.0 && fix.temp.abs() <= 1.0,
+            "{fix:?}"
+        );
+        assert!(core.grade_auto_fix("999", None).is_err());
 
         let export = |name: &str| {
             let project = core.engine.project();

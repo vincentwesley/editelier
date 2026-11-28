@@ -49,6 +49,8 @@ pub struct Engine {
     pub interop: OnceLock<Interop>,
     /// Viewer before/after (D24); read by the preview thread every frame.
     pub bypass: Mutex<BeforeAfter>,
+    /// Viewer "show protected area" overlay (preview only, never export).
+    pub skin_view: AtomicBool,
 }
 
 /// Same decoded picture at every timeline frame: settings, media and the main track's
@@ -102,6 +104,7 @@ impl Engine {
             stats: Mutex::new(DecodeStats::default()),
             interop: OnceLock::new(),
             bypass: Mutex::new(BeforeAfter::Off),
+            skin_view: AtomicBool::new(false),
         })
     }
 

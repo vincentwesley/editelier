@@ -608,3 +608,129 @@ fn grade_cost_1080p() {
         eprintln!("SKIP budget: not an Intel/AMD/NVIDIA GPU");
     }
 }
+
+/// Apple Log inverse (white paper), the test's own copy of the published constants.
+fn apple_log_inv(p: f32) -> f32 {
+    let (r0, rt, c, b, g, beta) = (
+        -0.056_410_88f32,
+        0.01,
+        47.287_11,
+        0.009_640_52,
+        0.085_504_79,
+        0.693_369_45,
+    );
+    if p >= c * (rt - r0) * (rt - r0) {
+        2f32.powf((p - beta) / g) - b
+    } else {
+        (p.max(0.0) / c).sqrt() + r0
+    }
+}
+
+#[test]
+fn apple_log_ramp_decodes_to_scene_linear() {
+    let Some(gpu) = gpu() else { return };
+    // Every 8-bit limited-range luma code 16..=235 on a grey (Cb = Cr = 128) ramp.
+    let (w, h) = (224usize, 4usize);
+    let mut nv12 = vec![128u8; w * h * 3 / 2];
+    for y in 0..h {
+        for x in 0..w {
+            nv12[y * w + x] = 16 + x.min(219) as u8;
+        }
+    }
+    let mut r = Renderer::new(&gpu, Fonts::bundled());
+    r.upload(&SourceFrame {
+        width: w as u32,
+        height: h as u32,
+        pixels: Pixels::Nv12 {
+            data: &nv12,
+            stride: w,
+        },
+        color: SourceColor {
+            matrix: Matrix::Bt2020,
+            full_range: false,
+            transfer: Transfer::AppleLog,
+        },
+        orient: Orient::default(),
+    })
+    .unwrap();
+    let lin = r.read_scene().unwrap();
+    // Linear BT.2020 -> Rec.709 on a grey is the row sums.
+    let rows = [
+        1.6605 - 0.5876 - 0.0728,
+        -0.1246 + 1.1329 - 0.0083,
+        -0.0182 - 0.1006 + 1.1187,
+    ];
+    let mut worst = 0.0f32;
+    for x in 0..w {
+        let scene = apple_log_inv(x.min(219) as f32 / 219.0);
+        for (c, k) in rows.iter().enumerate() {
+            let want = (scene * k).max(0.0);
+            // Within 1e-3, relative above 1 (the scene texture is f16).
+            worst = worst.max((lin[(w + x) * 4 + c] - want).abs() / want.max(1.0));
+        }
+    }
+    assert!(worst <= 1e-3, "worst scene-linear error {worst}");
+    // Mid grey: Apple Log 18 % sits at signal ~0.488.
+    assert!((apple_log_inv(0.488_2) - 0.18).abs() < 1e-3);
+}
+
+#[test]
+fn skin_mask_overlay_marks_skin_not_greys_and_only_when_on() {
+    let Some(gpu) = gpu() else { return };
+    let mut r = chart_renderer(&gpu);
+    let off = graded(&mut r, &neutral_grade(), 0);
+    r.set_skin_view(true);
+    let on = graded(&mut r, &neutral_grade(), 0);
+    let diff = |x0: usize, y0: usize, x1: usize, y1: usize| {
+        let mut worst = 0u8;
+        for y in y0..y1 {
+            for x in x0..x1 {
+                for c in 0..3 {
+                    let i = (y * CW + x) * 4 + c;
+                    worst = worst.max(on[i].abs_diff(off[i]));
+                }
+            }
+        }
+        worst
+    };
+    assert!(diff(0, 0, CW, 20) <= 1, "grey ramp untouched");
+    for i in 0..SKIN.len() {
+        let d = diff(i * 20 + 7, 72, i * 20 + 13, 78);
+        assert!(d >= 8, "skin patch {i} marked: {d}");
+    }
+    // Thumbnails never show it, and it turns off again.
+    let thumbs = r
+        .render_thumbnails(&[neutral_grade()], (CW as u32, CH as u32))
+        .unwrap();
+    assert!(thumbs[0].iter().zip(&off).all(|(a, b)| a.abs_diff(*b) <= 1));
+    r.set_skin_view(false);
+    assert_eq!(graded(&mut r, &neutral_grade(), 0), off);
+}
+
+#[test]
+fn auto_fix_brightens_a_dark_frame_on_the_gpu() {
+    let Some(gpu) = gpu() else { return };
+    let (w, h) = (320usize, 180usize);
+    let img: Vec<u8> = (0..w * h).flat_map(|_| [40u8, 40, 40, 255]).collect();
+    let mut r = Renderer::new(&gpu, Fonts::bundled());
+    r.upload(&SourceFrame {
+        width: w as u32,
+        height: h as u32,
+        pixels: Pixels::Rgba8 {
+            data: &img,
+            stride: w * 4,
+        },
+        color: SourceColor {
+            matrix: Matrix::Bt709,
+            full_range: true,
+            transfer: Transfer::Sdr,
+        },
+        orient: Orient::default(),
+    })
+    .unwrap();
+    let f = r.auto_fix().unwrap();
+    assert!(
+        f.exposure > 1.0 && f.temp.abs() <= 0.02 && f.tint.abs() <= 0.02,
+        "{f:?}"
+    );
+}

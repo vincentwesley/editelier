@@ -155,6 +155,49 @@ test("before/after: hold \\ shows the original, split view shows the divider", a
   await expect(page.locator("#compare")).toBeHidden();
 });
 
+test("Natural runs auto fix once; Auto fills Light & colour; show protected area follows skin protect", async ({ page }) => {
+  const panel = await openLooks(page);
+  await expect(tile(panel, "None").locator("img")).toHaveAttribute("src", /^data:image\/svg/);
+  await panel.locator("summary").click();
+  await tile(panel, "Natural").click();
+  await expect(tile(panel, "Natural")).toHaveAttribute("aria-pressed", "true");
+  const light = panel.locator("#looks-exposure-out");
+  const fixed = await light.textContent();
+  expect(await panel.locator("#looks-temp-out").textContent()).not.toBe("0");
+  await expect(page.getByRole("button", { name: "Undo" })).toHaveAttribute("title", "Undo Grade");
+  // Editable, and re-applying Natural keeps the user's fix.
+  await panel.getByRole("slider", { name: "Light" }).fill("1");
+  await tile(panel, "Silver").click();
+  await tile(panel, "Natural").click();
+  await expect(light).toHaveText("+1.00 EV");
+  await panel.getByRole("button", { name: "Auto" }).click();
+  await expect(light).toHaveText(fixed!);
+
+  const skin = panel.getByRole("button", { name: "Skin protect" });
+  const view = panel.getByRole("button", { name: "Show protected area" });
+  await view.click();
+  await expect(view).toHaveAttribute("aria-pressed", "true");
+  await skin.click();
+  await expect(view).toBeDisabled();
+  await expect(view).toHaveAttribute("aria-pressed", "false");
+  await skin.click();
+  await expect(skin).toHaveAttribute("aria-pressed", "true");
+  await expect(view).toBeEnabled();
+});
+
+test("Inspector: Source is Apple Log is an undoable media setting", async ({ page }) => {
+  await openLooks(page);
+  await page.getByRole("tab", { name: "Inspector" }).click();
+  await page.locator("#tl-canvas").click({ position: { x: 8, y: 90 } });
+  const log = page.getByRole("checkbox", { name: "Source is Apple Log" });
+  await expect(log).not.toBeChecked();
+  await log.check();
+  await expect(page.getByRole("button", { name: "Undo" })).toHaveAttribute("title", "Undo Source is Apple Log");
+  await expect(log).toBeChecked();
+  await page.getByRole("button", { name: "Undo" }).click();
+  await expect(page.getByRole("checkbox", { name: "Source is Apple Log" })).not.toBeChecked();
+});
+
 for (const theme of ["dark", "light"] as const) {
   test(`axe + 1280x720 fit with the Looks panel (${theme})`, async ({ page }) => {
     const panel = await openLooks(page, theme);

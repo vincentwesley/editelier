@@ -52,6 +52,10 @@ pub struct MediaRef {
     pub id: Id,
     pub path: String,
     pub meta: MediaMeta,
+    /// The source is Apple Log (detected on import or set by the user): decoded with the Apple
+    /// Log curve and BT.2020 primaries into scene-linear. Absent = false.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub apple_log: bool,
 }
 
 impl MediaRef {
