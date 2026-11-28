@@ -393,6 +393,24 @@ fn graded(r: &mut Renderer, g: &ResolvedGrade, frame: u64) -> Vec<u8> {
     r.read_rgba8().unwrap()
 }
 
+/// The neutral grade fused into the upload draws the same linear canvas as the separate grade
+/// pass it skips.
+#[test]
+fn fused_neutral_upload_matches_the_grade_pass() {
+    let Some(gpu) = gpu() else { return };
+    let mut r = chart_renderer(&gpu);
+    r.compose((CW as u32, CH as u32), &[], 1.0);
+    let fused = r.read_linear().unwrap();
+    let kick = ResolvedGrade {
+        skin_protect: -1.0,
+        ..neutral_grade()
+    };
+    r.set_grade(&kick, 0);
+    r.compose((CW as u32, CH as u32), &[], 1.0);
+    let pass = r.read_linear().unwrap();
+    assert_eq!(fused, pass);
+}
+
 fn look(id: &str, strength: f32, skin_protect: f32) -> ResolvedGrade {
     Grade {
         look: Some(id.into()),
@@ -547,6 +565,7 @@ fn grade_cost_1080p() {
         p[..3].copy_from_slice(&[255, 255, 255]);
     }
     let mut r = Renderer::new(&gpu, Fonts::bundled());
+    r.time_grades();
     r.upload(&SourceFrame {
         width: w as u32,
         height: h as u32,
@@ -573,6 +592,13 @@ fn grade_cost_1080p() {
         let mut t: Vec<f64> = (0..60u64)
             .filter_map(|i| {
                 for k in 0..3 {
+                    // A different grade first so every compose regrades (a grain-free grade
+                    // isn't redrawn for a new frame index alone).
+                    let kick = ResolvedGrade {
+                        skin_protect: -1.0,
+                        ..neutral_grade()
+                    };
+                    r.set_grade(&kick, 0);
                     r.set_grade(g, i * 3 + k);
                     r.compose((w as u32, h as u32), &[], 1.0);
                 }
