@@ -8,7 +8,7 @@ use editelier_media::{
     AudioBuffer, Frame, FrameData, Index, PixelFormat, ProbeInfo, Rational, Tools, VideoStream,
     cache, ffmpeg, win,
 };
-use editelier_render::{GpuImage, Interop, Orient, Pixels, SourceColor, SourceFrame};
+use editelier_render::{GpuImage, Interop, Orient, Pixels, SourceColor, SourceFrame, Transfer};
 use std::collections::HashMap;
 use std::path::{Component, Path, PathBuf, Prefix};
 use std::sync::{Arc, RwLock};
@@ -176,6 +176,43 @@ pub fn color_of(p: &ProbeInfo) -> SourceColor {
         )
         .with_transfer(v.color.transfer.as_deref()),
         None => SourceColor::from_tags(Some("bt709"), Some("pc"), 1080),
+    }
+}
+
+/// Heuristic Apple Log detection (D25): Apple Log is ProRes-only, BT.2020 primaries, and its
+/// transfer has no FFmpeg name. The user can override it per media in the Inspector.
+pub fn looks_apple_log(p: &ProbeInfo) -> bool {
+    p.video.first().is_some_and(|v| {
+        v.codec == "prores"
+            && v.color.primaries.as_deref() == Some("bt2020")
+            && matches!(
+                v.color.transfer.as_deref(),
+                None | Some("unknown" | "unspecified" | "reserved")
+            )
+    })
+}
+
+/// Media entries decode with the project's per-media Apple Log flag (call before handing the
+/// project to the engine, so no frame is cached with the old transfer).
+pub fn sync_apple_log(lib: &Library, p: &editelier_core::Project) {
+    for m in p.media.iter() {
+        let stale = lib
+            .read()
+            .unwrap()
+            .get(&m.id)
+            .is_some_and(|e| (e.color.transfer == Transfer::AppleLog) != m.apple_log);
+        if stale {
+            update(lib, m.id, |e| {
+                e.color = if m.apple_log {
+                    SourceColor {
+                        transfer: Transfer::AppleLog,
+                        ..color_of(&e.probe)
+                    }
+                } else {
+                    color_of(&e.probe)
+                };
+            });
+        }
     }
 }
 
@@ -518,7 +555,7 @@ impl Decoders {
                     bytes: Vec::new(),
                     stride: 0,
                     color: if used_proxy {
-                        SourceColor::from_tags(Some("bt709"), Some("tv"), height)
+                        proxy_color(e, height)
                     } else {
                         e.color
                     },
@@ -529,12 +566,27 @@ impl Decoders {
             f = d.to_cpu(&f)?;
         }
         let color = if used_proxy {
-            // Proxies are encoded BT.709 limited by Media Foundation.
-            SourceColor::from_tags(Some("bt709"), Some("tv"), f.height)
+            proxy_color(e, f.height)
         } else {
             e.color
         };
         Ok(Arc::new(own(f, color, used_proxy, orient)?))
+    }
+}
+
+/// Proxies are encoded BT.709 limited by Media Foundation. An Apple Log source's proxy still
+/// holds log pixels (no tone mapping on the way), so it keeps the log transfer.
+// ponytail: HLG/PQ proxies stay on the SDR path as before; verify their pixels and carry the
+// transfer too if they turn out untouched.
+fn proxy_color(e: &MediaEntry, height: u32) -> SourceColor {
+    let c = SourceColor::from_tags(Some("bt709"), Some("tv"), height);
+    if e.color.transfer == Transfer::AppleLog {
+        SourceColor {
+            transfer: Transfer::AppleLog,
+            ..c
+        }
+    } else {
+        c
     }
 }
 

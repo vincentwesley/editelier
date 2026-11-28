@@ -19,6 +19,7 @@ export function scopeIds(p: Project, scope: Scope, target: Clip | null, picked: 
 }
 
 const sameFix = (a: Grade["fix"], b: Grade["fix"]) => a.exposure === b.exposure && a.temp === b.temp && a.tint === b.tint;
+export const isNeutralFix = (f: Grade["fix"]) => sameFix(f, NEUTRAL_GRADE.fix);
 export const isNeutral = (g: Grade) => g.look === null && g.film === null && sameFix(g.fix, NEUTRAL_GRADE.fix);
 
 /** The grade the controls show and edit for a scope. */
@@ -57,6 +58,9 @@ export function gradeEdit(scope: Scope, ids: string[], base: Grade, grade: Grade
   if (!ids.length) return null;
   return { name: "grade.set", args: { clip_ids: ids, grade, parts, ...d } };
 }
+
+/** Skin protect when the chip turns it back on: the default, or the look's own floor if higher. */
+export const skinOn = (floor?: number | null) => Math.max(NEUTRAL_GRADE.skin_protect, floor ?? 0);
 
 /** Strength slider value (0-150) with a soft detent at 100 %. */
 export const detent = (pct: number) => (Math.abs(pct - 100) <= 3 ? 100 : Math.max(0, Math.min(150, Math.round(pct))));

@@ -267,6 +267,7 @@ fn render_loop(
         let frame = p.settings.fps.frame_at(t).max(0) as u64;
         renderer.set_grade(&crate::engine::grade_at(&p, &layers), frame);
         renderer.set_bypass(*engine.bypass.lock().unwrap());
+        renderer.set_skin_view(engine.skin_view.load(Ordering::Relaxed));
         let mut upload = None;
         if let Some((_, pic)) = hit {
             let key = pic.as_ref().map(|(m, f)| (*m, f.key));

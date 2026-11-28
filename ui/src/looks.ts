@@ -3,7 +3,7 @@
 import * as api from "./api/commands";
 import { NEUTRAL_GRADE, type BeforeAfter, type Clip, type Grade, type GradeParts, type LookInfo, type Project } from "./api/types";
 import { $, announce, h } from "./dom";
-import { detent, editedGrade, fmt, followsProject, gradeEdit, gridMove, partsOf, scopeIds, targetClip, type Scope } from "./grade";
+import { detent, editedGrade, fmt, followsProject, gradeEdit, gridMove, isNeutralFix, partsOf, scopeIds, skinOn, targetClip, type Scope } from "./grade";
 import { chordOf } from "./keymap";
 import { clipLength, mainStarts } from "./model";
 import { edit, state, subscribe } from "./state";
@@ -19,6 +19,8 @@ let split = false;
 let splitX = 0.5;
 let before = false;
 let heldCode: string | null = null;
+let skinView = false;
+let projectId: string | null = null;
 
 // ---- sending edits: latest wins while one is in flight; one `drag` id per slider gesture = one undo step ----
 let busy = false;
@@ -75,6 +77,63 @@ function release(): void {
   pushCompare();
 }
 
+/** "Show protected area": the preview's skin-mask overlay. */
+function setSkinView(on: boolean): void {
+  skinView = on;
+  $("#looks-skin-view")?.setAttribute("aria-pressed", String(on));
+  api.previewShowSkinMask(on).catch((e) => showError(e));
+}
+
+/** Another project opened: the viewer starts plain (no before, split or mask). */
+function resetViewer(): void {
+  const was = before || split;
+  before = split = false;
+  heldCode = null;
+  splitX = 0.5;
+  $<HTMLInputElement>("#split-x").value = "500";
+  if (was) pushCompare();
+  if (skinView) setSkinView(false);
+}
+
+// ---- auto fix (R06 §4.2): computed by the core from the clip's frame, stored as the clip's fix ----
+/** The playhead when it's inside clip `c`, else null (the core uses the clip's nearest frame). */
+function frameAt(p: Project, c: Clip): number | null {
+  const start = mainStarts(p.timeline.main)[p.timeline.main.indexOf(c)] ?? 0;
+  return state.playhead >= start && state.playhead < start + clipLength(c) ? state.playhead : null;
+}
+
+/** Auto Fix each clip in scope (one undo step per clip); with `look`, also applies that look in the same step. */
+function autoFix(ids: string[], look?: { look: string; strength: number }): void {
+  const p = project();
+  if (!p || !ids.length) return void toast("Add a clip to the timeline to grade it.");
+  send(async () => {
+    for (const id of ids) {
+      const c = p.timeline.main.find((x) => x.id === id);
+      if (!c) continue;
+      let fix = c.grade.fix;
+      if (!look || isNeutralFix(fix)) {
+        try {
+          fix = await api.gradeAutoFix(id, frameAt(p, c));
+        } catch (e) {
+          if (!look) return void showError(e);
+        }
+      }
+      const parts = look ? "all" : "fix";
+      if (!(await edit("grade.set", { clip_ids: [id], grade: { ...c.grade, ...look, fix }, parts }))) return;
+    }
+  });
+}
+
+/** Natural = auto fix + its gentle contrast: clips with a neutral fix get one, once, so it stays editable. */
+function applyNatural(strength: number): void {
+  const p = project();
+  if (!p) return;
+  const ids = scope === "project" ? [] : scopeIds(p, scope, target(p), state.picked);
+  const fresh = ids.some((id) => isNeutralFix(p.timeline.main.find((c) => c.id === id)!.grade.fix));
+  if (!fresh) return apply({ look: "natural", strength });
+  autoFix(ids, { look: "natural", strength });
+}
+
 // ---- copy / paste ----
 export function copyGrade(): void {
   const p = project();
@@ -113,10 +172,13 @@ function refreshThumbs(p: Project, t: Clip | null): void {
     try {
       const urls = await api.gradeThumbnails(t.id, inside ? state.playhead : null);
       if (n !== thumbReq) return;
-      grid.querySelectorAll<HTMLImageElement>(".look:not([data-look=''])  img").forEach((img, k) => (img.src = urls[k] ?? ""));
+      // Tiles are None then the looks; the core sends the looks, then None.
+      grid.querySelectorAll<HTMLImageElement>(".look img").forEach((img, k) => (img.src = urls[k === 0 ? looks.length : k - 1] ?? ""));
       $("#looks-note").hidden = true;
     } catch (e) {
       if (n !== thumbReq) return;
+      const thumb = p.media.find((m) => m.id === t.media_id)?.thumbnail;
+      if (thumb) grid.querySelector<HTMLImageElement>(".look img")!.src = thumb;
       const note = $("#looks-note");
       note.textContent = (e as { message?: string }).message ?? "Previews aren't available right now.";
       note.hidden = false;
@@ -177,6 +239,7 @@ function tile(look: LookInfo | null, n: number): HTMLButtonElement {
       title: look ? look.blurb : "No look: the clip as shot, plus Light & colour",
       onclick: () => {
         const g = cur();
+        if (look?.id === "natural") return applyNatural(g.strength || 1);
         apply({ look: look?.id ?? null, strength: g.strength || 1 });
       },
       onfocus: () => blurb(look),
@@ -219,7 +282,8 @@ function build(): HTMLElement[] {
     h(
       "div",
       { class: "row" },
-      h("button", { type: "button", id: "looks-skin", class: "chip", "aria-pressed": "true", title: "Keeps skin tones natural under strong looks", onclick: () => apply({ skin_protect: cur().skin_protect > 0 ? 0 : NEUTRAL_GRADE.skin_protect }) }, "Skin protect"),
+      h("button", { type: "button", id: "looks-skin", class: "chip", "aria-pressed": "true", title: "Keeps skin tones natural under strong looks", onclick: toggleSkin }, "Skin protect"),
+      h("button", { type: "button", id: "looks-skin-view", class: "chip", "aria-pressed": "false", title: "Stripes over the skin the look leaves alone (preview only)", onclick: () => setSkinView(!skinView) }, "Show protected area"),
       h("button", { type: "button", id: "looks-split", class: "chip", "aria-pressed": "false", title: "Original on the left, graded on the right", onclick: () => ((split = !split), pushCompare()) }, "Split view"),
     ),
     h("p", { class: "looks__hint muted" }, "Hold ", h("kbd", { id: "looks-before-key" }, "\\"), " to see the original."),
@@ -239,8 +303,20 @@ function build(): HTMLElement[] {
       h("button", { type: "button", id: "looks-paste", class: "tbtn", "data-action": "pasteGrade", disabled: true }, "Paste grade"),
       h("select", { id: "looks-parts", class: "hs-select", "aria-label": "Paste", title: "Which parts Paste grade copies", onchange: (e: Event) => (pasteParts = (e.target as HTMLSelectElement).value as GradeParts) }, ...parts.map(([v, l]) => h("option", { value: v }, l))),
     ),
-    h("details", { class: "looks__more" }, h("summary", {}, "Light & colour"), ...fixSliders.map((f) => f.s.el)),
+    h(
+      "details",
+      { class: "looks__more" },
+      h("summary", {}, "Light & colour"),
+      h("button", { type: "button", id: "looks-auto", class: "tbtn", title: "Set light and white balance from this frame", onclick: () => { const p = project(); if (p) autoFix(scopeIds(p, scope, target(p), state.picked)); } }, "Auto"),
+      ...fixSliders.map((f) => f.s.el),
+    ),
   ];
+}
+
+function toggleSkin(): void {
+  const g = cur();
+  if (g.skin_protect > 0) return apply({ skin_protect: 0 });
+  apply({ skin_protect: skinOn(looks.find((l) => l.id === g.look)?.skin_protect_min) });
 }
 
 function applyToAll(): void {
@@ -291,10 +367,7 @@ function render(force = false): void {
     b.disabled = off;
   });
   if (!tiles.some((b) => b.tabIndex === 0) || !panel.contains(document.activeElement)) roving(tiles, active);
-  const noneImg = tiles[0]!.querySelector("img")!;
-  const thumb = t ? p.media.find((m) => m.id === t.media_id)?.thumbnail : null;
-  if (thumb) noneImg.src = thumb;
-  else noneImg.removeAttribute("src");
+  if (!t) tiles[0]!.querySelector("img")!.removeAttribute("src");
   if (!panel.querySelector(".look:hover, .look:focus")) blurb(looks.find((l) => l.id === g.look) ?? null);
 
   if (drag?.input !== strength.input) strength.input.value = String(Math.round(g.strength * 100));
@@ -308,6 +381,10 @@ function render(force = false): void {
   const skin = $<HTMLButtonElement>("#looks-skin");
   skin.setAttribute("aria-pressed", String(g.skin_protect > 0));
   skin.disabled = off;
+  const view = $<HTMLButtonElement>("#looks-skin-view");
+  view.disabled = off || g.skin_protect <= 0;
+  if (view.disabled && skinView) setSkinView(false);
+  $<HTMLButtonElement>("#looks-auto").disabled = off || scope === "project";
   $<HTMLButtonElement>("#looks-all").disabled = scope === "project" || !t || p.timeline.main.length < 2;
   $<HTMLButtonElement>("#looks-paste").disabled = !clipboard || off;
   const key2 = [...state.keys].find(([, a]) => a === "holdBefore")?.[0];
@@ -375,5 +452,12 @@ export function initLooks(): void {
   window.addEventListener("keyup", (e) => e.code === heldCode && release(), true);
   window.addEventListener("blur", release);
 
-  subscribe(() => render());
+  subscribe(() => {
+    const id = state.snap?.project.id ?? null;
+    if (id !== projectId) {
+      if (projectId !== null) resetViewer();
+      projectId = id;
+    }
+    render();
+  });
 }

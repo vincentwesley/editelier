@@ -135,6 +135,12 @@ pub enum Command {
     ApplyGradeToAll {
         from: Id,
     },
+    /// Mark video media `media` as Apple Log (or not): its frames decode through the Apple Log
+    /// curve instead of the SDR path.
+    SetAppleLog {
+        media: Id,
+        on: bool,
+    },
 }
 
 /// Gain range a music clip accepts, in dB.
@@ -166,6 +172,7 @@ impl Command {
             Command::SetGrade { .. } => "set_grade",
             Command::SetProjectGrade { .. } => "set_project_grade",
             Command::ApplyGradeToAll { .. } => "apply_grade_to_all",
+            Command::SetAppleLog { .. } => "set_apple_log",
         }
     }
 
@@ -196,6 +203,7 @@ impl Command {
                     id,
                     path: path.clone(),
                     meta: meta.clone(),
+                    apple_log: false,
                 });
                 Ok(Some(id))
             }
@@ -541,6 +549,17 @@ impl Command {
                 for c in Arc::make_mut(&mut p.timeline.main) {
                     c.grade.clone_from(&g);
                 }
+                Ok(None)
+            }
+            Command::SetAppleLog { media, on } => {
+                if media_ref(p, *media)?.meta.kind != MediaKind::Video {
+                    return Err(Error::Invalid("only video can be Apple Log"));
+                }
+                let m = Arc::make_mut(&mut p.media)
+                    .iter_mut()
+                    .find(|m| m.id == *media)
+                    .expect("checked above");
+                m.apple_log = *on;
                 Ok(None)
             }
         }

@@ -7,7 +7,7 @@ use crate::engine::Engine;
 use crate::export;
 use crate::library::{self, Decoders, Library, Proxy};
 use editelier_core::{
-    Command, Grade, Id, Library as GradeLibrary, Project, ProjectInfo, Session, Settings, Tick,
+    Command, Fix, Grade, Id, Library as GradeLibrary, Project, ProjectInfo, Session, Settings, Tick,
 };
 use editelier_export::CancelToken;
 use editelier_media::{Tools, cache, ffmpeg, needs_proxy, win};
@@ -144,6 +144,7 @@ impl Core {
     /// After an edit: playback sees the new project, autosave picks it up.
     fn changed(&self, d: &mut Doc) {
         d.dirty = true;
+        library::sync_apple_log(&self.lib, d.session.project());
         self.engine.set_project(d.session.project().clone());
     }
 
@@ -155,6 +156,7 @@ impl Core {
             path,
             dirty: false,
         };
+        library::sync_apple_log(&self.lib, d.session.project());
         self.engine.set_project(d.session.project().clone());
         self.engine.seek(Tick::ZERO);
         let s = self.snap(&d);
@@ -262,6 +264,7 @@ impl Core {
             let mut ids = Vec::new();
             for e in loaded {
                 let meta = library::meta_of(&e.probe, e.index.as_ref());
+                let log = library::looks_apple_log(&e.probe);
                 let id = d
                     .session
                     .execute(&Command::AddMedia {
@@ -269,6 +272,12 @@ impl Core {
                         meta,
                     })?
                     .ok_or_else(|| invalid("no media id"))?;
+                if log {
+                    d.session.execute(&Command::SetAppleLog {
+                        media: id,
+                        on: true,
+                    })?;
+                }
                 self.lib.write().unwrap().insert(id, Arc::new(e));
                 ids.push(id);
             }
@@ -623,9 +632,13 @@ impl Core {
     }
 
     /// Main-track clip `clip`'s frame at timeline time `at` (default: the playhead, kept inside
-    /// the clip) under each built-in look at the clip's strength, fix and skin protect: 12 PNG
-    /// data URLs of [`THUMB`] size, in strip order.
-    pub fn grade_thumbnails(&self, clip: &str, at: Option<f64>) -> ApiResult<Vec<String>> {
+    /// the clip), uploaded to the look-strip renderer with the clip's grade set; runs `f` on it.
+    fn with_clip_frame<T>(
+        &self,
+        clip: &str,
+        at: Option<f64>,
+        f: impl FnOnce(&mut Renderer, &Grade) -> ApiResult<T>,
+    ) -> ApiResult<T> {
         let gone = || ApiError::new("not_found", "That clip is gone.");
         let id: Id = clip.parse().map_err(|_| gone())?;
         if at.is_some_and(|a| !a.is_finite()) {
@@ -669,23 +682,46 @@ impl Core {
             p.settings.fps.frame_at(t).max(0) as u64,
         );
         r.upload(&frame.source()).map_err(render_err)?;
-        let grades: Vec<_> = GradeLibrary::builtin()
-            .looks()
-            .iter()
-            .map(|l| {
-                Grade {
-                    look: Some(l.id.clone()),
-                    film: None,
-                    ..base.clone()
-                }
-                .resolve(GradeLibrary::builtin())
-            })
-            .collect();
-        r.render_thumbnails(&grades, THUMB)
-            .map_err(render_err)?
-            .iter()
-            .map(|rgba| png_data_url(THUMB, rgba))
-            .collect()
+        f(r, &base)
+    }
+
+    /// The clip's frame (see `with_clip_frame`) under each built-in look at the clip's strength,
+    /// fix and skin protect, then with no look (the None tile): 13 PNG data URLs of [`THUMB`]
+    /// size, strip order then None.
+    pub fn grade_thumbnails(&self, clip: &str, at: Option<f64>) -> ApiResult<Vec<String>> {
+        self.with_clip_frame(clip, at, |r, base| {
+            let lib = GradeLibrary::builtin();
+            let grades: Vec<_> = lib
+                .looks()
+                .iter()
+                .map(|l| Some(l.id.clone()))
+                .chain([None])
+                .map(|look| {
+                    Grade {
+                        look,
+                        film: None,
+                        ..base.clone()
+                    }
+                    .resolve(lib)
+                })
+                .collect();
+            r.render_thumbnails(&grades, THUMB)
+                .map_err(render_err)?
+                .iter()
+                .map(|rgba| png_data_url(THUMB, rgba))
+                .collect()
+        })
+    }
+
+    /// Auto Fix (R06 §4.2) of main-track clip `clip`'s frame at `at` (default: the playhead).
+    /// Only computes; the UI stores it with `grade.set` parts `fix` (one undo step).
+    pub fn grade_auto_fix(&self, clip: &str, at: Option<f64>) -> ApiResult<Fix> {
+        self.with_clip_frame(clip, at, |r, _| r.auto_fix().map_err(render_err))
+    }
+
+    /// Preview-only skin-protect overlay ("show protected area").
+    pub fn show_skin_mask(&self, on: bool) {
+        self.engine.skin_view.store(on, Ordering::Relaxed);
     }
 
     /// Viewer before/after (D24): `off`, `full` (hold the backslash key) or `split` at `x`
@@ -736,6 +772,8 @@ pub struct LookInfo {
     id: String,
     name: String,
     blurb: String,
+    /// The look's skin-protect floor, if it has one.
+    skin_protect_min: Option<f32>,
 }
 
 pub fn looks() -> Vec<LookInfo> {
@@ -746,6 +784,7 @@ pub fn looks() -> Vec<LookInfo> {
             id: l.id.clone(),
             name: l.name.clone(),
             blurb: l.blurb.clone(),
+            skin_protect_min: l.skin_protect_min,
         })
         .collect()
 }
@@ -1014,6 +1053,22 @@ pub async fn grade_thumbnails(
 }
 
 #[tauri::command]
+pub async fn grade_auto_fix(
+    state: State<'_, crate::AppState>,
+    clip: String,
+    at: Option<f64>,
+) -> Res<Fix> {
+    let c = core(&state);
+    blocking(move || c.grade_auto_fix(&clip, at)).await
+}
+
+#[tauri::command]
+pub async fn preview_show_skin_mask(state: State<'_, crate::AppState>, on: bool) -> Res<()> {
+    core(&state).show_skin_mask(on);
+    Ok(())
+}
+
+#[tauri::command]
 pub async fn preview_before_after(
     state: State<'_, crate::AppState>,
     mode: String,
@@ -1165,6 +1220,7 @@ mod tests {
                 is_vfr: false,
                 has_audio: false,
             },
+            apple_log: false,
         }]);
         let file = std::env::temp_dir()
             .join("editelier-commands-test")

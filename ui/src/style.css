@@ -14,6 +14,7 @@ h1, h2, h3 { font-family: var(--font-head); margin: 0; }
 .mono, .tc, kbd { font-family: var(--font-mono); font-variant-numeric: tabular-nums; }
 kbd { display: inline-block; min-width: 1.6em; padding: 0 0.35em; font-size: 0.8em; line-height: 1.5; text-align: center; color: var(--fg); border: 1px solid var(--border); background: var(--bg); }
 .field { display: grid; gap: 0.25rem; font-size: 0.875rem; }
+.field--check { display: flex; align-items: center; gap: 0.5rem; min-height: 44px; }
 .field > span:first-child { color: var(--fg-muted); display: flex; justify-content: space-between; gap: 0.5rem; }
 .field-row { display: grid; grid-template-columns: 1fr auto; gap: 0.75rem; align-items: end; }
 .row { display: flex; flex-wrap: wrap; gap: 0.5rem; }

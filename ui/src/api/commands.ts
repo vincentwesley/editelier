@@ -5,6 +5,7 @@ import type {
   AspectId,
   BeforeAfter,
   CommandMap,
+  Fix,
   CommandName,
   Encoder,
   EventMap,
@@ -74,8 +75,12 @@ export const revealPath = (path: string) => backend.invoke<void>("reveal_path", 
 
 // Looks (D24). Grade edits go through runCommand("grade.set" | "grade.set_project" | "grade.apply_to_all").
 export const looksList = () => backend.invoke<LookInfo[]>("looks_list");
-/** 12 PNG data URLs (192x108, strip order) of `clip`'s frame at `at` (default: the playhead) under each look. */
+/** 13 PNG data URLs (192x108) of `clip`'s frame at `at` (default: the playhead): each look in strip order, then no look. */
 export const gradeThumbnails = (clip: string, at: Ticks | null = null) => backend.invoke<string[]>("grade_thumbnails", { clip, at });
+/** Auto Fix (exposure + white balance) of `clip`'s frame at `at`; store it with grade.set parts "fix". */
+export const gradeAutoFix = (clip: string, at: Ticks | null = null) => backend.invoke<Fix>("grade_auto_fix", { clip, at });
+/** Preview-only skin-protect overlay ("Show protected area"). */
+export const previewShowSkinMask = (on: boolean) => backend.invoke<void>("preview_show_skin_mask", { on });
 export const previewBeforeAfter = (b: BeforeAfter) => backend.invoke<void>("preview_before_after", { mode: b.mode, x: b.mode === "split" ? (b.x ?? null) : null });
 
 export const transportPlay =(rate: number) => backend.invoke<void>("transport_play", { rate });

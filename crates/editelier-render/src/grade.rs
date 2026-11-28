@@ -22,6 +22,7 @@ const F_LIFT: u32 = 16;
 const F_GRAIN: u32 = 32;
 const F_MATTE: u32 = 64;
 const F_MONO: u32 = 128;
+const F_SKIN_VIEW: u32 = 256;
 
 /// Band centres, OKLCh degrees (core `Band` docs).
 const BAND_HUE: [f32; 8] = [30.0, 60.0, 100.0, 140.0, 200.0, 260.0, 300.0, 330.0];
@@ -29,13 +30,13 @@ const BAND_HUE: [f32; 8] = [30.0, 60.0, 100.0, 140.0, 200.0, 260.0, 300.0, 330.0
 /// Oklab chroma of a split-tone amount of 1.
 const SPLIT_CHROMA: f32 = 0.1;
 
-type M3 = [[f32; 3]; 3];
+pub(crate) type M3 = [[f32; 3]; 3];
 
 fn mul(a: &M3, b: &M3) -> M3 {
     std::array::from_fn(|i| std::array::from_fn(|j| (0..3).map(|k| a[i][k] * b[k][j]).sum()))
 }
 
-fn apply(m: &M3, v: [f32; 3]) -> [f32; 3] {
+pub(crate) fn apply(m: &M3, v: [f32; 3]) -> [f32; 3] {
     std::array::from_fn(|i| (0..3).map(|k| m[i][k] * v[k]).sum())
 }
 
@@ -78,7 +79,7 @@ const TINT_V: f64 = 0.02;
 
 /// Linear Rec.709 white balance: adapts D65 white to the warmer/cooler, greener/more magenta
 /// white of `temp`/`tint` with a CAT02 von Kries scale. Identity at (0, 0).
-fn white_balance(temp: f32, tint: f32) -> M3 {
+pub(crate) fn white_balance(temp: f32, tint: f32) -> M3 {
     if temp == 0.0 && tint == 0.0 {
         return [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]];
     }
@@ -115,6 +116,8 @@ pub(crate) struct Target {
     /// Displayed width / height.
     pub aspect: f32,
     pub split: BeforeAfter,
+    /// Overlay the skin-protect mask (preview only).
+    pub skin_view: bool,
 }
 
 /// The packed `GradeU` bytes and its flag bits.
@@ -158,6 +161,7 @@ pub(crate) fn uniform(g: &ResolvedGrade, t: &Target) -> (Vec<u8>, u32) {
         (film.vignette > 0.0, F_VIGNETTE),
         (film.grain > 0.0, F_GRAIN),
         (film.matte.is_some(), F_MATTE),
+        (t.skin_view, F_SKIN_VIEW),
     ] {
         if on {
             flags |= bit;
@@ -236,6 +240,7 @@ mod tests {
             orient_inv: 1,
             aspect: 1.0,
             split: BeforeAfter::Off,
+            skin_view: false,
         };
         let (bytes, flags) = uniform(&g, &t);
         assert_eq!((bytes.len(), flags), (320, 0));

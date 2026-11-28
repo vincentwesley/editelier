@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { NEUTRAL_GRADE, TICKS_PER_SECOND as S, type Clip, type Grade, type Project } from "../src/api/types";
-import { detent, editedGrade, fmt, followsProject, gradeEdit, gridMove, isNeutral, mergeParts, partsOf, scopeIds, targetClip } from "../src/grade";
+import { detent, editedGrade, fmt, followsProject, gradeEdit, gridMove, isNeutral, isNeutralFix, mergeParts, partsOf, scopeIds, skinOn, targetClip } from "../src/grade";
 
 const clip = (id: string, grade: Partial<Grade> = {}): Clip => ({ id, media_id: "m", source_in: 0, source_out: 2 * S, grade: { ...structuredClone(NEUTRAL_GRADE), ...grade } });
 const proj = (main: Clip[], project_grade: Grade | null = null) => ({ timeline: { main, titles: [], music: [], project_grade } }) as unknown as Project;
@@ -76,5 +76,14 @@ describe("grade panel logic", () => {
     expect(gridMove("ArrowLeft", 0, 13, 3)).toBe(0);
     expect(gridMove("End", 4, 13, 3)).toBe(12);
     expect(gridMove("Enter", 4, 13, 3)).toBeNull();
+  });
+
+  it("skin protect comes back at the default or the look's floor; neutral fix", () => {
+    expect(skinOn()).toBe(0.7);
+    expect(skinOn(null)).toBe(0.7);
+    expect(skinOn(0.8)).toBe(0.8);
+    expect(skinOn(0.5)).toBe(0.7);
+    expect(isNeutralFix(NEUTRAL_GRADE.fix)).toBe(true);
+    expect(isNeutralFix({ exposure: 0.1, temp: 0, tint: 0 })).toBe(false);
   });
 });
