@@ -602,7 +602,10 @@ fn grade_cost_1080p() {
         full150.0,
         full150.1
     );
-    if real {
+    if cfg!(debug_assertions) {
+        // Debug timings under a loaded machine are noise; the budget is a release-build check.
+        eprintln!("SKIP budget: debug build");
+    } else if real {
         assert!(p95 <= 8.0, "grade p95 {p95:.2} ms > 8 ms");
     } else {
         eprintln!("SKIP budget: not an Intel/AMD/NVIDIA GPU");

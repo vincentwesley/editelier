@@ -290,6 +290,7 @@ struct GradePipes {
     prefilter: wgpu::RenderPipeline,
     down: wgpu::RenderPipeline,
     up: wgpu::RenderPipeline,
+    grain: wgpu::RenderPipeline,
 }
 
 /// GPU timestamps around the clip grade (A-COL-05, preview stats).
@@ -302,6 +303,9 @@ struct GradeTimer {
 
 /// Glow pyramid levels 1/2 .. 1/32 of a grade target size (as bit shifts).
 const GLOW_LEVELS: std::ops::RangeInclusive<u32> = 1..=5;
+
+/// Grain cells, one texel each (noise in 8 bits is plenty under the grain amplitude).
+const GRAIN_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
 
 /// A neutral resolved grade (identity look, no film).
 pub fn neutral_grade() -> ResolvedGrade {
@@ -326,7 +330,8 @@ pub struct Renderer {
     skin_view: bool,
     /// The grade, bypass, overlay or frame index changed since the clip was last graded.
     regrade: bool,
-    pyramids: Vec<((u32, u32), Vec<wgpu::Texture>)>,
+    /// Glow pyramids and grain cell textures, by size and format.
+    targets: Vec<((u32, u32), wgpu::TextureFormat, Vec<wgpu::Texture>)>,
     timer: Option<GradeTimer>,
     quad_pipe: wgpu::RenderPipeline,
     out_pipes: Vec<(wgpu::TextureFormat, wgpu::RenderPipeline)>,
@@ -422,6 +427,12 @@ impl Renderer {
                     }),
                 ),
             ),
+            grain: render(
+                &grade_mod,
+                "vs_full",
+                "fs_grain",
+                &target(GRAIN_FORMAT, None),
+            ),
         };
         let quad_pipe = render(
             &quad_module,
@@ -462,7 +473,7 @@ impl Renderer {
             bypass: BeforeAfter::Off,
             skin_view: false,
             regrade: false,
-            pyramids: Vec::new(),
+            targets: Vec::new(),
             timer: device
                 .features()
                 .contains(wgpu::Features::TIMESTAMP_QUERY)
@@ -774,27 +785,37 @@ impl Renderer {
         Some(ns / 1e6)
     }
 
-    fn pyramid(&mut self, size: (u32, u32)) -> Vec<wgpu::Texture> {
-        if let Some((_, p)) = self.pyramids.iter().find(|(s, _)| *s == size) {
-            return p.clone();
+    /// Cached render targets: `levels` as bit shifts of `size`.
+    fn targets(
+        &mut self,
+        size: (u32, u32),
+        levels: std::ops::RangeInclusive<u32>,
+        format: wgpu::TextureFormat,
+    ) -> Vec<wgpu::Texture> {
+        if let Some((.., t)) = self
+            .targets
+            .iter()
+            .find(|(s, f, _)| *s == size && *f == format)
+        {
+            return t.clone();
         }
-        let levels: Vec<_> = GLOW_LEVELS
+        let t: Vec<_> = levels
             .map(|i| {
                 texture(
                     &self.gpu.device,
-                    "glow",
+                    "film",
                     (size.0 >> i, size.1 >> i),
-                    CANVAS_FORMAT,
+                    format,
                     wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
                 )
             })
             .collect();
-        // One for the clip size, one for thumbnails.
-        if self.pyramids.len() >= 2 {
-            self.pyramids.remove(0);
+        // The clip's pyramid and grain plus a few for thumbnails (grain size varies per look).
+        if self.targets.len() >= 6 {
+            self.targets.remove(0);
         }
-        self.pyramids.push((size, levels.clone()));
-        levels
+        self.targets.push((size, format, t.clone()));
+        t
     }
 
     fn bind(&self, pipe: &wgpu::RenderPipeline, res: &[wgpu::BindingResource]) -> wgpu::BindGroup {
@@ -827,19 +848,46 @@ impl Renderer {
         timer: Option<&wgpu::QuerySet>,
     ) {
         let stamp = |begin: bool, end: bool| {
-            timer.map(|q| wgpu::RenderPassTimestampWrites {
-                query_set: q,
-                beginning_of_pass_write_index: begin.then_some(0),
-                end_of_pass_write_index: end.then_some(1),
-            })
+            timer
+                .filter(|_| begin || end)
+                .map(|q| wgpu::RenderPassTimestampWrites {
+                    query_set: q,
+                    beginning_of_pass_write_index: begin.then_some(0),
+                    end_of_pass_write_index: end.then_some(1),
+                })
         };
         let size = (dst.width(), dst.height());
         let dst = &Self::view(dst);
         let (bytes, flags) = grade::uniform(g, t);
         let ubuf = uniform(&self.gpu.device, &bytes);
-        let levels = (flags & grade::F_GLOW != 0).then(|| self.pyramid(size));
-        let samp = wgpu::BindingResource::Sampler(&self.linear);
+        let levels =
+            (flags & grade::F_GLOW != 0).then(|| self.targets(size, GLOW_LEVELS, CANVAS_FORMAT));
         let mut glow = Self::view(&self.dummy);
+        let mut grain = glow.clone();
+        let mut first = true;
+        if flags & grade::F_GRAIN != 0 {
+            // One texel per grain cell (+1 for the far neighbour), hashed once per frame.
+            let cells = |n: u32| (n as f32 / g.film.grain_size) as u32 + 2;
+            let t = self.targets((cells(size.0), cells(size.1)), 0..=0, GRAIN_FORMAT);
+            grain = Self::view(&t[0]);
+            let bind = self
+                .gpu
+                .device
+                .create_bind_group(&wgpu::BindGroupDescriptor {
+                    label: None,
+                    layout: &self.grade_pipes.grain.get_bind_group_layout(0),
+                    entries: &[wgpu::BindGroupEntry {
+                        binding: 2,
+                        resource: ubuf.as_entire_binding(),
+                    }],
+                });
+            let mut pass = begin_timed(enc, &grain, None, stamp(true, false));
+            pass.set_pipeline(&self.grade_pipes.grain);
+            pass.set_bind_group(0, &bind, &[]);
+            pass.draw(0..3, 0..1);
+            first = false;
+        }
+        let samp = wgpu::BindingResource::Sampler(&self.linear);
         if let Some(levels) = levels {
             let views: Vec<_> = levels.iter().map(Self::view).collect();
             let p = &self.grade_pipes;
@@ -849,12 +897,7 @@ impl Renderer {
                        dst: &wgpu::TextureView,
                        blend: Option<f64>,
                        ts| {
-                let mut pass = begin_timed(
-                    enc,
-                    dst,
-                    blend.is_none().then_some(wgpu::Color::TRANSPARENT),
-                    ts,
-                );
+                let mut pass = begin_timed(enc, dst, None, ts);
                 pass.set_pipeline(pipe);
                 if let Some(b) = blend {
                     pass.set_blend_constant(wgpu::Color {
@@ -875,7 +918,15 @@ impl Renderer {
                     ubuf.as_entire_binding(),
                 ],
             );
-            run(enc, &p.prefilter, &pre, &views[0], None, stamp(true, false));
+            run(
+                enc,
+                &p.prefilter,
+                &pre,
+                &views[0],
+                None,
+                stamp(first, false),
+            );
+            first = false;
             for i in 1..views.len() {
                 let b = self.bind(
                     &p.down,
@@ -906,10 +957,11 @@ impl Renderer {
                 samp,
                 ubuf.as_entire_binding(),
                 wgpu::BindingResource::TextureView(&glow),
+                wgpu::BindingResource::TextureView(&grain),
             ],
         );
-        let ts = stamp(flags & grade::F_GLOW == 0, true);
-        let mut pass = begin_timed(enc, dst, Some(wgpu::Color::TRANSPARENT), ts);
+        let ts = stamp(first, true);
+        let mut pass = begin_timed(enc, dst, None, ts);
         pass.set_pipeline(&self.grade_pipes.grade);
         pass.set_bind_group(0, &bind, &[]);
         pass.draw(0..3, 0..1);

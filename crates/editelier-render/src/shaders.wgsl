@@ -332,6 +332,7 @@ const F_SKIN_VIEW: u32 = 256u;
 @group(0) @binding(1) var g_samp: sampler;
 @group(0) @binding(2) var<uniform> gu: GradeU;
 @group(0) @binding(3) var g_glow: texture_2d<f32>;
+@group(0) @binding(4) var g_grain: texture_2d<f32>;
 
 fn fix(c: vec3<f32>) -> vec3<f32> {
     return vec3<f32>(dot(gu.m0.xyz, c), dot(gu.m1.xyz, c), dot(gu.m2.xyz, c));
@@ -505,25 +506,25 @@ fn hash3(v0: vec3<u32>) -> vec3<f32> {
     return vec3<f32>(v >> vec3<u32>(8u)) / 16777216.0;
 }
 
-// Value noise in [-1, 1]: x = shared (luminance) grain, yzw = per channel.
+// Grain cells, one texel each, hashed once per frame: x = shared (luminance) noise, yzw = per
+// channel (shared part = the mean of three uniforms, per channel = each one's deviation from
+// it), stored as n / 4 + 0.5 for Rgba8Unorm.
+@fragment fn fs_grain(in: VsOut) -> @location(0) vec4<f32> {
+    let a = hash3(vec3<u32>(vec2<u32>(in.pos.xy), gu.flags.y)) * 2.0 - 1.0;
+    let m = (a.x + a.y + a.z) / 3.0;
+    return vec4<f32>(m * 1.7, a - m) * 0.25 + 0.5;
+}
+
+// Value noise over the grain cells with smoothstep weights: one bilinear tap placed at the
+// smoothstepped offset does the four-cell blend (hashing per output pixel was the film layer's
+// biggest cost on Xe-LP).
 fn grain_noise(px: vec2<f32>) -> vec4<f32> {
     let q = px / gu.film.w;
     let i = floor(q);
     let f = q - i;
     let u = f * f * (3.0 - 2.0 * f);
-    let base = vec2<i32>(i);
-    var acc = vec4<f32>(0.0);
-    for (var k = 0u; k < 4u; k++) {
-        let o = vec2<i32>(i32(k & 1u), i32(k >> 1u));
-        let cell = vec2<u32>(base + o);
-        // Shared part = the mean of three uniforms, per channel = each one's deviation from it.
-        let a = hash3(vec3<u32>(cell, gu.flags.y)) * 2.0 - 1.0;
-        let m = (a.x + a.y + a.z) / 3.0;
-        let n = vec4<f32>(m * 1.7, a - m);
-        let w = select(1.0 - u.x, u.x, o.x == 1) * select(1.0 - u.y, u.y, o.y == 1);
-        acc += n * w;
-    }
-    return acc;
+    let uv = (i + u + 0.5) / vec2<f32>(textureDimensions(g_grain));
+    return (textureSampleLevel(g_grain, g_samp, uv, 0.0) - 0.5) * 4.0;
 }
 
 @fragment fn fs_grade(in: VsOut) -> @location(0) vec4<f32> {
