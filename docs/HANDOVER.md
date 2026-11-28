@@ -9,7 +9,7 @@ Updated at each stopping point. Current: **v0.1.0 released (GitHub pre-release, 
 - Usability walkthroughs (first-timer, pro switcher) + design review: `docs/usability/2026-11-28-m1.md`; fixes merged.
 - Legal review 2026-11-28: portable ZIP + FFmpeg swap steps, not-affiliated note, MPL notices, external links open in the browser (allow-listed, only app schemes navigate the window), privacy wording.
 - **Release:** https://github.com/vincentwesley/editelier/releases/tag/v0.1.0 (portable ZIP, test-signed MSIX + .cer, FFmpeg source zip, SHA256SUMS).
-- **M2 Looks (on main, not tagged):** D24 grade model (core), 12 built-in looks (MIT JSON), strength 0–150 %, skin protect, fused WGSL grade (Fix → ACEScct Look → DRT → film: halation/bloom/grain/vignette/matte), HLG/PQ input, before/after, look thumbnails, grade commands (Tauri + agent), Looks panel UI. Grade cost 4.98 ms p95 at 1080p on Iris Xe. Security review clean.
+- **M2 Looks (on main, not tagged):** D24 grade model (core), 12 built-in looks (MIT JSON), strength 0–150 %, skin protect, fused WGSL grade (Fix → ACEScct Look → DRT → film: halation/bloom/grain/vignette/matte), HLG/PQ input, before/after, look thumbnails, grade commands (Tauri + agent), Looks panel UI. Auto Fix, Apple Log input, skin mask overlay. Grade cost 3.36 ms p95 at 1080p on Iris Xe (A-COL-01..05 pass). Security review clean.
 
 ## Not done + why
 - MSIX install checks A-MSIX-02..04: dev cert not trusted (owner admin step).
