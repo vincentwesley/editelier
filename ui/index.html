@@ -189,6 +189,15 @@
       <div class="viewer__stage" id="viewer-stage">
         <div id="preview" role="img" aria-label="Preview"></div>
       </div>
+      <!-- Before/after chrome under the native preview (nothing in HTML may sit over it). -->
+      <div class="compare" id="compare" hidden>
+        <span class="compare__flag" id="compare-flag" hidden>Before</span>
+        <div class="compare__split" id="compare-split" hidden>
+          <span class="compare__end" aria-hidden="true">Before</span>
+          <input type="range" id="split-x" class="compare__x" min="0" max="1000" value="500" aria-label="Before and after divider">
+          <span class="compare__end" aria-hidden="true">After</span>
+        </div>
+      </div>
       <div class="transport" role="toolbar" aria-label="Playback">
         <output class="tc" id="timecode" aria-label="Playhead timecode">00:00:00;00</output>
         <div class="transport__btns">
@@ -206,9 +215,13 @@
       </div>
     </section>
 
-    <aside class="inspector" aria-labelledby="h-inspector">
-      <div class="panel-head"><h2 id="h-inspector">Inspector</h2></div>
-      <div class="inspector__body" id="inspector"></div>
+    <aside class="inspector" aria-label="Inspector and looks">
+      <div class="panel-head side-tabs" role="tablist" aria-label="Side panel">
+        <button type="button" role="tab" id="tab-inspector" aria-controls="inspector" aria-selected="true">Inspector</button>
+        <button type="button" role="tab" id="tab-looks" aria-controls="looks" aria-selected="false" tabindex="-1">Looks</button>
+      </div>
+      <div class="inspector__body" id="inspector" role="tabpanel" aria-labelledby="tab-inspector"></div>
+      <div class="looks" id="looks" role="tabpanel" aria-labelledby="tab-looks" hidden></div>
     </aside>
 
     <section class="timeline" aria-labelledby="h-timeline">

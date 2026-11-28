@@ -6,6 +6,7 @@ import { openExport, openShortcuts } from "./dialogs";
 import { $, announce, h } from "./dom";
 import { ACTIONS, chordOf, displayChord, KEYMAPS, type Action } from "./keymap";
 import { ASPECTS, clipLength, editPoints, frameTicks, mainIndexAt, mainStarts, quantize, timelineEnd } from "./model";
+import { copyGrade, initLooks, pasteGrade, toggleBefore } from "./looks";
 import { mountPreview } from "./preview";
 import { applySnap, edit, setKeymap, state, subscribe, update } from "./state";
 import { formatTimecode } from "./timecode";
@@ -137,6 +138,12 @@ export async function run(action: Action): Promise<void> {
       return openExport();
     case "cheatSheet":
       return openShortcuts();
+    case "copyGrade":
+      return copyGrade();
+    case "pasteGrade":
+      return pasteGrade();
+    case "holdBefore": // keys hold it (looks.ts); a click toggles
+      return toggleBefore();
   }
 }
 
@@ -365,7 +372,7 @@ export function enterEditor(snap: Snapshot): void {
   $("#editor").hidden = false;
   setKeymap(snap.project.keymap);
   applySnap(snap);
-  update({ playhead: 0, rate: 0, selection: null, selectedMedia: null, markIn: null, markOut: null });
+  update({ playhead: 0, rate: 0, selection: null, picked: [], selectedMedia: null, markIn: null, markOut: null });
   requestAnimationFrame(() => {
     zoomFit();
     document.dispatchEvent(new Event("editelier:layout"));
@@ -381,6 +388,7 @@ let lastKeymap = "";
 export function initEditor(): void {
   mountPreview($("#preview"));
   initTimeline(seek);
+  initLooks();
   window.addEventListener("keydown", onKey);
   // Every [data-action] button anywhere runs its action (top bar, bin, transport, timeline bar, menu, inspector).
   document.addEventListener("click", (e) => {

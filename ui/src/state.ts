@@ -11,6 +11,8 @@ export const state = {
   playhead: 0 as Ticks,
   rate: 0,
   selection: null as string | null,
+  /** Extra main-track clips Ctrl/Shift-clicked beside the selection (grade "Selected" scope). */
+  picked: [] as string[],
   selectedMedia: null as string | null,
   markIn: null as Ticks | null,
   markOut: null as Ticks | null,
@@ -52,7 +54,8 @@ export function setKeymap(id: KeymapId): void {
 export function applySnap(snap: Snapshot): void {
   const tl = snap.project.timeline;
   const alive = (id: string | null) => !!id && [...tl.main, ...tl.titles, ...tl.music].some((c) => c.id === id);
-  update({ snap, selection: alive(state.selection) ? state.selection : null });
+  const selection = alive(state.selection) ? state.selection : null;
+  update({ snap, selection, picked: selection ? state.picked.filter((id) => tl.main.some((c) => c.id === id)) : [] });
 }
 
 /** Runs a named edit; the core answers with the new snapshot and undo label. */
