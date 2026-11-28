@@ -1,4 +1,4 @@
-//! `cargo xtask <task>`: check, layers, fetch-media, package [--dev-cert|--portable], accept <id>|--milestone m1.
+//! `cargo xtask <task>`: check, layers, fetch-media, package [--dev-cert|--portable], accept <id>|--milestone m1|m2.
 //! Plain std + serde_json; shells out to cargo, npm, PowerShell and Microsoft's winapp CLI.
 
 use std::collections::{HashMap, HashSet};
@@ -23,7 +23,7 @@ fn main() -> ExitCode {
         }
         Some("package") => package(flag("--dev-cert")).map(|p| println!("MSIX: {}", p.display())),
         Some("accept") => accept(&args[1..]),
-        _ => Err("usage: cargo xtask check | layers | fetch-media | package [--dev-cert|--portable] | accept <id>... | accept --milestone m1".into()),
+        _ => Err("usage: cargo xtask check | layers | fetch-media | package [--dev-cert|--portable] | accept <id>... | accept --milestone m1|m2".into()),
     };
     match res {
         Ok(()) => ExitCode::SUCCESS,
@@ -487,6 +487,9 @@ enum Act {
     Measure60,
     /// `export_bench` (60 s timelines); per-id verdict from its BENCH lines.
     ExportBench,
+    /// `editelier-render` GPU test (filter, release), run with `--nocapture` so the verdict sees
+    /// SKIP lines and timings.
+    GpuTest(&'static str, bool),
     /// Off-screen real-app WebdriverIO suite (`e2e-app/`); per-id verdict from tagged test titles.
     E2e,
 }
@@ -506,6 +509,7 @@ const QUALITY: Act = Act::Cargo(&[
 fn plan(id: &str) -> Option<(Vec<Act>, &'static str)> {
     use Act::*;
     let core = |t: &'static [&'static str]| Cargo(t);
+    let gpu = |filter| GpuTest(filter, false);
     Some(match id {
         "A-CUT-01" => (
             vec![
@@ -636,16 +640,22 @@ fn plan(id: &str) -> Option<(Vec<Act>, &'static str)> {
             ])],
             "full",
         ),
-        "A-COL-01" => (
-            vec![core(&[
-                "test",
-                "-p",
-                "editelier-render",
-                "--test",
-                "render",
-                "neutral_grade_round_trips",
-            ])],
-            "full",
+        "A-COL-01" => (vec![gpu("neutral_grade_round_trips")], "full"),
+        "A-COL-02" => (
+            vec![gpu("look_golden_frames")],
+            "partial: synthetic charts (no C-colour photos yet)",
+        ),
+        "A-COL-03" => (
+            vec![gpu("strength_zero_is_identity_and_150_stays_finite")],
+            "partial: synthetic charts; 100 % = the A-COL-02 golden",
+        ),
+        "A-COL-04" => (
+            vec![gpu("skin_protect_keeps_skin_on_the_line")],
+            "full on the synthetic skin chart",
+        ),
+        "A-COL-05" => (
+            vec![GpuTest("grade_cost_1080p", true)],
+            "partial: synthetic 1080p frame, Sunlit Film 100 % incl. film, p95 <= 5 ms",
         ),
         "A-PERF-01" => (
             vec![Measure60],
@@ -728,11 +738,26 @@ fn m1_ids() -> Vec<String> {
     v
 }
 
+/// PLAN.md M2 exit: A-COL-01..05 plus the M1 ids.
+fn m2_ids() -> Vec<String> {
+    let mut v = m1_ids();
+    v.extend((2..=5).map(|i| format!("A-COL-{i:02}")));
+    v
+}
+
+/// First line a GPU test printed to say it skipped (no adapter, no timestamps, ...).
+fn skipped(log: &str) -> Option<&str> {
+    log.lines().map(str::trim).find(|l| l.starts_with("SKIP"))
+}
+
 fn accept(args: &[String]) -> R {
     let ids = match args {
         [f, m] if f == "--milestone" && m == "m1" => m1_ids(),
-        [f, ..] if f == "--milestone" => return Err("only --milestone m1 is defined".into()),
-        [] => return Err("accept <id>... | --milestone m1".into()),
+        [f, m] if f == "--milestone" && m == "m2" => m2_ids(),
+        [f, ..] if f == "--milestone" => {
+            return Err("only --milestone m1 and m2 are defined".into());
+        }
+        [] => return Err("accept <id>... | --milestone m1|m2".into()),
         ids => ids.to_vec(),
     };
     let dir = root().join("qa-output/accept");
@@ -749,20 +774,27 @@ fn accept(args: &[String]) -> R {
             .ok();
             continue;
         };
-        let mut err = None;
+        let (mut err, mut skip) = (None, None);
         for a in acts {
             let r = done.entry(a).or_insert_with(|| act(a)).clone();
+            if let (Act::GpuTest(..), Ok(log)) = (a, &r) {
+                skip = skip.or(skipped(log).map(str::to_string));
+            }
             if let Err(e) = r.and_then(|log| verdict(id, a, &log)) {
                 err = Some(e);
             }
         }
         let status = if err.is_some() { "fail" } else { "pass" };
+        // Convention: a SKIP passes, but is flagged so it is not read as a real pass.
+        let note = skip
+            .filter(|_| err.is_none())
+            .map(|s| format!(" [SKIPPED, not verified: {s}]"));
         println!(
-            "{id}: {status} ({cover}){}",
-            err.as_ref().map(|e| format!(": {e}")).unwrap_or_default()
+            "{id}: {status} ({cover}){}{}",
+            err.as_ref().map(|e| format!(": {e}")).unwrap_or_default(),
+            note.as_deref().unwrap_or_default()
         );
-        let json =
-            serde_json::json!({ "id": id, "status": status, "coverage": cover, "error": err });
+        let json = serde_json::json!({ "id": id, "status": status, "coverage": cover, "error": err, "skipped": note.is_some() });
         fs::write(dir.join(format!("{id}.json")), format!("{json}\n")).ok();
         if status == "fail" {
             fails.push(id.clone());
@@ -772,7 +804,7 @@ fn accept(args: &[String]) -> R {
         println!("not yet automated: {}", todo.join(", "));
     }
     println!(
-        "note: media/GPU tests print SKIP and pass when fixtures or hardware are missing (run `cargo xtask fetch-media`)."
+        "note: media/GPU tests print SKIP and pass when fixtures or hardware are missing (run `cargo xtask fetch-media`); A-COL ids flag it, A-COL-05 fails."
     );
     if fails.is_empty() {
         Ok(())
@@ -902,6 +934,31 @@ fn verdict(id: &str, a: Act, log: &str) -> R {
                 Err(format!("{clip}: {secs:.1} s > {budget} s ({line})"))
             }
         }
+        Act::GpuTest(..) if id == "A-COL-05" => {
+            // A SKIP here means nothing was measured: never a pass.
+            if let Some(s) = skipped(log) {
+                return Err(format!("no GPU/timestamps ({s})"));
+            }
+            if log.contains(CMD_FAILED) {
+                return Err("the test failed (see log)".into());
+            }
+            let line = log
+                .lines()
+                .find(|l| l.contains("A-COL-05 grade GPU time"))
+                .ok_or("no A-COL-05 timing line in the test output")?;
+            let p95 = num(line
+                .split("sunlit-film 100 % ")
+                .nth(1)
+                .and_then(|r| r.split(',').next())
+                .and_then(|r| r.split('/').nth(1)))
+            .ok_or(format!("unreadable: {line}"))?;
+            if p95 <= 5.0 {
+                Ok(())
+            } else {
+                Err(format!("grade p95 {p95:.2} ms > 5 ms"))
+            }
+        }
+        Act::GpuTest(..) if log.contains(CMD_FAILED) => Err("the test failed (see log)".into()),
         Act::E2e => {
             let tagged = |mark: &str| {
                 log.lines()
@@ -955,6 +1012,15 @@ fn act(a: Act) -> R<String> {
             ]));
         }
         Act::E2e => return e2e(),
+        Act::GpuTest(filter, release) => {
+            let mut c = cargo();
+            c.arg("test");
+            if release {
+                c.arg("--release");
+            }
+            let tail = ["--test", "render", filter, "--", "--nocapture"];
+            return capture(c.args(["-p", "editelier-render"]).args(tail));
+        }
         Act::Cargo(args) => run(cargo().args(args)),
         Act::Npm(args) => run(npm().args(args)),
         Act::CutLossless(filter) => run(cargo().args([
@@ -1117,6 +1183,18 @@ mod tests {
         assert!(verdict("A-UI-01", Act::E2e, e).is_ok());
         assert!(verdict("A-UI-06", Act::E2e, e).is_err());
         assert!(verdict("A-UI-03", Act::E2e, e).is_err());
+        let g = Act::GpuTest("", false);
+        let t = "A-COL-05 grade GPU time 1080p on Iris (IntegratedGpu), p50/p95 ms: neutral 0.50/0.60, \
+                 sunlit-film without film 1.00/1.20, sunlit-film 100 % 3.10/4.20, 150 % 3.30/9.00\n";
+        assert!(verdict("A-COL-05", g, t).is_ok());
+        assert!(verdict("A-COL-05", g, &t.replace("3.10/4.20", "3.10/5.40")).is_err());
+        assert!(verdict("A-COL-05", g, "SKIP: no GPU timestamp queries\n").is_err());
+        let warp = format!("{t}SKIP budget: not an Intel/AMD/NVIDIA GPU\n");
+        assert!(verdict("A-COL-05", g, &warp).is_err());
+        assert!(verdict("A-COL-02", g, "SKIP: no adapter\n").is_ok());
+        let failed = format!("ok\n{CMD_FAILED} (exit 101)\n");
+        assert!(verdict("A-COL-02", g, &failed).is_err());
+        assert_eq!(skipped("x\n  SKIP: no adapter\n"), Some("SKIP: no adapter"));
     }
 
     #[test]
@@ -1124,5 +1202,9 @@ mod tests {
         let ids = m1_ids();
         assert_eq!(ids.len(), 41);
         assert!(ids.contains(&"A-MSIX-05".to_string()) && plan("A-MSIX-05").is_none());
+        let m2 = m2_ids();
+        assert_eq!(m2.len(), 45);
+        assert!(m2.starts_with(&ids) && m2.ends_with(&["A-COL-05".to_string()]));
+        assert!((1..=5).all(|i| plan(&format!("A-COL-{i:02}")).is_some()));
     }
 }
