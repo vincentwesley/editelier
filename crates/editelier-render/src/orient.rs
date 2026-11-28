@@ -15,6 +15,15 @@ impl Orient {
         }
     }
 
+    /// The code that maps stored uv back to display uv (only 6 and 8 are not their own inverse).
+    pub(crate) fn inverse_code(self) -> u32 {
+        match self.code() {
+            6 => 8,
+            8 => 6,
+            c => c,
+        }
+    }
+
     /// Displayed size of a stored `size` picture (codes 5..=8 swap the sides).
     pub fn size(self, (w, h): (u32, u32)) -> (u32, u32) {
         if self.code() >= 5 { (h, w) } else { (w, h) }
