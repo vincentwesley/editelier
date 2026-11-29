@@ -18,17 +18,16 @@ Easy, really good colour-graded cinematic video AND photos (vibrant, film-like, 
 - `cargo xtask check | layers | fetch-media | package [--dev-cert] | accept <id>|--milestone m1`.
 - Security review is required whenever file input, the agent channel (`src-tauri/src/agent.rs`, debug + `agent` feature only) or network/CSP code changes.
 
-## Current state (2026-11-28, end of session 4)
-- **v0.1.0 released** (GitHub pre-release, tag `v0.1.0` at 147b20b): portable ZIP, test-signed MSIX + `.cer`, FFmpeg LGPL source zip, SHA256SUMS. M1 acceptance "Last run" table in `docs/ACCEPTANCE.md`; usability walkthroughs `docs/usability/2026-11-28-m1.md`; legal review ticked (2026-11-28).
-- **M2 Looks is on local `main`, NOT pushed** (ahead of origin; see `git log origin/main..main`): D24 grade model + 12 looks (core), fused WGSL grade + film layer + HLG/PQ/Apple Log input + skin mask + auto Fix (render), grade commands/thumbnails/before-after (shell + agent), Looks panel (UI), D25 (Apple Log detection). A-COL-01..05 pass (A-COL-05: 3.36 ms p95 at 1080p, budget 5). Workspace tests, clippy, UI check/build/Playwright all green. Security review of the new IPC: clean.
-- **M2 exit status (2026-11-28 evening):** on M2 main, group 1 (CUT/QUAL/IMPORT/LEGAL/MSIX-01) 18/18 pass; PERF-01..04 pass after the regression fix (neutral export back to v0.1.0 speed, 4K proxy 59.7 fps; a 100 % look roughly doubles export time). **Still to run: A-UI-01..06** (stopped twice by the low-memory guard; close Discord/Chrome first). If green: push main (CI skip list already covers the M2 GPU tests), update the Last run table, tag `v0.2.0` + pre-release like v0.1.0 (`cargo xtask package --dev-cert` and `--portable`).
-- **Shared-target gotcha:** binaries built from a builder worktree embed that worktree's path (`CARGO_MANIFEST_DIR`). After worktrees are removed, `touch xtask/src/main.rs` (and rebuild the app) before running `cargo xtask` from main, or npm calls fail with "directory name is invalid". `test-media/` can vanish: `cargo xtask fetch-media` regenerates it.
+## Current state (2026-11-29, session 5)
+- **Released:** v0.1.0 (M1) and **v0.2.0 (M2 Looks)** as GitHub pre-releases (portable ZIP, test-signed MSIX + .cer, FFmpeg source zip, SHA256SUMS). Acceptance tables in `docs/ACCEPTANCE.md` (M2 + M1 "Last run").
+- **Landing page live:** https://editelier.pages.dev (Astro in `site/`, Cloudflare Pages direct upload, project `editelier`; redeploy: `cd site && npm run build && npx wrangler pages deploy dist --project-name editelier --branch main`). Screenshots are real app captures of the synthetic test pattern; replace with owner footage shots when available.
+- **M3 multi-track in progress** (D26, R07 `docs/research/07-multitrack.md`): wave 1 = S1 core v3 (`m3-core`) ‖ S5 AV1/Opus (`m3-av1`, rebuilds our LGPL FFmpeg with SVT-AV1 + libopus; old build backed up to `third_party/ffmpeg-lgpl.bak-8.1.3`). Then wave 2 S2 journal ‖ S3 compose, wave 3 S4 mixer ‖ S6 UI.
+- Owner steps rewritten as click-by-click in `docs/NEEDS-VIN.md`.
 
 ## Next (in order)
-1. M2 exit (above), then try the looks on real footage (owner clips in `test-media/owner/` when they exist) and tune look JSON in `crates/editelier-core/looks/`.
-2. Landing page (`site/`, Astro, Cloudflare; D18), needs the owner's wrangler login.
-3. M3 multi-track (PLAN.md).
-4. Dependabot PRs open on GitHub (windows-core 0.100 major, wdio 10.2, ui minor/patch): check and merge locally if green.
+1. Finish M3 waves 1–3, security review (journal = file writes; FFmpeg helper pipe), M3 accept ids in groups (A-UI suite per spec file; whole suite > 10 min), tag v0.3.0 + release + redeploy site text.
+2. When owner footage exists: tune looks in `crates/editelier-core/looks/`, re-shoot site screenshots.
+3. Dependabot PRs on GitHub (windows-core 0.100 major fails CI — leave until a deliberate upgrade; wdio 10.2 + ui minor/patch: verify locally and merge).
 
 ## Known gaps
 - 10-bit (P010) frames still go through the CPU on the zero-copy path.
