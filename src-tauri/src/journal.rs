@@ -80,6 +80,7 @@ impl Journal {
         })
     }
 
+    #[cfg(test)]
     pub fn dir(&self) -> &Path {
         &self.dir
     }
@@ -177,20 +178,65 @@ fn alive(pid: u32) -> bool {
     }
 }
 
+/// Not a link, junction or other reparse point (a folder or file in its own right).
+fn plain_meta(p: &Path) -> Option<std::fs::Metadata> {
+    use std::os::windows::fs::MetadataExt;
+    const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x400;
+    std::fs::symlink_metadata(p)
+        .ok()
+        .filter(|m| m.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT == 0)
+}
+
+/// Exactly the names [`dir_for`] makes: 16 hex under `journal`, `<hex>-<hex>` under `autosave`.
+fn name_ok(kind: &str, name: &str) -> bool {
+    let hex = |s: &str| !s.is_empty() && s.len() <= 32 && s.bytes().all(|b| b.is_ascii_hexdigit());
+    match kind {
+        "journal" => name.len() == 16 && hex(name),
+        "autosave" => name.split_once('-').is_some_and(|(a, b)| hex(a) && hex(b)),
+        _ => false,
+    }
+}
+
+/// `dir` is a sidecar of a crashed app: a real folder with a generated name, directly in a real
+/// `journal`/`autosave` folder of the real `data` folder, holding a real `lock` file whose PID
+/// isn't running. Only such folders are ever replayed or deleted.
+fn crashed(data: &Path, dir: &Path) -> bool {
+    let (Some(parent), Some(name)) = (dir.parent(), dir.file_name().and_then(|n| n.to_str()))
+    else {
+        return false;
+    };
+    let Some(kind) = parent.file_name().and_then(|n| n.to_str()) else {
+        return false;
+    };
+    let real_dir = |p: &Path| plain_meta(p).is_some_and(|m| m.is_dir());
+    if !(name_ok(kind, name) && real_dir(data) && real_dir(parent) && real_dir(dir)) {
+        return false;
+    }
+    let (Ok(root), Ok(canon)) = (std::fs::canonicalize(data), std::fs::canonicalize(dir)) else {
+        return false;
+    };
+    if canon != root.join(kind).join(name) {
+        return false;
+    }
+    let lock = dir.join(LOCK);
+    plain_meta(&lock).is_some_and(|m| m.is_file() && m.len() <= 32)
+        && std::fs::read_to_string(&lock)
+            .ok()
+            .and_then(|p| p.trim().parse().ok())
+            .is_some_and(|pid| !alive(pid))
+}
+
 /// The newest sidecar whose owner is gone (an unclean shutdown), if any.
 pub fn find_crashed(data: &Path) -> Option<PathBuf> {
     ["journal", "autosave"]
         .iter()
-        .filter_map(|d| std::fs::read_dir(data.join(d)).ok())
+        .map(|k| data.join(k))
+        .filter(|root| plain_meta(root).is_some_and(|m| m.is_dir()))
+        .filter_map(|root| std::fs::read_dir(root).ok())
         .flatten()
         .flatten()
-        // Real folders only: never follow a link out of the app's data folder.
-        .filter(|e| e.file_type().is_ok_and(|t| t.is_dir()))
         .map(|e| e.path())
-        .filter(|d| {
-            let pid = std::fs::read_to_string(d.join(LOCK)).ok();
-            !pid.and_then(|p| p.trim().parse().ok()).is_some_and(alive)
-        })
+        .filter(|d| crashed(data, d))
         .max_by_key(|d| {
             std::fs::metadata(d.join(JOURNAL))
                 .and_then(|m| m.modified())
@@ -198,8 +244,15 @@ pub fn find_crashed(data: &Path) -> Option<PathBuf> {
         })
 }
 
+/// Delete a crashed sidecar, re-checking it is one first (never anything else).
+pub fn discard(data: &Path, dir: &Path) {
+    if crashed(data, dir) {
+        let _ = std::fs::remove_dir_all(dir);
+    }
+}
+
 /// Replay a crashed sidecar. `None` when there's nothing worth recovering (clean checkpoint,
-/// unreadable or forged); the caller deletes the folder either way once it has its own.
+/// unreadable or forged); the caller discards the folder either way once it has its own.
 pub fn recover(dir: &Path) -> Option<Recovered> {
     let file = dir.join(JOURNAL);
     let meta = std::fs::symlink_metadata(&file).ok()?;
@@ -336,5 +389,71 @@ mod tests {
         }
         std::fs::write(&file, [0xff, 0xfe, b'\n', 0]).unwrap();
         assert!(recover(j.dir()).is_none());
+    }
+
+    /// A folder that looks crashed: generated name, dead-PID lock, a journal.
+    fn bait(dir: &Path) {
+        std::fs::create_dir_all(dir).unwrap();
+        std::fs::write(dir.join(LOCK), "4294967295").unwrap();
+        std::fs::write(dir.join(JOURNAL), "x").unwrap();
+    }
+
+    fn junction(link: &Path, target: &Path) -> bool {
+        std::process::Command::new("cmd")
+            .args(["/C", "mklink", "/J"])
+            .arg(link)
+            .arg(target)
+            .output()
+            .is_ok_and(|o| o.status.success())
+    }
+
+    #[test]
+    fn only_real_locked_generated_folders_are_crashed_or_deleted() {
+        let data = tmp("only-real");
+        // No lock, a live lock, a link-free but badly named folder: all left untouched.
+        let lockless = data.join("autosave").join("abc-def");
+        std::fs::create_dir_all(&lockless).unwrap();
+        std::fs::write(lockless.join(JOURNAL), "x").unwrap();
+        let odd = data.join("journal").join("Documents");
+        bait(&odd);
+        let live = data.join("journal").join("0123456789abcdef");
+        bait(&live);
+        std::fs::write(live.join(LOCK), std::process::id().to_string()).unwrap();
+        assert_eq!(find_crashed(&data), None);
+        for d in [&lockless, &odd, &live] {
+            discard(&data, d);
+            assert!(d.exists(), "{}", d.display());
+        }
+        // The real thing is found and deleted.
+        let real = data.join("autosave").join("1a-2b");
+        bait(&real);
+        assert_eq!(find_crashed(&data), Some(real.clone()));
+        discard(&data, &real);
+        assert!(!real.exists());
+    }
+
+    #[test]
+    fn junctions_never_lead_recovery_out_of_the_data_folder() {
+        let base = tmp("junction");
+        let (data, outside) = (base.join("data"), base.join("outside"));
+        let victim = outside.join("fedcba9876543210");
+        bait(&victim);
+        std::fs::create_dir_all(data.join("autosave")).unwrap();
+        // A junction as the `journal` root, and one as a sidecar folder.
+        if !junction(&data.join("journal"), &outside)
+            || !junction(&data.join("autosave").join("aa-bb"), &victim)
+        {
+            return eprintln!("SKIP: mklink /J unavailable");
+        }
+        assert_eq!(find_crashed(&data), None);
+        discard(&data, &data.join("journal").join("fedcba9876543210"));
+        discard(&data, &data.join("autosave").join("aa-bb"));
+        assert!(victim.join(JOURNAL).exists(), "followed a junction");
+        // A junction as the data folder itself.
+        let alias = base.join("alias");
+        if junction(&alias, &outside.join("..").join("data")) {
+            bait(&data.join("autosave").join("cc-dd"));
+            assert_eq!(find_crashed(&alias), None);
+        }
     }
 }

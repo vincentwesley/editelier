@@ -83,7 +83,7 @@ test("export dialog: smart default, progress, show in folder", async ({ page }) 
   await page.getByRole("button", { name: "Export" }).first().click();
   const dlg = page.getByRole("dialog", { name: "Export" });
   await expect(dlg).toBeVisible();
-  await expect(dlg.getByRole("radio", { name: /YouTube 1080p/ })).toBeChecked();
+  await expect(dlg.getByRole("radio", { name: /^YouTube 1080p 1920×1080, H\./ })).toBeChecked();
   await expect(dlg.getByLabel("File name")).toHaveValue("Untitled project.mp4");
   await expect(dlg).toContainText("Encoder: Auto");
   await dlg.getByRole("button", { name: "Export", exact: true }).click();

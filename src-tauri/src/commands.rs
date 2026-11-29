@@ -237,20 +237,14 @@ impl Core {
     pub fn recover(self: &Arc<Self>, app: Option<&AppHandle>) -> Option<(Snapshot, String)> {
         let dir = journal::find_crashed(&self.dirs.data)?;
         let Some(r) = journal::recover(&dir) else {
-            let _ = std::fs::remove_dir_all(&dir);
+            journal::discard(&self.dirs.data, &dir);
             return None;
         };
         let ids = self.load_library(r.session.project()).unwrap_or_default();
         let snap = self.install(r.session, r.path, true);
-        // A titled project reuses its folder (now ours); an untitled one got a new folder.
-        if self
-            .with_doc(|d| Ok(d.journal.as_ref().map(|j| j.dir() != dir)))
-            .ok()
-            .flatten()
-            .unwrap_or(true)
-        {
-            let _ = std::fs::remove_dir_all(&dir);
-        }
+        // A titled project reuses its folder (its lock is ours now, so this leaves it alone);
+        // an untitled one got a new folder and the old one goes.
+        journal::discard(&self.dirs.data, &dir);
         self.background(app.cloned(), ids);
         Some((snap, iso(r.at)))
     }
