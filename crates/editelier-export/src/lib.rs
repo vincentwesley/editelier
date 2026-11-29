@@ -112,6 +112,7 @@ const BUILTIN: &[&str] = &[
     include_str!("../../../presets/test-near-lossless.json"),
     include_str!("../../../presets/youtube-av1-1080p.json"),
     include_str!("../../../presets/master-av1.json"),
+    include_str!("../../../presets/broadcast-1080p25.json"),
 ];
 
 impl Preset {
@@ -358,6 +359,8 @@ mod tests {
         let yt = Preset::builtin_by_id("youtube-1080p30").unwrap();
         assert_eq!(yt.gop_frames(), 15);
         assert_eq!(yt.frame_time_hns(30), 10_000_000);
+        let bc = Preset::builtin_by_id("broadcast-1080p25").unwrap();
+        assert_eq!(bc.loudness, Some(loudness::BROADCAST));
     }
 
     #[test]

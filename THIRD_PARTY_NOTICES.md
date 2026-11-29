@@ -30,7 +30,7 @@ Commissioned artwork and the credits character are **all rights reserved, not MI
 
 ## Rust crates (`crates/editelier-media`)
 
-Compiled into the app, all permissive: `windows`/`windows-core` 0.62 (MIT OR Apache-2.0), `serde_json` (MIT OR Apache-2.0), `rubato` 5.1 + `audioadapter*`, `rustfft`, `num-*`, `transpose`, `strength_reduce`, `primal-check` (MIT OR Apache-2.0), `realfft`, `windowfunctions`, `zmij` (MIT), `audio-codec-algorithms` (0BSD OR Apache-2.0), `memchr` (Unlicense OR MIT), `unicode-ident` (MIT OR Apache-2.0 AND Unicode-3.0). Full list: `cargo tree -p editelier-media -e normal -f "{p} {l}"`.
+Compiled into the app, all permissive: `windows`/`windows-core` 0.62 (MIT OR Apache-2.0), `serde_json` (MIT OR Apache-2.0), `rubato` 5.1.0 (pinned; FFT resampling to 48 kHz and `Async` sinc varispeed for speed changes) + `audioadapter*`, `rustfft`, `num-*`, `transpose`, `strength_reduce`, `primal-check` (MIT OR Apache-2.0), `realfft`, `windowfunctions`, `zmij` (MIT), `audio-codec-algorithms` (0BSD OR Apache-2.0), `memchr` (Unlicense OR MIT), `unicode-ident` (MIT OR Apache-2.0 AND Unicode-3.0). Full list: `cargo tree -p editelier-media -e normal -f "{p} {l}"`.
 
 ## Title fonts (`crates/editelier-render/fonts/`)
 
@@ -47,7 +47,7 @@ ACEScct curve constants (Academy S-2016-001), Apache-2.0, https://github.com/ace
 
 ## Rust crates (`src-tauri`, the app)
 
-Beyond the crates above and Tauri's own (listed in `docs/spikes/preview-surface.md`): `cpal` 0.18 (Apache-2.0) with `dasp_*` (MIT OR Apache-2.0) for audio output, `tauri-plugin-dialog` 2.8 (Apache-2.0 OR MIT) with `rfd` (MIT) for file pickers, `ebur128` (MIT, via `editelier-export`), `png` 0.18 with `fdeflate`/`flate2`/`miniz_oxide`/`crc32fast` (MIT OR Apache-2.0) and `base64` 0.23 (MIT OR Apache-2.0) for look thumbnails. Full list: `cargo tree -p editelier -e normal -f "{p} {l}"`.
+Beyond the crates above and Tauri's own (listed in `docs/spikes/preview-surface.md`): `cpal` 0.18 (Apache-2.0) with `dasp_*` (MIT OR Apache-2.0) for audio output, `tauri-plugin-dialog` 2.8 (Apache-2.0 OR MIT) with `rfd` (MIT) for file pickers, `ebur128` 0.1.11 (MIT, pinned, via `editelier-export`: export loudness and the live mixer meters), `png` 0.18 with `fdeflate`/`flate2`/`miniz_oxide`/`crc32fast` (MIT OR Apache-2.0) and `base64` 0.23 (MIT OR Apache-2.0) for look thumbnails. Full list: `cargo tree -p editelier -e normal -f "{p} {l}"`.
 
 ## MPL-2.0 Rust crates (compiled into the app, unmodified)
 

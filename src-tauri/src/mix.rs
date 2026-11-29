@@ -1,15 +1,21 @@
-//! Timeline audio mix at 48 kHz stereo f32 (D6): main-track clip audio at unity, music clips with
-//! gain and linear fades, read in ranges from the disk audio cache. Shared by playback and
-//! export, plus the export loudness normaliser (gain + true-peak limiter).
+//! Timeline audio mix at 48 kHz stereo f32 (D6, R07 §5): every sound on the main track and the
+//! free tracks, read in ranges from the disk audio cache (speed variants included), through
+//! per-item gain (clip gain, fades, volume keys, transition crossfades), per-strip gain,
+//! constant-power pan, mute and solo, then master gain once. Shared by playback and export,
+//! plus the live meters (own thread) and the export loudness normaliser (gain + true-peak
+//! limiter).
 
-use crate::library::{AudioPcm, MediaEntry};
-use editelier_core::{Id, Project, TICKS_PER_SECOND, Tick};
+use crate::library::{self, AudioPcm, MediaEntry};
+use editelier_core::{Anim, Body, Id, Project, Prop, Speed, Strip, TICKS_PER_SECOND, Tick};
 use editelier_export::{ExportError, LoudnessTarget, loudness};
 use std::collections::HashMap;
-use std::sync::Arc;
+use std::sync::mpsc::{Receiver, SyncSender, sync_channel};
+use std::sync::{Arc, LazyLock, Mutex};
 
 pub const RATE: i64 = 48_000;
 const TICKS_PER_SAMPLE: i64 = TICKS_PER_SECOND / RATE;
+/// Volume keys and crossfades are evaluated once per block and interpolated linearly within.
+const BLOCK: i64 = 64;
 
 pub fn sample_of(t: Tick) -> i64 {
     t.0.div_euclid(TICKS_PER_SAMPLE)
@@ -19,12 +25,65 @@ pub fn tick_of(sample: i64) -> Tick {
     Tick(sample * TICKS_PER_SAMPLE)
 }
 
-/// Add `src` (from source frame `src_at`) into `out` (stereo, timeline sample `out_at`) over
-/// timeline samples `[from, to)`, scaled by `gain(k)`.
+fn db(v: f32) -> f32 {
+    10f32.powf(v / 20.0)
+}
+
+/// Where an item's sound is read from, in speed-variant frames (1/1: source frames).
+enum Src<'a> {
+    Pcm(&'a AudioPcm),
+    /// The variant isn't rendered yet: linear-interpolated varispeed of the plain decode.
+    // ponytail: no anti-aliasing and no keep-pitch; only until `library::prepare_speeds` ran.
+    Vari(&'a AudioPcm, i64, i64),
+}
+
+impl Src<'_> {
+    fn read(&self, from: i64, out: &mut [f32]) {
+        let (a, num, den) = match *self {
+            Src::Pcm(a) => return a.read(from, out),
+            Src::Vari(a, n, d) => (a, n, d),
+        };
+        let n = (out.len() / 2) as i64;
+        let lo = (from * num).div_euclid(den);
+        let hi = ((from + n) * num).div_euclid(den) + 2;
+        let mut buf = vec![0f32; (hi - lo) as usize * 2];
+        a.read(lo, &mut buf);
+        for k in 0..n {
+            let pos = (from + k) * num;
+            let (i, f) = (
+                (pos.div_euclid(den) - lo) as usize * 2,
+                pos.rem_euclid(den) as f32 / den as f32,
+            );
+            for c in 0..2 {
+                out[k as usize * 2 + c] = buf[i + c] * (1.0 - f) + buf[i + 2 + c] * f;
+            }
+        }
+    }
+}
+
+/// The source of `e`'s sound at speed `s`, and the variant frame of source time `source_in`.
+fn source(e: &MediaEntry, s: Speed, source_in: Tick) -> Option<(Src<'_>, i64)> {
+    let base = e.audio.as_deref()?;
+    let s0 = sample_of(source_in);
+    Some(match library::speed_key(s) {
+        None => (Src::Pcm(base), s0),
+        Some(k) => {
+            let (num, den) = (i64::from(k.0), i64::from(k.1));
+            let v0 = (i128::from(s0) * i128::from(den)).div_euclid(i128::from(num)) as i64;
+            match e.speeds.get(&k) {
+                Some(v) => (Src::Pcm(v), v0),
+                None => (Src::Vari(base, num, den), v0),
+            }
+        }
+    })
+}
+
+/// Add `src` (from frame `src_at`) into `out` (stereo, timeline sample `out_at`) over timeline
+/// samples `[from, to)`, scaled by `gain(k)` (sampled every [`BLOCK`] samples, linear between).
 fn add(
     out: &mut [f32],
     out_at: i64,
-    src: &AudioPcm,
+    src: &Src,
     src_at: i64,
     (from, to): (i64, i64),
     gain: impl Fn(i64) -> f32,
@@ -37,49 +96,302 @@ fn add(
     }
     let mut buf = vec![0f32; (hi - lo) as usize * 2];
     src.read(src_at + (lo - from), &mut buf);
-    for k in lo..hi {
-        let (i, o) = ((k - lo) as usize * 2, (k - out_at) as usize * 2);
-        let g = gain(k);
-        out[o] += buf[i] * g;
-        out[o + 1] += buf[i + 1] * g;
+    let mut b = lo;
+    while b < hi {
+        let e = (b + BLOCK).min(hi);
+        let (g0, g1) = (gain(b), gain(e));
+        for k in b..e {
+            let g = g0 + (g1 - g0) * ((k - b) as f32 / (e - b) as f32);
+            let (i, o) = ((k - lo) as usize * 2, (k - out_at) as usize * 2);
+            out[o] += buf[i] * g;
+            out[o + 1] += buf[i + 1] * g;
+        }
+        b = e;
+    }
+}
+
+/// Volume keys (dB, source time) of an item starting at timeline sample `s0`.
+fn volume(anim: &Anim, speed: Speed, source_in: Tick, s0: i64, k: i64) -> f32 {
+    if !anim.0.contains_key(&Prop::Volume) {
+        return 0.0;
+    }
+    anim.at(Prop::Volume, source_in + speed.to_source(tick_of(k - s0)))
+}
+
+/// Equal-power crossfade weight at `k` inside window `[f, t)`: rising `sin`, falling `cos`.
+fn xfade(k: i64, (f, t): (i64, i64), rising: bool) -> f32 {
+    if k < f || k >= t || t <= f {
+        return if (k < f) == rising { 0.0 } else { 1.0 };
+    }
+    let u = (k - f) as f32 / (t - f) as f32 * std::f32::consts::FRAC_PI_2;
+    if rising { u.sin() } else { u.cos() }
+}
+
+/// Main-track sound: each clip at its speed, crossfading through transitions on its cuts.
+fn mix_main(p: &Project, lib: &HashMap<Id, Arc<MediaEntry>>, at: i64, out: &mut [f32]) {
+    let fps = p.settings.fps;
+    let end = at + (out.len() / 2) as i64;
+    let window = |i: usize| {
+        p.transition_window(i)
+            .map(|(f, t, _)| (sample_of(f), sample_of(t)))
+    };
+    for (i, (start, c)) in p.main_clips().enumerate() {
+        let (s0, s1) = (sample_of(start), sample_of(start + c.len(fps)));
+        let pre = i.checked_sub(1).and_then(window);
+        let post = window(i);
+        let lo = pre.map_or(s0, |w| w.0);
+        let hi = post.map_or(s1, |w| w.1);
+        if hi <= at || lo >= end {
+            continue;
+        }
+        let Some((src, v0)) = lib
+            .get(&c.media)
+            .and_then(|e| source(e, c.speed, c.source_in))
+        else {
+            continue;
+        };
+        let gain = |k: i64| {
+            let x =
+                pre.map_or(1.0, |w| xfade(k, w, true)) * post.map_or(1.0, |w| xfade(k, w, false));
+            x * db(volume(&c.anim, c.speed, c.source_in, s0, k))
+        };
+        add(out, at, &src, v0 - (s0 - lo), (lo, hi), gain);
+    }
+}
+
+/// One free track's sound: clip sound on video tracks, sound items on audio tracks.
+fn mix_track(
+    p: &Project,
+    lib: &HashMap<Id, Arc<MediaEntry>>,
+    tr: &editelier_core::Track,
+    at: i64,
+    out: &mut [f32],
+) {
+    let fps = p.settings.fps;
+    let end = at + (out.len() / 2) as i64;
+    for item in tr.items.iter() {
+        let Some(start) = p.resolve(item.at) else {
+            continue;
+        };
+        let (s0, s1) = (sample_of(start), sample_of(start + item.len(fps)));
+        if s1 <= at || s0 >= end {
+            continue;
+        }
+        match &item.body {
+            Body::Clip(c) => {
+                let Some((src, v0)) = lib
+                    .get(&c.media)
+                    .and_then(|e| source(e, c.speed, c.source_in))
+                else {
+                    continue;
+                };
+                let gain = |k| db(volume(&c.anim, c.speed, c.source_in, s0, k));
+                add(out, at, &src, v0, (s0, s1), gain);
+            }
+            Body::Audio(a) => {
+                let Some((src, v0)) = lib
+                    .get(&a.media)
+                    .and_then(|e| source(e, a.speed, a.source_in))
+                else {
+                    continue;
+                };
+                let (fi, fo) = (sample_of(a.fade_in), sample_of(a.fade_out));
+                let gain = |k: i64| {
+                    let (el, rem) = (k - s0, s1 - k);
+                    let up = if el < fi { el as f32 / fi as f32 } else { 1.0 };
+                    let down = if rem < fo {
+                        rem as f32 / fo as f32
+                    } else {
+                        1.0
+                    };
+                    up.min(down) * db(a.gain_db + volume(&a.anim, a.speed, a.source_in, s0, k))
+                };
+                add(out, at, &src, v0, (s0, s1), gain);
+            }
+            Body::Title(_) => {}
+        }
+    }
+}
+
+/// Strip gain and constant-power pan (−3 dB per side at centre), summed into `out`.
+fn strip_into(buf: &mut [f32], s: &Strip, out: &mut [f32]) {
+    let g = db(s.gain_db);
+    let th = (s.pan.clamp(-1.0, 1.0) + 1.0) * std::f32::consts::FRAC_PI_4;
+    let (l, r) = (th.cos() * g, th.sin() * g);
+    let (bs, os) = (buf.as_chunks_mut::<2>().0, out.as_chunks_mut::<2>().0);
+    for (b, o) in bs.iter_mut().zip(os) {
+        b[0] *= l;
+        b[1] *= r;
+        o[0] += b[0];
+        o[1] += b[1];
+    }
+}
+
+/// [`mix`], handing each strip's post-fader signal (`None` = main track) to `tap`.
+pub fn mix_with(
+    p: &Project,
+    lib: &HashMap<Id, Arc<MediaEntry>>,
+    at: i64,
+    out: &mut [f32],
+    tap: &mut dyn FnMut(Option<Id>, &[f32]),
+) {
+    out.fill(0.0);
+    let tl = &p.timeline;
+    let solo = tl.main_mix.solo || tl.tracks.iter().any(|t| t.mix.solo);
+    let live = |s: &Strip| !s.mute && (!solo || s.solo);
+    let mut buf = vec![0f32; out.len()];
+    if live(&tl.main_mix) {
+        mix_main(p, lib, at, &mut buf);
+        strip_into(&mut buf, &tl.main_mix, out);
+    }
+    tap(None, &buf);
+    for tr in tl.tracks.iter() {
+        buf.fill(0.0);
+        if live(&tr.mix) {
+            mix_track(p, lib, tr, at, &mut buf);
+            strip_into(&mut buf, &tr.mix, out);
+        }
+        tap(Some(tr.id), &buf);
+    }
+    let m = db(tl.master_gain_db);
+    if m != 1.0 {
+        out.iter_mut().for_each(|s| *s *= m);
     }
 }
 
 /// Mix the timeline into `out` (stereo interleaved), whose first frame is timeline sample `at`.
 /// `out` is overwritten.
 pub fn mix(p: &Project, lib: &HashMap<Id, Arc<MediaEntry>>, at: i64, out: &mut [f32]) {
-    out.fill(0.0);
-    let end = at + (out.len() / 2) as i64;
-    let audio = |m: Id| lib.get(&m).and_then(|e| e.audio.as_deref());
-    for (start, c) in p.main_clips() {
-        let (s0, s1) = (sample_of(start), sample_of(start + c.duration()));
-        if s1 <= at || s0 >= end {
-            continue;
-        }
-        if let Some(a) = audio(c.media) {
-            add(out, at, a, sample_of(c.source_in), (s0, s1), |_| 1.0);
+    mix_with(p, lib, at, out, &mut |_, _| {});
+}
+
+/// One meter reading. LUFS and dBTP, floored at −120 (silence).
+#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize)]
+pub struct Level {
+    pub momentary: f64,
+    pub short_term: f64,
+    /// True peak over the last ~1/15 s.
+    pub true_peak: f64,
+}
+
+const FLOOR: f64 = -120.0;
+
+impl Default for Level {
+    fn default() -> Self {
+        Level {
+            momentary: FLOOR,
+            short_term: FLOOR,
+            true_peak: FLOOR,
         }
     }
-    for m in p.music().iter() {
-        let (s0, s1) = (sample_of(m.start), sample_of(m.start + m.duration()));
-        if s1 <= at || s0 >= end {
+}
+
+/// Meters for the mixer panel: master and each strip (`None` = main track), post-fader.
+#[derive(Clone, Debug, Default, PartialEq, serde::Serialize)]
+pub struct MeterSnapshot {
+    pub master: Level,
+    pub strips: Vec<(Option<Id>, Level)>,
+}
+
+struct Block {
+    at: i64,
+    master: Vec<f32>,
+    strips: Vec<(Option<Id>, Vec<f32>)>,
+}
+
+struct Meters {
+    tx: SyncSender<Block>,
+    snap: Arc<Mutex<MeterSnapshot>>,
+}
+
+/// Meter publish period: 1/15 s.
+const PUBLISH: usize = (RATE / 15) as usize;
+
+static METERS: LazyLock<Meters> = LazyLock::new(|| {
+    let (tx, rx) = sync_channel(16);
+    let snap = Arc::new(Mutex::new(MeterSnapshot::default()));
+    let s = snap.clone();
+    let _ = std::thread::Builder::new()
+        .name("meters".into())
+        .spawn(move || meter_loop(&rx, &s));
+    Meters { tx, snap }
+});
+
+/// Meter thread: ebur128 M/S/true peak per strip and master; resets on a playhead jump.
+fn meter_loop(rx: &Receiver<Block>, snap: &Mutex<MeterSnapshot>) {
+    type Ch = (loudness::LiveMeter, f64);
+    let mut meters: HashMap<Option<Option<Id>>, Ch> = HashMap::new();
+    let (mut next, mut frames) = (i64::MIN, 0usize);
+    let feed = |m: &mut HashMap<_, Ch>, key, s: &[f32]| {
+        let (lm, peak) = m
+            .entry(key)
+            .or_insert_with(|| (loudness::LiveMeter::new().expect("valid meter"), f64::MIN));
+        *peak = peak.max(lm.add(s));
+    };
+    while let Ok(b) = rx.recv() {
+        // A seek (not a dropped block) restarts the loudness windows.
+        if b.at < next || b.at > next + RATE {
+            meters.values_mut().for_each(|(m, _)| m.reset());
+        }
+        next = b.at + (b.master.len() / 2) as i64;
+        frames += b.master.len() / 2;
+        feed(&mut meters, None, &b.master);
+        for (id, s) in &b.strips {
+            feed(&mut meters, Some(*id), s);
+        }
+        if frames < PUBLISH {
             continue;
         }
-        let Some(a) = audio(m.media) else { continue };
-        let gain = 10f32.powf(m.gain_db / 20.0);
-        let (fi, fo) = (sample_of(m.fade_in), sample_of(m.fade_out));
-        let env = |k: i64| {
-            let (el, rem) = (k - s0, s1 - k);
-            let up = if el < fi { el as f32 / fi as f32 } else { 1.0 };
-            let down = if rem < fo {
-                rem as f32 / fo as f32
-            } else {
-                1.0
-            };
-            gain * up.min(down)
+        frames = 0;
+        let mut level = |key| {
+            meters
+                .get_mut(&key)
+                .map_or_else(Level::default, |(m, peak)| {
+                    let (mo, st) = m.loudness();
+                    let l = Level {
+                        momentary: mo.max(FLOOR),
+                        short_term: st.max(FLOOR),
+                        true_peak: peak.max(FLOOR),
+                    };
+                    *peak = f64::MIN;
+                    l
+                })
         };
-        add(out, at, a, sample_of(m.source_in), (s0, s1), env);
+        let s = MeterSnapshot {
+            master: level(None),
+            strips: b
+                .strips
+                .iter()
+                .map(|(id, _)| (*id, level(Some(*id))))
+                .collect(),
+        };
+        *snap.lock().unwrap() = s;
     }
+}
+
+#[allow(
+    dead_code,
+    reason = "called by the S6 shell wiring (engine.rs, api.rs)"
+)]
+/// Playback mix: [`mix`], plus a copy of every strip and the master to the meter thread (never
+/// blocks: blocks are dropped while the meter thread is behind).
+pub fn mix_live(p: &Project, lib: &HashMap<Id, Arc<MediaEntry>>, at: i64, out: &mut [f32]) {
+    let mut strips = Vec::new();
+    mix_with(p, lib, at, out, &mut |id, s| strips.push((id, s.to_vec())));
+    let _ = METERS.tx.try_send(Block {
+        at,
+        master: out.to_vec(),
+        strips,
+    });
+}
+
+#[allow(
+    dead_code,
+    reason = "called by the S6 shell wiring (engine.rs, api.rs)"
+)]
+/// Latest meter reading (updated ~15 times a second while [`mix_live`] runs).
+pub fn meters() -> MeterSnapshot {
+    METERS.snap.lock().unwrap().clone()
 }
 
 /// Normalise a stereo mix to `target` (D6): measure, gain, and when the gain would push the true
@@ -205,16 +517,122 @@ fn true_peak_at(buf: &[f32], i: usize, c: usize, taps: &[[f32; 16]; 3]) -> f32 {
 mod tests {
     use super::*;
     use crate::library::{MediaEntry, Proxy};
-    use editelier_core::{Command, MediaKind, MediaMeta, Session, Settings};
+    use editelier_core::{
+        Command, FrameRate, Layer, MediaKind, MediaMeta, NewItem, Place, Session, Settings,
+        TrackKind, Transition, TransitionKind,
+    };
 
     /// An on-disk audio cache file holding `samples` (stereo interleaved).
     pub(crate) fn pcm(name: &str, samples: &[f32]) -> AudioPcm {
+        AudioPcm::open(&pcm_file(name, samples)).unwrap()
+    }
+
+    fn pcm_file(name: &str, samples: &[f32]) -> std::path::PathBuf {
         let dir = std::env::temp_dir().join("editelier-mix-tests");
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join(format!("{name}.pcm"));
         let bytes: Vec<u8> = samples.iter().flat_map(|s| s.to_le_bytes()).collect();
         std::fs::write(&path, bytes).unwrap();
-        AudioPcm::open(&path).unwrap()
+        path
+    }
+
+    fn entry(a: AudioPcm) -> MediaEntry {
+        MediaEntry {
+            path: "m.wav".into(),
+            probe: editelier_media::ProbeInfo {
+                path: "m.wav".into(),
+                kind: editelier_media::MediaKind::Audio,
+                container: String::new(),
+                duration_us: None,
+                video: vec![],
+                audio: vec![],
+                image: None,
+            },
+            index: None,
+            color: editelier_render::SourceColor::from_tags(None, None, 1080),
+            thumb: None,
+            proxy: Proxy::None,
+            audio: Some(Arc::new(a)),
+            speeds: HashMap::new(),
+        }
+    }
+
+    const FPS: FrameRate = FrameRate::FPS_30;
+    const SEC: i64 = TICKS_PER_SECOND;
+
+    fn session() -> Session {
+        Session::new(Project::new(Settings {
+            fps: FPS,
+            ..Settings::default()
+        }))
+    }
+
+    fn ok(s: &mut Session, c: Command) -> Option<Id> {
+        s.execute(&c).unwrap()
+    }
+
+    fn media(s: &mut Session, kind: MediaKind, secs: i64) -> Id {
+        let meta = MediaMeta {
+            kind,
+            duration: Tick(secs * SEC),
+            fps: (kind == MediaKind::Video).then_some(FPS),
+            is_vfr: false,
+            has_audio: true,
+        };
+        ok(
+            s,
+            Command::AddMedia {
+                path: format!("m{}.wav", s.project().next_id),
+                meta,
+            },
+        )
+        .unwrap()
+    }
+
+    fn audio_track(s: &mut Session, m: Id, secs: i64) -> Id {
+        let tr = ok(
+            s,
+            Command::AddTrack {
+                kind: TrackKind::Audio,
+                name: None,
+                index: None,
+            },
+        )
+        .unwrap();
+        ok(
+            s,
+            Command::AddItem {
+                track: tr,
+                at: Place::Abs(Tick::ZERO),
+                item: NewItem::Media {
+                    media: m,
+                    source_in: Tick::ZERO,
+                    source_out: Tick(secs * SEC),
+                },
+            },
+        );
+        tr
+    }
+
+    fn set_mix(s: &mut Session, track: Option<Id>, pan: f32, mute: bool, solo: bool) {
+        let mix = Strip {
+            gain_db: 0.0,
+            pan,
+            mute,
+            solo,
+        };
+        ok(
+            s,
+            Command::SetTrackMix {
+                track,
+                mix,
+                drag: None,
+            },
+        );
+    }
+
+    fn constant(name: &str, (l, r): (f32, f32), secs: usize) -> AudioPcm {
+        pcm(name, &[l, r].repeat(48_000 * secs))
     }
 
     fn check_normalized(buf: &[f32]) {
@@ -285,61 +703,365 @@ mod tests {
 
     #[test]
     fn music_gain_and_fades() {
-        let mut s = Session::new(Project::new(Settings::default()));
-        let sec = Tick(TICKS_PER_SECOND);
-        let id = s
-            .execute(&Command::AddMedia {
-                path: "m.wav".into(),
-                meta: MediaMeta {
-                    kind: MediaKind::Audio,
-                    duration: Tick(sec.0 * 4),
-                    fps: None,
-                    is_vfr: false,
-                    has_audio: true,
-                },
-            })
-            .unwrap()
-            .unwrap();
-        let m = s
-            .execute(&Command::AddMusic {
+        let mut s = session();
+        let sec = Tick(SEC);
+        let id = media(&mut s, MediaKind::Audio, 4);
+        let m = ok(
+            &mut s,
+            Command::AddMusic {
                 media: id,
                 start: sec,
                 source_in: Tick::ZERO,
                 source_out: Tick(sec.0 * 2),
-            })
-            .unwrap()
-            .unwrap();
-        s.execute(&Command::SetMusicGain {
-            id: m,
-            gain_db: -6.0206,
-            fade_in: sec,
-            fade_out: Tick::ZERO,
-        })
-        .unwrap();
-        let entry = MediaEntry {
-            path: "m.wav".into(),
-            probe: editelier_media::ProbeInfo {
-                path: "m.wav".into(),
-                kind: editelier_media::MediaKind::Audio,
-                container: String::new(),
-                duration_us: None,
-                video: vec![],
-                audio: vec![],
-                image: None,
             },
-            index: None,
-            color: editelier_render::SourceColor::from_tags(None, None, 1080),
-            thumb: None,
-            proxy: Proxy::None,
-            audio: Some(Arc::new(pcm("gain", &vec![1.0; 48_000 * 4 * 2]))),
-        };
-        let lib = HashMap::from([(id, Arc::new(entry))]);
+        )
+        .unwrap();
+        ok(
+            &mut s,
+            Command::SetMusicGain {
+                id: m,
+                gain_db: -6.0206,
+                fade_in: sec,
+                fade_out: Tick::ZERO,
+            },
+        );
+        ok(
+            &mut s,
+            Command::SetMasterGain {
+                gain_db: 6.0206,
+                drag: None,
+            },
+        );
+        let lib = HashMap::from([(id, Arc::new(entry(constant("gain", (1.0, 1.0), 4))))]);
         let mut out = vec![0.0; 48_000 * 4 * 2];
         mix(s.project(), &lib, 0, &mut out);
+        // Centre pan is -3 dB per side; master +6 dB undoes the clip's -6 dB, applied once.
+        let c = std::f32::consts::FRAC_1_SQRT_2;
         assert_eq!(out[0], 0.0); // before the clip
         let at = |sample: usize| out[sample * 2];
-        assert!((at(48_000 + 24_000) - 0.25).abs() < 1e-3); // half way up the fade, -6 dB
-        assert!((at(48_000 * 2 + 10) - 0.5).abs() < 1e-3);
+        assert!((at(48_000 + 24_000) - 0.5 * c).abs() < 1e-3); // half way up the fade
+        assert!((at(48_000 * 2 + 10) - c).abs() < 1e-3);
         assert_eq!(at(48_000 * 3 + 1), 0.0); // after the clip
+    }
+
+    #[test]
+    fn pan_law_mute_and_solo() {
+        let mut s = session();
+        let m = media(&mut s, MediaKind::Audio, 2);
+        let a = audio_track(&mut s, m, 1);
+        let b = audio_track(&mut s, m, 1);
+        let lib = HashMap::from([(m, Arc::new(entry(constant("pan", (1.0, 1.0), 2))))]);
+        let run = |s: &Session| {
+            let mut out = vec![0f32; 4800 * 2];
+            let mut taps: HashMap<Option<Id>, Vec<f32>> = HashMap::new();
+            mix_with(s.project(), &lib, 0, &mut out, &mut |id, x| {
+                taps.insert(id, x.to_vec());
+            });
+            (out, taps)
+        };
+        let side_db = |x: f32| 20.0 * x.log10();
+
+        // Muted strip: exact zero; centre-panned mono is -3 dB per side.
+        set_mix(&mut s, Some(b), 0.0, true, false);
+        let (out, taps) = run(&s);
+        assert!(taps[&Some(b)].iter().all(|&x| x == 0.0));
+        assert!(
+            out.iter().all(|&x| (side_db(x) + 3.0103).abs() < 0.1),
+            "{}",
+            out[0]
+        );
+
+        // Hard left.
+        set_mix(&mut s, Some(a), -1.0, false, false);
+        let (out, _) = run(&s);
+        assert!(
+            (out[0] - 1.0).abs() < 1e-6 && out[1].abs() < 1e-6,
+            "{out:?}"
+        );
+
+        // Solo b (unmuted): a is silent, b alone at centre.
+        set_mix(&mut s, Some(b), 0.0, false, true);
+        let (out, taps) = run(&s);
+        assert!(taps[&Some(a)].iter().all(|&x| x == 0.0));
+        assert!((out[0] - std::f32::consts::FRAC_1_SQRT_2).abs() < 1e-6);
+        assert!((out[1] - std::f32::consts::FRAC_1_SQRT_2).abs() < 1e-6);
+    }
+
+    #[test]
+    fn transition_crossfade_is_equal_power() {
+        let mut s = session();
+        let (ma, mb) = (
+            media(&mut s, MediaKind::Video, 10),
+            media(&mut s, MediaKind::Video, 10),
+        );
+        let f = |n| FPS.tick_of(n);
+        let a = ok(
+            &mut s,
+            Command::InsertClip {
+                media: ma,
+                source_in: f(0),
+                source_out: f(60),
+                index: None,
+            },
+        )
+        .unwrap();
+        ok(
+            &mut s,
+            Command::InsertClip {
+                media: mb,
+                source_in: f(60),
+                source_out: f(120),
+                index: None,
+            },
+        );
+        ok(
+            &mut s,
+            Command::SetTransition {
+                clip: a,
+                transition: Some(Transition {
+                    kind: TransitionKind::Dissolve,
+                    duration: f(10),
+                    ease: Default::default(),
+                }),
+                drag: None,
+            },
+        );
+        // Outgoing sound is left only, incoming right only.
+        let lib = HashMap::from([
+            (ma, Arc::new(entry(constant("xa", (1.0, 0.0), 10)))),
+            (mb, Arc::new(entry(constant("xb", (0.0, 1.0), 10)))),
+        ]);
+        let mut out = vec![0f32; 48_000 * 4 * 2];
+        mix(s.project(), &lib, 0, &mut out);
+        let c = std::f32::consts::FRAC_1_SQRT_2;
+        let (from, to) = (96_000 - 8_000, 96_000 + 8_000);
+        let at = |k: usize| (out[k * 2], out[k * 2 + 1]);
+        assert_eq!(at(from - 1), (c, 0.0));
+        assert_eq!(at(to), (0.0, c));
+        for k in (from..to).step_by(97) {
+            let (l, r) = at(k);
+            assert!((l * l + r * r - 0.5).abs() < 2e-3, "{k}: {l} {r}");
+        }
+        let (l, r) = at(96_000);
+        assert!((l - r).abs() < 2e-3, "equal at the cut: {l} {r}");
+    }
+
+    /// First timeline sample within 50 ms of `k` where the left channel passes 0.05.
+    fn onset_near(out: &[f32], k: i64) -> Option<i64> {
+        (k - 2400..k + 2400)
+            .filter(|&i| i >= 0 && (i as usize) < out.len() / 2)
+            .find(|&i| out[i as usize * 2].abs() > 0.05)
+    }
+
+    #[test]
+    fn speed_keeps_av_sync_over_60s_at_1_5x() {
+        // 90 s source with a 10 ms 1 kHz sync pulse every 1.5 s; at 3/2 the pulses start on
+        // each timeline second.
+        let mut src = vec![0f32; 48_000 * 90 * 2];
+        for m in 0..60 {
+            for i in 0..480 {
+                let x = 0.5 * (i as f32 * 1000.0 * std::f32::consts::TAU / 48_000.0).sin();
+                src[(m * 72_000 + i) * 2] = x;
+                src[(m * 72_000 + i) * 2 + 1] = x;
+            }
+        }
+        let file = pcm_file("pulses", &src);
+        drop(src);
+        let mut s = session();
+        let id = media(&mut s, MediaKind::Video, 90);
+        let c = ok(
+            &mut s,
+            Command::InsertClip {
+                media: id,
+                source_in: Tick::ZERO,
+                source_out: Tick(90 * SEC),
+                index: None,
+            },
+        )
+        .unwrap();
+        let tools = editelier_media::Tools::locate().ok();
+        for keep_pitch in [false, true] {
+            ok(
+                &mut s,
+                Command::SetSpeed {
+                    id: c,
+                    num: 3,
+                    den: 2,
+                    keep_pitch,
+                },
+            );
+            let p = s.project();
+            assert_eq!(p.duration(), Tick(60 * SEC));
+            let mut e = entry(AudioPcm::open(&file).unwrap());
+            let mut variants = vec![("fallback", e.clone())];
+            if keep_pitch && tools.is_none() {
+                eprintln!("SKIP keep-pitch: no FFmpeg helper");
+            } else {
+                let dst = file.with_extension(format!("x3-2{keep_pitch}.pcm"));
+                let t = tools
+                    .clone()
+                    .unwrap_or_else(|| editelier_media::Tools::in_dir(std::path::Path::new(".")));
+                editelier_media::speed_pcm(&t, &file, &dst, (3, 2), keep_pitch).unwrap();
+                let v = AudioPcm::open(&dst).unwrap();
+                assert!((v.frames - 48_000 * 60).abs() <= 1, "{}", v.frames);
+                e.speeds.insert((3, 2, keep_pitch), Arc::new(v));
+                variants.push(("rendered", e));
+            }
+            for (what, e) in variants {
+                if what == "fallback" && keep_pitch {
+                    continue; // the fallback is varispeed only
+                }
+                let lib = HashMap::from([(id, Arc::new(e))]);
+                let mut out = vec![0f32; 48_000 * 60 * 2];
+                mix(p, &lib, 0, &mut out);
+                // A-CUT-09: <= 1 ms for varispeed. WSOLA (atempo) places each pulse with a
+                // fragment's jitter (measured 8..15 ms early), so keep-pitch gets 20 ms.
+                let tol = if keep_pitch { 960 } else { 48 };
+                for m in [0i64, 1, 2, 57, 58, 59] {
+                    let k = m * 48_000;
+                    let got = onset_near(&out, k);
+                    assert!(
+                        got.is_some_and(|g| (g - k).abs() <= tol),
+                        "{what} keep_pitch={keep_pitch}: pulse {m} at {got:?}, want {k}"
+                    );
+                    // The picture shows the click's source frame at the same timeline time.
+                    let v = p.layers_at(Tick(m * SEC));
+                    assert!(
+                        matches!(v[0], Layer::Video { source_time, .. } if source_time == Tick(m * 3 * SEC / 2))
+                    );
+                }
+            }
+        }
+    }
+
+    /// Integrated loudness and true peak from the oracle ffmpeg (`ebur128=peak=true`).
+    fn oracle_loudness(file: &std::path::Path) -> Option<(f64, f64)> {
+        let exe = std::env::var("EDITELIER_ORACLE_FFMPEG").unwrap_or_else(|_| "ffmpeg".into());
+        let out = std::process::Command::new(exe)
+            .args(["-hide_banner", "-nostats", "-f", "f32le", "-ar", "48000"])
+            .args(["-ac", "2", "-i"])
+            .arg(file)
+            .args(["-af", "ebur128=peak=true", "-f", "null", "-"])
+            .output()
+            .ok()?;
+        let err = String::from_utf8_lossy(&out.stderr);
+        let summary = &err[err.rfind("Summary:")?..];
+        let num = |key: &str| -> Option<f64> {
+            let at = summary.find(key)? + key.len();
+            summary[at..].split_whitespace().next()?.parse().ok()
+        };
+        Some((num("I:")?, num("Peak:")?))
+    }
+
+    #[test]
+    fn three_track_mix_exports_at_social_and_broadcast_loudness() {
+        // Main clip sound (solo), voice (solo, panned), music (muted).
+        let tone = |hz: f32, amp: f32, wobble: f32| -> Vec<f32> {
+            (0..48_000 * 10)
+                .flat_map(|i| {
+                    let t = i as f32 / 48_000.0;
+                    let env = 1.0 + wobble * (t * 3.0 * std::f32::consts::TAU).sin();
+                    let x = amp * env * (t * hz * std::f32::consts::TAU).sin();
+                    [x, x]
+                })
+                .collect()
+        };
+        let mut s = session();
+        let (main, voice, music) = (
+            media(&mut s, MediaKind::Video, 10),
+            media(&mut s, MediaKind::Audio, 10),
+            media(&mut s, MediaKind::Audio, 10),
+        );
+        ok(
+            &mut s,
+            Command::InsertClip {
+                media: main,
+                source_in: Tick::ZERO,
+                source_out: Tick(10 * SEC),
+                index: None,
+            },
+        );
+        let tv = audio_track(&mut s, voice, 10);
+        let tm = audio_track(&mut s, music, 10);
+        set_mix(&mut s, None, 0.0, false, true);
+        set_mix(&mut s, Some(tv), 0.4, false, true);
+        set_mix(&mut s, Some(tm), 0.0, true, false);
+        let lib = HashMap::from([
+            (
+                main,
+                Arc::new(entry(pcm("l-main", &tone(1000.0, 0.05, 0.0)))),
+            ),
+            (
+                voice,
+                Arc::new(entry(pcm("l-voice", &tone(440.0, 0.1, 0.5)))),
+            ),
+            (
+                music,
+                Arc::new(entry(pcm("l-music", &tone(220.0, 0.9, 0.0)))),
+            ),
+        ]);
+        let mut mixed = vec![0f32; 48_000 * 10 * 2];
+        let mut music_tap = Vec::new();
+        mix_with(s.project(), &lib, 0, &mut mixed, &mut |id, x| {
+            if id == Some(tm) {
+                music_tap = x.to_vec();
+            }
+        });
+        assert!(music_tap.iter().all(|&x| x == 0.0), "muted strip is silent");
+        for (name, target) in [
+            ("social", loudness::SOCIAL),
+            ("broadcast", loudness::BROADCAST),
+        ] {
+            let mut buf = mixed.clone();
+            normalize(&mut buf, target).unwrap();
+            let file = pcm_file(&format!("export-{name}"), &buf);
+            let Some((i, tp)) = oracle_loudness(&file) else {
+                return eprintln!("SKIP: no oracle ffmpeg with ebur128");
+            };
+            eprintln!("{name}: {i} LUFS, {tp} dBTP");
+            assert!((i - target.target_lufs).abs() <= 0.5, "{name}: {i} LUFS");
+            assert!(tp <= target.true_peak_dbtp, "{name}: {tp} dBTP");
+        }
+    }
+
+    #[test]
+    fn live_meters_publish_per_strip_and_master() {
+        let mut s = session();
+        let m = media(&mut s, MediaKind::Audio, 2);
+        let tr = audio_track(&mut s, m, 2);
+        let tone: Vec<f32> = (0..96_000)
+            .flat_map(|i| {
+                let x = 0.1 * (i as f32 * 1000.0 * std::f32::consts::TAU / 48_000.0).sin();
+                [x, x]
+            })
+            .collect();
+        let lib = HashMap::from([(m, Arc::new(entry(pcm("meter", &tone))))]);
+        let mut out = vec![0f32; 960];
+        for b in 0..100 {
+            mix_live(s.project(), &lib, b * 480, &mut out);
+        }
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        let snap = loop {
+            let snap = meters();
+            if snap.master.momentary > FLOOR || std::time::Instant::now() > deadline {
+                break snap;
+            }
+            std::thread::yield_now();
+        };
+        let strip = snap
+            .strips
+            .iter()
+            .find(|(id, _)| *id == Some(tr))
+            .unwrap()
+            .1;
+        assert!(snap.master.momentary > -40.0, "{snap:?}");
+        assert!(
+            (strip.momentary - snap.master.momentary).abs() < 0.1,
+            "{snap:?}"
+        );
+        assert!(
+            snap.master.true_peak < -20.0 && snap.master.true_peak > -25.0,
+            "{snap:?}"
+        );
     }
 }

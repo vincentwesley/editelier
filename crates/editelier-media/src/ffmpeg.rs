@@ -450,6 +450,79 @@ pub fn stream_audio(
     Ok(())
 }
 
+/// Time-stretches a 48 kHz stereo f32 LE file by `tempo` (2 = twice as fast, pitch kept) with
+/// the LGPL `atempo` filter into `dst` (same format). One `atempo` takes 0.5..=100, so slower
+/// tempos chain several. The helper has no raw PCM muxer, so it writes WAV and the samples are
+/// copied out of its `data` chunk.
+pub fn atempo(tools: &Tools, src: &Path, dst: &Path, tempo: f64) -> Result<()> {
+    let wav = dst.with_extension("wav");
+    let res = atempo_wav(tools, src, &wav, tempo).and_then(|()| wav_data_to(&wav, dst));
+    let _ = std::fs::remove_file(&wav);
+    res
+}
+
+fn atempo_wav(tools: &Tools, src: &Path, dst: &Path, tempo: f64) -> Result<()> {
+    if !(0.01..=100.0).contains(&tempo) {
+        return Err(Error::Unsupported(format!("speed {tempo} is out of range")));
+    }
+    let mut chain = Vec::new();
+    let mut t = tempo;
+    while t < 0.5 {
+        chain.push("atempo=0.5".to_owned());
+        t /= 0.5;
+    }
+    chain.push(format!("atempo={t:.9}"));
+    let af = chain.join(",");
+    run(
+        &tools.ffmpeg,
+        os_args![
+            "-v",
+            "error",
+            "-f",
+            "f32le",
+            "-ar",
+            "48000",
+            "-ac",
+            "2",
+            "-i",
+            src,
+            "-af",
+            &af,
+            "-c:a",
+            "pcm_f32le",
+            "-bitexact",
+            "-f",
+            "wav",
+            "-y",
+            dst
+        ],
+    )?;
+    Ok(())
+}
+
+/// Copies the payload of `wav`'s `data` chunk to `dst`.
+fn wav_data_to(wav: &Path, dst: &Path) -> Result<()> {
+    use std::io::{Read, Seek, SeekFrom};
+    let bad = || Error::Codec("time-stretch output is not a WAV file".into());
+    let mut f = std::fs::File::open(wav)?;
+    let mut head = [0u8; 12];
+    f.read_exact(&mut head)?;
+    if &head[..4] != b"RIFF" || &head[8..] != b"WAVE" {
+        return Err(bad());
+    }
+    loop {
+        let mut ch = [0u8; 8];
+        f.read_exact(&mut ch).map_err(|_| bad())?;
+        let len = u32::from_le_bytes([ch[4], ch[5], ch[6], ch[7]]);
+        if &ch[..4] == b"data" {
+            let mut out = std::fs::File::create(dst)?;
+            std::io::copy(&mut f.take(u64::from(len)), &mut out)?;
+            return Ok(());
+        }
+        f.seek(SeekFrom::Current(i64::from(len) + i64::from(len & 1)))?;
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
