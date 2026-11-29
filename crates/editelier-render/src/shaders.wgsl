@@ -201,13 +201,18 @@ struct QuadU {
     rect: vec4<f32>,
     // Premultiplied display-linear tint (titles).
     tint: vec4<f32>,
-    // fs_quad: 0 = premultiplied RGBA texture (clips), 1 = coverage mask in .r (titles).
+    // fs_quad: 0 = premultiplied RGBA texture (clips), 1 = coverage mask in .r (titles),
+    // 2 = premultiplied RGBA times tint.a (clips with opacity).
     // fs_out: 1 = the target is an sRGB format (the hardware re-encodes, so pre-decode).
     mode: u32,
     // vs_quad: EXIF orientation code of the sampled texture (0/1 = as stored).
     orient: u32,
     _pad1: u32,
     _pad2: u32,
+    // Layer transform: scale * (cos, -sin) of the clockwise rotation, offset (NDC).
+    xf: vec4<f32>,
+    // Pivot (NDC), canvas aspect w/h, 1 = apply xf (0 keeps the rect exactly).
+    pivot: vec4<f32>,
 };
 
 @group(0) @binding(0) var quad_tex: texture_2d<f32>;
@@ -223,7 +228,15 @@ struct QuadU {
     let r = quad_u.rect;
     var o: VsOut;
     // uv.y = 0 is the top edge (texture space).
-    o.pos = vec4<f32>(mix(r.x, r.z, c.x), mix(r.w, r.y, c.y), 0.0, 1.0);
+    var p = vec2<f32>(mix(r.x, r.z, c.x), mix(r.w, r.y, c.y));
+    if (quad_u.pivot.w > 0.5) {
+        // Rotate and scale in square (canvas-pixel-proportional) units about the pivot.
+        let asp = vec2<f32>(quad_u.pivot.z, 1.0);
+        let d = (p - quad_u.pivot.xy) * asp;
+        let m = quad_u.xf;
+        p = vec2<f32>(m.x * d.x - m.y * d.y, m.y * d.x + m.x * d.y) / asp + quad_u.pivot.xy + m.zw;
+    }
+    o.pos = vec4<f32>(p, 0.0, 1.0);
     o.uv = orient_uv(c, quad_u.orient);
     return o;
 }
@@ -232,6 +245,9 @@ struct QuadU {
     let s = textureSample(quad_tex, quad_samp, in.uv);
     if (quad_u.mode == 1u) {
         return quad_u.tint * s.r;
+    }
+    if (quad_u.mode == 2u) {
+        return s * quad_u.tint.a;
     }
     return s;
 }
@@ -644,4 +660,45 @@ fn grain_noise(px: vec2<f32>) -> vec4<f32> {
         }
     }
     return acc / 16.0;
+}
+
+//#transition
+// Two graded layers (canvas-size, display-linear, premultiplied) blended in linear light; the
+// CPU reference is `transition_pixel` in lib.rs. Drawn over the canvas (premultiplied blend).
+struct TransU {
+    // 0 dissolve, 1 dip to black, 2 dip to white, 3 wipe from the left, 4 wipe from the right.
+    kind: u32,
+    progress: f32,
+    // Wipe edge half-width in canvas widths.
+    soft: f32,
+    _pad: f32,
+};
+
+@group(0) @binding(0) var tr_a: texture_2d<f32>;
+@group(0) @binding(1) var tr_b: texture_2d<f32>;
+@group(0) @binding(2) var<uniform> tr_u: TransU;
+
+@fragment fn fs_transition(in: VsOut) -> @location(0) vec4<f32> {
+    let px = vec2<i32>(in.pos.xy);
+    let a = textureLoad(tr_a, px, 0);
+    let b = textureLoad(tr_b, px, 0);
+    let p = tr_u.progress;
+    let k = tr_u.kind;
+    if (k == 1u || k == 2u) {
+        let c = select(vec4<f32>(0.0, 0.0, 0.0, 1.0), vec4<f32>(1.0), k == 2u);
+        if (p < 0.5) {
+            return a * (1.0 - 2.0 * p) + c * (2.0 * p);
+        }
+        return c * (1.0 - (2.0 * p - 1.0)) + b * (2.0 * p - 1.0);
+    }
+    if (k == 3u || k == 4u) {
+        let u = in.pos.x / f32(textureDimensions(tr_a).x);
+        let x = select(u, 1.0 - u, k == 4u);
+        let s = tr_u.soft;
+        let e = p * (1.0 + 2.0 * s) - s;
+        let t = clamp((x - (e - s)) / (2.0 * s), 0.0, 1.0);
+        let m = 1.0 - t * t * (3.0 - 2.0 * t);
+        return a * (1.0 - m) + b * m;
+    }
+    return a * (1.0 - p) + b * p;
 }

@@ -5,8 +5,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use crate::engine::Engine;
-use editelier_core::{Id, Layer, TitleClip};
+use crate::engine::{Composer, Engine};
 use editelier_render::{Fonts, Gpu, Renderer};
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
@@ -52,7 +51,8 @@ pub struct Window {
     pub acquire_ms: Vec<f64>,
     /// Compose + encode + submit + present call.
     pub cpu_ms: Vec<f64>,
-    /// New video pictures shown (content frame rate) and their upload + clip-pass cost.
+    /// Frames with new video pictures shown (content frame rate) and their upload + clip-pass
+    /// cost (all layers).
     pub uploads: u32,
     pub upload_ms: Vec<f64>,
     pub reconfigures: u32,
@@ -227,8 +227,7 @@ fn render_loop(
         view_formats: vec![],
         color_space: Default::default(),
     };
-    let mut renderer = Renderer::new(gpu, Fonts::bundled());
-    let mut shown: Option<(Id, (i64, bool))> = None;
+    let mut composer = Composer::new(Renderer::new(gpu, Fonts::bundled()));
     let mut last_present: Option<Instant> = None;
     while !shared.stop.load(Ordering::Relaxed) {
         let r = *shared.rect.lock().unwrap();
@@ -260,43 +259,27 @@ fn render_loop(
         let acquire = t0.elapsed();
         let t1 = Instant::now();
 
-        // Picture for the clock time.
-        let (t, hit) = engine.display();
+        // The ring's frame for the clock time: its pictures with that frame's layers and titles.
+        let (_, hit) = engine.display();
         let p = engine.project();
-        let layers = p.layers_at(t);
-        let frame = p.settings.fps.frame_at(t).max(0) as u64;
-        renderer.set_grade(&crate::engine::grade_at(&p, &layers), frame);
-        renderer.set_bypass(*engine.bypass.lock().unwrap());
-        renderer.set_skin_view(engine.skin_view.load(Ordering::Relaxed));
+        composer.renderer.set_bypass(*engine.bypass.lock().unwrap());
+        composer
+            .renderer
+            .set_skin_view(engine.skin_view.load(Ordering::Relaxed));
         let mut upload = None;
-        if let Some((_, pic)) = hit {
-            let key = pic.as_ref().map(|(m, f)| (*m, f.key));
-            if key != shown {
-                let u0 = Instant::now();
-                match &pic {
-                    Some((_, f)) => {
-                        if let Err(e) = renderer.upload(&f.source()) {
-                            eprintln!("preview: {e}");
-                        }
-                    }
-                    None => renderer.clear_clip(),
-                }
-                shown = key;
-                upload = Some(u0.elapsed());
+        if let Some((f, pics)) = hit {
+            let (size, scale) = canvas_size(p.settings.width, p.settings.height);
+            match composer.draw(&p, p.settings.fps.tick_of(f), &pics, size, scale) {
+                Ok(d) if d.uploads > 0 => upload = Some(d.upload),
+                Ok(_) => {}
+                Err(e) => eprintln!("preview: {e}"),
             }
         }
-        let titles: Vec<&TitleClip> = layers
-            .iter()
-            .filter_map(|l| match l {
-                Layer::Title { title, .. } => Some(title),
-                _ => None,
-            })
-            .collect();
-        let (size, scale) = canvas_size(p.settings.width, p.settings.height);
-        renderer.compose(size, &titles, scale);
         let view = tex.texture.create_view(&Default::default());
         let mut enc = gpu.device.create_command_encoder(&Default::default());
-        renderer.encode_output(&mut enc, &view, format, (r.w, r.h));
+        composer
+            .renderer
+            .encode_output(&mut enc, &view, format, (r.w, r.h));
         gpu.queue.submit([enc.finish()]);
         gpu.queue.present(tex);
         let cpu = t1.elapsed();

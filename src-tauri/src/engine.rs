@@ -5,19 +5,196 @@
 //! of the clock (core `layers_at`), decodes frames (proxies when ready) and parks them in a small
 //! ring keyed by timeline frame; the preview thread shows the ring's frame for the clock time.
 //! J/K/L: any rate in [-8, 8]; reverse and fast rates decode per frame (they may step).
+//!
+//! Every video layer of a frame (D26) is decoded by its own decoder ([`decode_pics`]) and drawn
+//! by [`Composer`], which preview, export and the agent frame hash share.
 
-use crate::library::{Decoders, Library, OwnedFrame};
+use crate::api::ApiResult;
+use crate::library::{Decoders, Library, MediaEntry, OwnedFrame};
 use crate::mix;
-use editelier_core::{Id, Layer, Project, ResolvedGrade, Tick};
+use editelier_core::{Id, Layer, Project, Tick};
 use editelier_media::Tools;
-use editelier_render::{BeforeAfter, Interop, neutral_grade};
+use editelier_render::{BeforeAfter, Draw, Interop, RenderError, Renderer, neutral_grade};
 use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
 use std::sync::{Arc, Condvar, Mutex, OnceLock, RwLock};
 use std::time::{Duration, Instant};
 
-/// What to show at one timeline frame: the decoded picture of `media`, or nothing (black).
-pub type Shown = Option<(Id, Arc<OwnedFrame>)>;
+/// One decoded video source of a timeline frame.
+#[derive(Clone)]
+pub struct Pic {
+    pub clip: Id,
+    pub media: Id,
+    pub frame: Arc<OwnedFrame>,
+}
+
+/// What to show at one timeline frame: a picture per video source of its layers (sources that
+/// failed to decode are missing). Empty = black under the titles.
+pub type Shown = Vec<Pic>;
+
+/// Video sources of `layers` in draw order (a transition gives two): (clip, media, source time).
+pub fn video_sources(layers: &[Layer]) -> Vec<(Id, Id, Tick)> {
+    let mut v = Vec::new();
+    for l in layers {
+        match l {
+            Layer::Video {
+                clip,
+                media,
+                source_time,
+                ..
+            } => v.push((*clip, *media, *source_time)),
+            Layer::Transition { a, b, .. } => {
+                v.extend([a, b].map(|r| (r.clip, r.media, r.source_time)));
+            }
+            _ => {}
+        }
+    }
+    v
+}
+
+/// Decodes every video source of `layers`, one decoder per clip (a transition between two
+/// clips of the same file keeps both decoders streaming). Sources whose media is not in
+/// `media` are skipped; each decode error is returned in place.
+pub fn decode_pics(
+    dec: &mut Decoders,
+    layers: &[Layer],
+    media: impl Fn(Id) -> Option<Arc<MediaEntry>>,
+    proxy: bool,
+) -> Vec<ApiResult<Pic>> {
+    let sources = video_sources(layers);
+    dec.begin_frame(&sources.iter().map(|s| s.0).collect::<Vec<_>>());
+    sources
+        .into_iter()
+        .filter_map(|(clip, m, st)| {
+            let e = media(m)?;
+            Some(dec.decode_for(Some(clip), &e, st, proxy).map(|frame| Pic {
+                clip,
+                media: m,
+                frame,
+            }))
+        })
+        .collect()
+}
+
+/// Draws timeline frames into its renderer's canvas from decoded [`Pic`]s: one clip slot per
+/// video source, each with its own grade (D24), composited with transforms, opacity and
+/// transitions, titles on top ungraded (D20). Remembers what each slot holds, so a picture is
+/// uploaded once however many frames show it.
+pub struct Composer {
+    pub renderer: Renderer,
+    shown: Vec<Option<(Id, (i64, bool))>>,
+}
+
+/// What [`Composer::draw`] uploaded.
+#[derive(Default)]
+pub struct Drawn {
+    pub uploads: u32,
+    pub upload: Duration,
+}
+
+impl Composer {
+    pub fn new(renderer: Renderer) -> Self {
+        Composer {
+            renderer,
+            shown: Vec::new(),
+        }
+    }
+
+    /// Composes `p` at timeline time `t` from `pics` into a canvas of `size` (titles at
+    /// `scale`). A single plain clip draws exactly as the single-clip renderer path.
+    pub fn draw(
+        &mut self,
+        p: &Project,
+        t: Tick,
+        pics: &[Pic],
+        size: (u32, u32),
+        scale: f32,
+    ) -> Result<Drawn, RenderError> {
+        let layers = p.layers_at(t);
+        let frame = p.settings.fps.frame_at(t).max(0) as u64;
+        let mut done = Drawn::default();
+        let mut draws = Vec::new();
+        let mut slot = 0;
+        for l in &layers {
+            match l {
+                Layer::Video {
+                    clip, xf, opacity, ..
+                } => {
+                    if self.fill(slot, p, *clip, pics, frame, &mut done)? {
+                        draws.push(Draw::Clip {
+                            slot,
+                            xf: *xf,
+                            opacity: *opacity,
+                        });
+                    }
+                    slot += 1;
+                }
+                Layer::Transition {
+                    a,
+                    b,
+                    kind,
+                    progress,
+                } => {
+                    let sa = self.fill(slot, p, a.clip, pics, frame, &mut done)?;
+                    let sb = self.fill(slot + 1, p, b.clip, pics, frame, &mut done)?;
+                    draws.push(Draw::Transition {
+                        a: sa.then_some((slot, a.xf, a.opacity)),
+                        b: sb.then_some((slot + 1, b.xf, b.opacity)),
+                        kind: *kind,
+                        progress: *progress,
+                    });
+                    slot += 2;
+                }
+                Layer::Title { title, xf, opacity } => draws.push(Draw::Title {
+                    title,
+                    xf: *xf,
+                    opacity: *opacity,
+                }),
+                Layer::Audio { .. } => {}
+            }
+        }
+        self.renderer.compose_layers(size, &draws, scale);
+        Ok(done)
+    }
+
+    /// Puts clip `clip`'s picture and grade into slot `i`; false when it has no picture.
+    fn fill(
+        &mut self,
+        i: usize,
+        p: &Project,
+        clip: Id,
+        pics: &[Pic],
+        frame: u64,
+        done: &mut Drawn,
+    ) -> Result<bool, RenderError> {
+        let lib = editelier_core::Library::builtin();
+        // ponytail: free-track clips use their own grade (core `grade_of` is main-only, so they
+        // never follow the project look); route through core once it resolves items.
+        let grade = p
+            .resolved_grade(clip, lib)
+            .or_else(|| p.clip(clip).map(|c| c.grade.resolve(lib)))
+            .unwrap_or_else(neutral_grade);
+        self.renderer.set_slot_grade(i, &grade, frame);
+        if self.shown.len() <= i {
+            self.shown.resize(i + 1, None);
+        }
+        let Some(pic) = pics.iter().find(|x| x.clip == clip) else {
+            self.renderer.clear_slot(i);
+            self.shown[i] = None;
+            return Ok(false);
+        };
+        let key = Some((pic.media, pic.frame.key));
+        if self.shown[i] != key {
+            let t = Instant::now();
+            self.shown[i] = None;
+            self.renderer.upload_to(i, &pic.frame.source())?;
+            self.shown[i] = key;
+            done.uploads += 1;
+            done.upload += t.elapsed();
+        }
+        Ok(true)
+    }
+}
 
 struct Transport {
     playing: bool,
@@ -53,31 +230,30 @@ pub struct Engine {
     pub skin_view: AtomicBool,
 }
 
-/// Same decoded picture at every timeline frame: settings, media and the main track's
-/// (media, in, out) sequence are equal.
+/// Same decoded pictures at every timeline frame: settings, media, the main track's clips
+/// (id, media, in, out, speed, transition) and every free-track clip with its place are equal.
+/// Grades, transforms, titles and audio don't change what is decoded.
 fn same_pictures(a: &Project, b: &Project) -> bool {
-    let key = |p: &Project| {
+    use editelier_core::Body;
+    let main = |p: &Project| {
         p.timeline
             .main
             .iter()
-            .map(|c| (c.media, c.source_in, c.source_out))
+            .map(|c| (c.id, c.media, c.source_in, c.source_out, c.speed, c.out))
             .collect::<Vec<_>>()
     };
-    a.settings == b.settings && a.media == b.media && key(a) == key(b)
-}
-
-/// The grade the main-track clip in `layers` renders with (D24); neutral where there is none.
-/// Titles are never graded (D20).
-pub fn grade_at(p: &Project, layers: &[Layer]) -> ResolvedGrade {
-    layers
-        .iter()
-        .find_map(|l| match l {
-            Layer::Video { clip, .. } => {
-                p.resolved_grade(*clip, editelier_core::Library::builtin())
-            }
-            _ => None,
-        })
-        .unwrap_or_else(neutral_grade)
+    let items = |p: &Project| {
+        p.timeline
+            .tracks
+            .iter()
+            .flat_map(|t| t.items.iter())
+            .filter_map(|i| match &i.body {
+                Body::Clip(c) => Some((i.at, c.id, c.media, c.source_in, c.source_out, c.speed)),
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+    };
+    a.settings == b.settings && a.media == b.media && main(a) == main(b) && items(a) == items(b)
 }
 
 const RING: usize = 12;
@@ -275,25 +451,14 @@ impl Engine {
                 let _ = self.wake.wait_timeout(ring, Duration::from_millis(4));
                 continue;
             };
-            let t = p.settings.fps.tick_of(f);
-            let shown = p.layers_at(t).into_iter().find_map(|l| match l {
-                Layer::Video {
-                    media, source_time, ..
-                } => Some((media, source_time)),
-                _ => None,
-            });
+            let layers = p.layers_at(p.settings.fps.tick_of(f));
             let started = Instant::now();
-            let shown: Shown = shown.and_then(|(media, st)| {
-                let e = self.lib.read().unwrap().get(&media).cloned()?;
-                let proxy = self.use_proxies.load(Ordering::Relaxed);
-                match dec.decode(&e, st, proxy) {
-                    Ok(fr) => Some((media, fr)),
-                    Err(err) => {
-                        eprintln!("decode: {}", err.message);
-                        None
-                    }
-                }
-            });
+            let proxy = self.use_proxies.load(Ordering::Relaxed);
+            let media = |m: Id| self.lib.read().unwrap().get(&m).cloned();
+            let shown: Shown = decode_pics(&mut dec, &layers, media, proxy)
+                .into_iter()
+                .filter_map(|r| r.map_err(|e| eprintln!("decode: {}", e.message)).ok())
+                .collect();
             self.stats
                 .lock()
                 .unwrap()
@@ -422,7 +587,7 @@ mod tests {
         let e = Engine::new(Library::default());
         e.set_project(s.project().clone());
         let cached = |e: &Engine| e.ring.lock().unwrap().len();
-        e.ring.lock().unwrap().insert(0, None);
+        e.ring.lock().unwrap().insert(0, Vec::new());
         let grade = Grade {
             look: Some("golden-hour".into()),
             strength: 0.6,

@@ -4,9 +4,10 @@
 //! frames stay on the GPU end to end where the hardware allows (A-PERF-03/04).
 
 use crate::api::{ApiError, ApiResult};
-use crate::library::{Decoders, MediaEntry, OwnedFrame, decode_device};
+use crate::engine::{Composer, Shown, decode_pics};
+use crate::library::{Decoders, MediaEntry, decode_device};
 use crate::mix;
-use editelier_core::{FrameRate, Id, Layer, Project, Tick, TitleClip};
+use editelier_core::{FrameRate, Id, Project, Tick};
 use editelier_export::win::{
     ExportOptions, ExportStats, Exporter, device_manager_for, enumerate_encoders,
 };
@@ -150,7 +151,7 @@ pub fn run(job: Job, tools: Tools, gpu: &Gpu, mut progress: impl FnMut(f32)) -> 
 
     std::thread::scope(|s| {
         let audio = s.spawn(|| mix_audio(job, f0, total));
-        let (vtx, vrx) = std::sync::mpsc::sync_channel::<Option<(Id, Arc<OwnedFrame>)>>(QUEUE);
+        let (vtx, vrx) = std::sync::mpsc::sync_channel::<Shown>(QUEUE);
         let dec_interop = interop.clone();
         let decode = s.spawn(move || -> ApiResult<f64> {
             let mut busy = 0.0;
@@ -159,23 +160,13 @@ pub fn run(job: Job, tools: Tools, gpu: &Gpu, mut progress: impl FnMut(f32)) -> 
                 None => Decoders::new(tools, decode_device()),
             };
             for n in 0..total {
-                let video = job
-                    .project
-                    .layers_at(fps.tick_of(f0 + n))
-                    .into_iter()
-                    .find_map(|l| match l {
-                        Layer::Video {
-                            media, source_time, ..
-                        } => Some((media, source_time)),
-                        _ => None,
-                    });
+                let layers = job.project.layers_at(fps.tick_of(f0 + n));
                 let t = Instant::now();
-                let pic = match video.and_then(|(m, st)| Some((m, st, job.media.get(&m)?))) {
-                    Some((m, st, e)) => Some((m, dec.decode(e, st, false)?)),
-                    None => None,
-                };
+                let pics = decode_pics(&mut dec, &layers, |m| job.media.get(&m).cloned(), false)
+                    .into_iter()
+                    .collect::<ApiResult<Shown>>()?;
                 busy += t.elapsed().as_secs_f64();
-                if vtx.send(pic).is_err() {
+                if vtx.send(pics).is_err() {
                     break; // render stopped
                 }
             }
@@ -235,42 +226,20 @@ pub fn run(job: Job, tools: Tools, gpu: &Gpu, mut progress: impl FnMut(f32)) -> 
 
         let rendered = (|| -> ApiResult<f64> {
             let mut busy = 0.0;
-            let mut renderer = Renderer::new(gpu, Fonts::bundled());
-            let mut last: Option<(Id, (i64, bool))> = None;
+            let mut composer = Composer::new(Renderer::new(gpu, Fonts::bundled()));
             for n in 0..total {
                 if cancel.is_cancelled() {
                     return Err(export_err(ExportError::Cancelled));
                 }
-                let Ok(pic) = vrx.recv() else {
+                let Ok(pics) = vrx.recv() else {
                     return Ok(busy); // decode failed; its error wins
                 };
                 let t = Instant::now();
-                let layers = job.project.layers_at(fps.tick_of(f0 + n));
-                // Timeline frame index: grain is the same in every export of this frame.
-                renderer.set_grade(
-                    &crate::engine::grade_at(&job.project, &layers),
-                    (f0 + n).max(0) as u64,
-                );
-                match pic {
-                    Some((m, f)) => {
-                        if last != Some((m, f.key)) {
-                            renderer.upload(&f.source()).map_err(render_err)?;
-                            last = Some((m, f.key));
-                        }
-                    }
-                    None => {
-                        renderer.clear_clip();
-                        last = None;
-                    }
-                }
-                let titles: Vec<&TitleClip> = layers
-                    .iter()
-                    .filter_map(|l| match l {
-                        Layer::Title { title, .. } => Some(title),
-                        _ => None,
-                    })
-                    .collect();
-                renderer.compose(size, &titles, title_scale);
+                // Timeline frame index seeds the grain: every export of this frame is the same.
+                composer
+                    .draw(&job.project, fps.tick_of(f0 + n), &pics, size, title_scale)
+                    .map_err(render_err)?;
+                let renderer = &mut composer.renderer;
                 let out = match gpu_out {
                     Some(i) => Out::Gpu(renderer.render_nv12(i).map_err(render_err)?),
                     None => Out::Cpu(renderer.read_nv12().map_err(render_err)?),

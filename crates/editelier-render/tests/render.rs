@@ -3,7 +3,7 @@
 //! (A-QUAL-03). Skip with a message when no DX12 adapter is present. `UPDATE_GOLDEN=1` rewrites
 //! goldens.
 
-use editelier_core::{Grade, Library, ResolvedGrade, Tick, TitleClip, TitleStyle};
+use editelier_core::{Grade, Library, ResolvedGrade, Tick, TitleClip, TitleStyle, Xf};
 use editelier_render::*;
 use std::path::{Path, PathBuf};
 
@@ -115,6 +115,21 @@ fn write_png(p: &Path, w: u32, h: u32, rgba: &[u8]) {
     e.write_header().unwrap().write_image_data(rgba).unwrap();
 }
 
+/// A-QUAL-03 thresholds on two RGBA8 frames: (pixels off by > 2/255, luma SSIM, pass).
+fn qual03(golden: &[u8], actual: &[u8], w: u32, h: u32) -> (usize, f64, bool) {
+    let px = (w * h) as usize;
+    let bad = (0..px)
+        .filter(|i| (0..3).any(|c| golden[i * 4 + c].abs_diff(actual[i * 4 + c]) > 2))
+        .count();
+    let luma = |v: &[u8]| -> Vec<u8> {
+        v.chunks(4)
+            .map(|p| ((p[0] as u32 * 54 + p[1] as u32 * 183 + p[2] as u32 * 19) >> 8) as u8)
+            .collect()
+    };
+    let s = ssim(&luma(golden), &luma(actual), w as usize, h as usize);
+    (bad, s, bad * 1000 <= px && s >= 0.995)
+}
+
 /// A-QUAL-03 compare: max Δ ≤ 2/255 on ≥ 99.9 % of pixels and luma SSIM ≥ 0.995. On failure
 /// writes the actual frame and a ×8 diff next to the test binary.
 fn check_golden(name: &str, w: u32, h: u32, actual: &[u8]) {
@@ -126,17 +141,7 @@ fn check_golden(name: &str, w: u32, h: u32, actual: &[u8]) {
     }
     let (gw, gh, golden) = read_png(&path).expect("golden png");
     assert_eq!((gw, gh), (w, h), "golden size");
-    let px = (w * h) as usize;
-    let bad = (0..px)
-        .filter(|i| (0..3).any(|c| golden[i * 4 + c].abs_diff(actual[i * 4 + c]) > 2))
-        .count();
-    let luma = |v: &[u8]| -> Vec<u8> {
-        v.chunks(4)
-            .map(|p| ((p[0] as u32 * 54 + p[1] as u32 * 183 + p[2] as u32 * 19) >> 8) as u8)
-            .collect()
-    };
-    let s = ssim(&luma(&golden), &luma(actual), w as usize, h as usize);
-    let ok = bad * 1000 <= px && s >= 0.995;
+    let (bad, s, ok) = qual03(&golden, actual, w, h);
     if !ok {
         let out = std::env::temp_dir().join("editelier-render-golden");
         std::fs::create_dir_all(&out).unwrap();
@@ -762,4 +767,156 @@ fn auto_fix_brightens_a_dark_frame_on_the_gpu() {
         f.exposure > 1.0 && f.temp.abs() <= 0.02 && f.tint.abs() <= 0.02,
         "{f:?}"
     );
+}
+
+/// Full-range upright RGBA still into clip slot `slot`.
+fn upload_still(r: &mut Renderer, slot: usize, img: &[u8], w: usize, h: usize) {
+    r.upload_to(
+        slot,
+        &SourceFrame {
+            width: w as u32,
+            height: h as u32,
+            pixels: Pixels::Rgba8 {
+                data: img,
+                stride: w * 4,
+            },
+            color: SourceColor {
+                matrix: Matrix::Bt709,
+                full_range: true,
+                transfer: Transfer::Sdr,
+            },
+            orient: Orient::default(),
+        },
+    )
+    .unwrap();
+}
+
+/// Second test image: diagonal stripes in two colours.
+fn stripes(w: usize, h: usize) -> Vec<u8> {
+    (0..w * h)
+        .flat_map(|i| {
+            if ((i % w + i / w) / 12).is_multiple_of(2) {
+                [230, 90, 40, 255]
+            } else {
+                [30, 60, 180, 255]
+            }
+        })
+        .collect()
+}
+
+fn layers_linear(r: &mut Renderer, size: (u32, u32), layers: &[Draw]) -> Vec<f32> {
+    r.compose_layers(size, layers, 1.0);
+    r.read_linear().unwrap()
+}
+
+/// Two layers (D26): a neutral background and a picture-in-picture graded Silver on its own
+/// slot (per-clip grade), scaled 40 %, moved to the top right, 70 % opacity; composited in
+/// linear light, golden frame at A-QUAL-03 thresholds.
+#[test]
+fn pip_golden_frame() {
+    let Some(gpu) = gpu() else { return };
+    let (w, h) = (320usize, 180usize);
+    let size = (w as u32, h as u32);
+    let mut r = Renderer::new(&gpu, Fonts::bundled());
+    upload_still(&mut r, 0, &ramp(w, h), w, h);
+    r.set_slot_grade(1, &look("silver", 1.0, 0.0), 0);
+    upload_still(&mut r, 1, &stripes(w, h), w, h);
+    let xf = Xf {
+        x: 0.25,
+        y: -0.25,
+        scale: 0.4,
+        rotation: 0.0,
+    };
+    let bg = Draw::Clip {
+        slot: 0,
+        xf: Xf::IDENTITY,
+        opacity: 1.0,
+    };
+    let pip = |opacity| Draw::Clip {
+        slot: 1,
+        xf,
+        opacity,
+    };
+    let base = layers_linear(&mut r, size, &[bg]);
+    let full = layers_linear(&mut r, size, &[pip(1.0)]);
+    let mixed = layers_linear(&mut r, size, &[bg, pip(0.7)]);
+    let at = |v: &[f32], x: usize, y: usize| {
+        let i = (y * w + x) * 4;
+        [v[i], v[i + 1], v[i + 2]]
+    };
+    // PiP rect: x 0.55..0.95, y 0.05..0.45 of the canvas.
+    for (x, y) in [(10, 170), (100, 90), (160, 10), (310, 170)] {
+        assert_eq!(
+            at(&mixed, x, y),
+            at(&base, x, y),
+            "outside the PiP at {x},{y}"
+        );
+    }
+    for (x, y) in [(200, 30), (240, 45), (290, 70)] {
+        let (m, b, f) = (at(&mixed, x, y), at(&base, x, y), at(&full, x, y));
+        for c in 0..3 {
+            let want = 0.7 * f[c] + 0.3 * b[c];
+            assert!((m[c] - want).abs() <= 2e-3, "{x},{y}: {m:?} vs {want}");
+        }
+        assert!((f[0] - f[2]).abs() < 0.02, "PiP graded mono: {f:?}");
+    }
+    r.compose_layers(size, &[bg, pip(0.7)], 1.0);
+    check_golden("pip", size.0, size.1, &r.read_rgba8().unwrap());
+}
+
+/// Every transition at progress 0, 0.5 and 1 against `transition_pixel` on the two graded
+/// layers, compared in code values at A-QUAL-03 thresholds.
+#[test]
+fn transitions_match_cpu_reference() {
+    use editelier_core::TransitionKind as K;
+    let Some(gpu) = gpu() else { return };
+    let (w, h) = (320usize, 180usize);
+    let size = (w as u32, h as u32);
+    let mut r = Renderer::new(&gpu, Fonts::bundled());
+    upload_still(&mut r, 0, &ramp(w, h), w, h);
+    upload_still(&mut r, 1, &stripes(w, h), w, h);
+    let one = |slot| Draw::Clip {
+        slot,
+        xf: Xf::IDENTITY,
+        opacity: 1.0,
+    };
+    let a = layers_linear(&mut r, size, &[one(0)]);
+    let b = layers_linear(&mut r, size, &[one(1)]);
+    let code = |v: &[f32]| -> Vec<u8> {
+        v.chunks(4)
+            .flat_map(|p| {
+                let [r, g, b] = to_code([p[0], p[1], p[2]]);
+                [r, g, b, 255]
+            })
+            .collect()
+    };
+    for kind in [
+        K::Dissolve,
+        K::DipBlack,
+        K::DipWhite,
+        K::WipeLeft,
+        K::WipeRight,
+    ] {
+        for progress in [0.0, 0.5, 1.0] {
+            let got = layers_linear(
+                &mut r,
+                size,
+                &[Draw::Transition {
+                    a: Some((0, Xf::IDENTITY, 1.0)),
+                    b: Some((1, Xf::IDENTITY, 1.0)),
+                    kind,
+                    progress,
+                }],
+            );
+            let want: Vec<f32> = (0..w * h)
+                .flat_map(|i| {
+                    let px = |v: &[f32]| [v[i * 4], v[i * 4 + 1], v[i * 4 + 2], 1.0];
+                    let u = ((i % w) as f32 + 0.5) / w as f32;
+                    transition_pixel(kind, progress, px(&a), px(&b), u)
+                })
+                .collect();
+            let (bad, s, ok) = qual03(&code(&want), &code(&got), size.0, size.1);
+            assert!(ok, "{kind:?} at {progress}: {bad} pixels off, SSIM {s:.4}");
+        }
+    }
 }
