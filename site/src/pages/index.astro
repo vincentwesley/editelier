@@ -1,0 +1,208 @@
+---
+import Base from "../layouts/Base.astro";
+import { DOWNLOAD_URL, LOOKS, VERSION } from "../site";
+
+const jsonld = {
+  "@context": "https://schema.org",
+  "@type": "SoftwareApplication",
+  name: "Editelier",
+  description: "Free video and photo editor for Windows with one-tap cinematic looks. Everything runs on your PC.",
+  applicationCategory: "MultimediaApplication",
+  operatingSystem: "Windows 10, Windows 11",
+  processorRequirements: "x64",
+  softwareVersion: VERSION,
+  downloadUrl: DOWNLOAD_URL,
+  license: "https://opensource.org/licenses/MIT",
+  offers: { "@type": "Offer", price: "0", priceCurrency: "USD" },
+  publisher: { "@type": "Organization", name: "Vin's Atelier", url: "https://vwesley.dev" },
+  author: { "@type": "Person", name: "Vin", alternateName: "Vin", url: "https://vwesley.dev", worksFor: { "@type": "Organization", name: "Vin's Atelier" } },
+};
+const start = LOOKS.find((l) => l.id === "golden-hour")!;
+---
+<Base title="Editelier: free video editor for Windows with one-tap looks" jsonld={jsonld}>
+  <section class="hero" aria-labelledby="h-hero">
+    <canvas class="hero__flies" aria-hidden="true"></canvas>
+    <div class="wrap hero__in">
+      <div class="hero__text">
+        <h1 id="h-hero">Colour your videos like a film.</h1>
+        <p class="hero__lede">Editelier is a free video and photo editor for Windows. Cut your clips, add titles and music, pick one of twelve looks, export.</p>
+        <div class="hero__cta">
+          <a class="hs-btn hero__dl" href={DOWNLOAD_URL} data-download>
+            <span class="i i--download" aria-hidden="true"></span>Download for Windows
+          </a>
+          <a class="hs-btn hs-btn--secondary" href="#looks">See the looks</a>
+        </div>
+        <ul class="promise" aria-label="What you get">
+          <li>Free</li>
+          <li>Runs on your PC</li>
+          <li>No account</li>
+          <li>No watermark</li>
+          <li>No uploads</li>
+        </ul>
+        <p class="hero__note">Version {VERSION} test build for Windows 10 and 11 (64-bit).</p>
+      </div>
+      <figure class="hero__shot frame">
+        <img
+          src="/shots/editor-golden-hour.webp"
+          srcset="/shots/editor-golden-hour-960.webp 960w, /shots/editor-golden-hour.webp 1600w"
+          sizes="(min-width: 60rem) 44rem, 100vw"
+          width="1600" height="1000"
+          alt="The Editelier editor with a test clip on the timeline and the Golden Hour look applied from the Looks panel."
+          fetchpriority="high"
+        />
+      </figure>
+    </div>
+  </section>
+
+  <section id="looks" class="band" aria-labelledby="h-looks">
+    <div class="wrap">
+      <div class="head">
+        <h2 id="h-looks">Twelve looks, one tap each</h2>
+        <p>Each look sets light, colour and a film layer (halation, bloom, grain and vignette) in one go. Slide its strength from a hint to 150 %. Skin protect, on by default, keeps faces natural while the rest of the frame changes.</p>
+      </div>
+      <div class="lab">
+        <figure class="compare frame">
+          <img class="compare__before" src="/shots/look-none.webp" width="800" height="450" alt="" loading="lazy" />
+          <img class="compare__after" src={`/shots/look-${start.id}.webp`} width="800" height="450" alt={`Test pattern with the ${start.name} look`} loading="lazy" data-after />
+          <span class="compare__line" aria-hidden="true"></span>
+          <span class="compare__tag compare__tag--l" aria-hidden="true">No look</span>
+          <span class="compare__tag compare__tag--r" aria-hidden="true" data-after-name>{start.name}</span>
+          <label class="compare__range">
+            <span class="sr-only">Move the line between no look and the chosen look</span>
+            <input type="range" min="0" max="100" value="50" data-split />
+          </label>
+        </figure>
+        <div class="picker" role="group" aria-labelledby="h-picker">
+          <p id="h-picker" class="picker__title">Pick a look</p>
+          <ul class="picker__list">
+            {LOOKS.map((l) => (
+              <li>
+                <button type="button" class="look" aria-pressed={l.id === start.id ? "true" : "false"} data-look={l.id} data-name={l.name} data-line={l.line}>
+                  <img src={`/shots/look-${l.id}.webp`} width="800" height="450" alt="" loading="lazy" />
+                  <span>{l.name}</span>
+                </button>
+              </li>
+            ))}
+          </ul>
+          <p class="picker__line" aria-live="polite" data-line-out>{start.name}: {start.line}</p>
+        </div>
+      </div>
+      <p class="fine">Real frames rendered by Editelier {VERSION} from a synthetic test pattern, at 100 % strength. Your footage will look its own way.</p>
+    </div>
+  </section>
+
+  <section class="band band--plain" aria-labelledby="h-compare">
+    <div class="wrap split">
+      <figure class="frame">
+        <img src="/shots/split-view.webp" width="960" height="629" loading="lazy"
+          alt="Split view in the Editelier viewer: the original frame on the left, the graded frame on the right, with a drag handle under the picture." />
+      </figure>
+      <div>
+        <h2 id="h-compare">See the original any time</h2>
+        <ul class="ticks">
+          <li>Hold <kbd>\</kbd> to see the original, or drag the split line across the picture.</li>
+          <li><b>Auto</b> fixes exposure and white balance in one click. Light, Warmth and Tint sliders do the rest.</li>
+          <li>Copy a grade with <kbd>Ctrl</kbd>+<kbd>Alt</kbd>+<kbd>C</kbd> and paste it on other clips with <kbd>Ctrl</kbd>+<kbd>Alt</kbd>+<kbd>V</kbd>, apply it to every clip, or set one look for the whole project.</li>
+        </ul>
+      </div>
+    </div>
+  </section>
+
+  <section id="features" class="band" aria-labelledby="h-features">
+    <div class="wrap">
+      <div class="head"><h2 id="h-features">What's inside</h2></div>
+      <ul class="feats">
+        <li class="hs-card feat feat--mint">
+          <h3>Cut, titles, music, export</h3>
+          <p>Trim and split clips on a timeline, add titles and a music track, then export for YouTube, Shorts, Reels or TikTok. Familiar keyboard layouts if you're coming from another editor.</p>
+        </li>
+        <li class="hs-card feat feat--peach">
+          <h3>Looks and colour</h3>
+          <p>Twelve built-in looks with live previews of your own frame, a strength slider, skin protect, and Light, Warmth, Tint and Auto for quick fixes.</p>
+        </li>
+        <li class="hs-card feat feat--lav">
+          <h3>HDR and Apple Log</h3>
+          <p>iPhone HDR (HLG), PQ and Apple Log clips are converted properly before a look goes on, so they don't come out grey or blown out.</p>
+        </li>
+        <li class="hs-card feat feat--mint">
+          <h3>Private by design</h3>
+          <p>Your videos and photos never leave your PC. No account, no telemetry, no ads, and the app makes no network connections on its own. <a href="/privacy">Privacy policy</a></p>
+        </li>
+      </ul>
+    </div>
+  </section>
+
+  <section id="install" class="band band--plain" aria-labelledby="h-install">
+    <div class="wrap">
+      <div class="head">
+        <h2 id="h-install">Install</h2>
+        <p>Pick one. Both files are on the <a href={DOWNLOAD_URL}>latest release</a>, with SHA-256 checksums in <code>SHA256SUMS.txt</code>.</p>
+      </div>
+      <div class="installs">
+        <article class="hs-card install">
+          <h3>Portable ZIP <span class="hs-chip">Easiest</span></h3>
+          <ol>
+            <li>Download <code>Editelier-{VERSION}-portable-x64.zip</code>.</li>
+            <li>Unzip it anywhere and run <code>editelier.exe</code>.</li>
+            <li>If SmartScreen warns you, choose <b>More info</b>, then <b>Run anyway</b>. The test build isn't code-signed yet.</li>
+          </ol>
+          <p class="fine">Needs the WebView2 runtime, which comes with Windows 11.</p>
+        </article>
+        <article class="hs-card install">
+          <h3>MSIX package <span class="hs-chip">Test-signed</span></h3>
+          <ol>
+            <li>Download <code>editelier-dev-test-cert.cer</code>.</li>
+            <li>Open PowerShell as administrator and run:
+              <pre tabindex="0" aria-label="PowerShell command"><code>Import-Certificate -FilePath "$HOME\Downloads\editelier-dev-test-cert.cer" -CertStoreLocation Cert:\LocalMachine\TrustedPeople</code></pre>
+            </li>
+            <li>Double-click <code>Editelier_{VERSION}.0_x64.msix</code> and choose <b>Install</b> (or <b>Update</b>).</li>
+          </ol>
+        </article>
+      </div>
+      <div class="reqs">
+        <h3>System requirements</h3>
+        <ul>
+          <li>Windows 10 or Windows 11, 64-bit (x64)</li>
+          <li>WebView2 runtime (built into Windows 11)</li>
+          <li>For phone video (HEVC): Microsoft's HEVC Video Extensions from the Microsoft Store</li>
+        </ul>
+      </div>
+    </div>
+  </section>
+
+  <section id="faq" class="band" aria-labelledby="h-faq">
+    <div class="wrap faq">
+      <h2 id="h-faq">Questions</h2>
+      <details>
+        <summary>Is it really free?</summary>
+        <p>Yes. No price, no subscription, no ads and no watermark on your exports. The source code is MIT licensed on GitHub.</p>
+      </details>
+      <details>
+        <summary>Windows SmartScreen says the app isn't recognised. Is it safe?</summary>
+        <p>The {VERSION} test build isn't code-signed yet, so SmartScreen doesn't know it. Choose <b>More info</b>, then <b>Run anyway</b>. To be sure the file is ours, compare its SHA-256 with <code>SHA256SUMS.txt</code> on the release page (<code>Get-FileHash</code> in PowerShell shows it).</p>
+      </details>
+      <details>
+        <summary>My phone videos won't import.</summary>
+        <p>Most phones record HEVC (H.265). Editelier decodes it through Windows, which needs Microsoft's <b>HEVC Video Extensions</b> from the Microsoft Store. H.264 video works out of the box.</p>
+      </details>
+      <details>
+        <summary>Why does the MSIX need a certificate?</summary>
+        <p>Windows only installs MSIX packages from a publisher it trusts. The test build is signed with our own test certificate, so you add it to Trusted People first. If that's more than you want, use the portable ZIP instead.</p>
+      </details>
+      <details>
+        <summary>Does anything get uploaded?</summary>
+        <p>No. Editing, previews and exports all happen on your PC, and the app makes no network connections on its own. See the <a href="/privacy">privacy policy</a>.</p>
+      </details>
+      <details>
+        <summary>Is there a Mac or Linux version?</summary>
+        <p>No, Editelier is Windows only.</p>
+      </details>
+    </div>
+  </section>
+</Base>
+<script>
+  import { startFireflies } from "../scripts/fireflies.js";
+  import "../scripts/looks.ts";
+  const c = document.querySelector<HTMLCanvasElement>(".hero__flies");
+  if (c) startFireflies(c, { count: 18 });
+</script>

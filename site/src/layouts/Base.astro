@@ -1,0 +1,96 @@
+---
+import "../styles/tokens.css";
+import "../styles/components.css";
+import "../styles/pixel/pixel.css";
+import "../styles/site.css";
+import "../styles/logo.css";
+import Credits from "../components/credits/Credits.astro";
+import BrandLogo from "../components/brand/BrandLogo.astro";
+import { DOWNLOAD_URL } from "../site";
+
+interface Props { title: string; description?: string; jsonld?: object }
+const {
+  title,
+  description = "Editelier is a free video and photo editor for Windows with one-tap cinematic looks. Everything runs on your PC: no account, no watermark, no uploads.",
+  jsonld,
+} = Astro.props;
+const home = Astro.url.pathname === "/";
+const nav = [
+  ["/#looks", "Looks"],
+  ["/#features", "Features"],
+  ["/#install", "Install"],
+  ["/#faq", "FAQ"],
+];
+---
+<!doctype html>
+<html lang="en" data-theme="dark">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="theme-color" content="#11150e" />
+    <meta name="description" content={description} />
+    <meta name="author" content="Vin, Vin's Atelier">
+    <meta property="og:title" content={title} />
+    <meta property="og:description" content={description} />
+    <meta property="og:type" content="website" />
+    <link rel="author" href="/humans.txt">
+    <link rel="icon" href="/favicon.svg" type="image/svg+xml" />
+    <title>{title}</title>
+    <!-- Mandatory: external classic script, before first paint. Without it light-theme users see a dark flash. -->
+    <script is:inline src="/theme-init.js"></script>
+    {jsonld && <script type="application/ld+json" set:html={JSON.stringify(jsonld)} />}
+  </head>
+  <body>
+    <a class="hs-skip" href="#main">Skip to content</a>
+    <header class="top">
+      <div class="top__in">
+        <a class="top__brand" href="/" aria-label="Editelier home">
+          <img class="hs-brand-dark" src="/brand/wordmark-dark.svg" alt="" width="150" height="32" />
+          <img class="hs-brand-light" src="/brand/wordmark-light.svg" alt="" width="150" height="32" />
+        </a>
+        <nav class="top__nav" aria-label="Sections">
+          {nav.map(([href, label]) => <a href={href}>{label}</a>)}
+        </nav>
+        <div class="top__act">
+          <button id="theme-toggle" class="theme-btn" type="button" aria-pressed="false" aria-label="Switch theme">
+            <span class="theme-btn__icon" aria-hidden="true"></span>
+          </button>
+          {!home && <a class="hs-btn top__dl" href={DOWNLOAD_URL}>Download</a>}
+        </div>
+      </div>
+    </header>
+    <main id="main">
+      <slot />
+    </main>
+    <footer class="foot">
+      <div class="wrap foot__links">
+        <a href="/privacy">Privacy</a>
+        <a href="/credits">Credits and licences</a>
+        <a href="https://github.com/vincentwesley/editelier">Source on GitHub</a>
+        <a href={DOWNLOAD_URL}>Releases</a>
+      </div>
+      <div class="wrap">
+        <Credits project="Editelier" />
+        <div class="studio-signoff">
+          <a href="https://vwesley.dev" class="brand" data-logo-link title="Drag sideways to resize">
+            <BrandLogo />
+          </a>
+          <p><span>Copyright 2026 Vin's Atelier.</span> <span>Designed and built by Vin.</span></p>
+          <p>Logo by <a href="https://www.instagram.com/portus_workstation/" target="_blank" rel="noopener noreferrer">@portus_workstation</a>
+            / <a href="https://www.instagram.com/wason25_pz/" target="_blank" rel="noopener noreferrer">@wason25_pz</a></p>
+          <p class="logo-label" id="logo-size-h">Logo</p>
+          <div class="logo-pick" role="radiogroup" aria-labelledby="logo-size-h">
+            <label><input type="radio" name="logo-form" value="short" data-logo-form /><span>Short</span></label>
+            <label><input type="radio" name="logo-form" value="middle" checked data-logo-form /><span>Middle</span></label>
+            <label><input type="radio" name="logo-form" value="long" data-logo-form /><span>Long</span></label>
+          </div>
+        </div>
+      </div>
+    </footer>
+    <script>
+      import { initThemeToggle } from "../scripts/theme.js";
+      import "../scripts/logo-resize.ts";
+      initThemeToggle(document.querySelector<HTMLButtonElement>("#theme-toggle"));
+    </script>
+  </body>
+</html>

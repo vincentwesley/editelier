@@ -1,0 +1,24 @@
+---
+import Base from "../layouts/Base.astro";
+const repo = "https://github.com/vincentwesley/editelier";
+---
+<Base title="Credits and licences | Editelier" description="Who made Editelier, and the open-source software it is built with.">
+  <article class="wrap prose" aria-labelledby="h-credits">
+    <h1 id="h-credits">Credits and licences</h1>
+    <p class="lede">Editelier is designed and built by Vin at Vin's Atelier. The app's source code is MIT licensed.</p>
+
+    <h2>Logo and art</h2>
+    <p>The Vin's Atelier logo is by Portus Workstation (<a href="https://www.instagram.com/portus_workstation/">@portus_workstation</a>, main account <a href="https://www.instagram.com/wason25_pz/">@wason25_pz</a> on Instagram). The Editelier mark is Editelier's own. Both logos and the credits character are all rights reserved, not covered by the MIT licence (see <a href={`${repo}/blob/main/NOTICE.md`}>NOTICE.md</a>).</p>
+
+    <h2>FFmpeg</h2>
+    <p>This software uses libraries from the <a href="https://ffmpeg.org">FFmpeg</a> project under the <a href="https://www.gnu.org/licenses/old-licenses/lgpl-2.1.html">LGPLv2.1</a>. Editelier ships its own FFmpeg 8.1.3 shared build with no GPL or non-free parts and no software H.264, HEVC or AAC codecs (those come from Windows). The exact source and build settings are attached to every <a href={`${repo}/releases`}>release</a>, and the portable ZIP explains how to swap in your own build. FFmpeg is a trademark of Fabrice Bellard.</p>
+
+    <h2>Other open-source software</h2>
+    <p>Editelier is built with Tauri, wgpu and many Rust crates under permissive licences, plus the house fonts (Space Grotesk, Inter, Silkscreen, JetBrains Mono) under the SIL Open Font License 1.1. The full list is in <a href={`${repo}/blob/main/THIRD_PARTY_NOTICES.md`}>THIRD_PARTY_NOTICES.md</a>.</p>
+
+    <h2>This website</h2>
+    <p>Built with Astro. Fonts are self-hosted under the SIL Open Font License 1.1; icons are Pixelarticons (MIT). Screenshots are real captures of Editelier 0.2.0 with synthetic test clips.</p>
+
+    <p class="fine">Keyboard layouts in the app are named for familiarity only. Editelier is not affiliated with any other video editor's maker.</p>
+  </article>
+</Base>
