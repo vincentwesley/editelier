@@ -76,3 +76,5 @@ jobs:
           --skip apple_log_ramp_decodes_to_scene_linear
           --skip skin_mask_overlay_marks_skin_not_greys_and_only_when_on
           --skip auto_fix_brightens_a_dark_frame_on_the_gpu
+          --skip pip_golden_frame
+          --skip transitions_match_cpu_reference

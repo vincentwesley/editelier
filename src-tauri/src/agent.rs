@@ -12,7 +12,7 @@
 use crate::api::{ApiError, ApiResult, invalid};
 use crate::commands::{Core, plain};
 use crate::library;
-use editelier_core::{Layer, Tick, TitleClip};
+use editelier_core::Tick;
 use editelier_render::{Fonts, Renderer};
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -487,29 +487,18 @@ fn frame_hash(core: &Core) -> ApiResult<Value> {
         }
         std::thread::sleep(Duration::from_millis(20));
     };
-    let mut r = Renderer::new(&gpu, Fonts::bundled());
+    // Composed like the viewer does (engine::Composer).
+    let mut c = crate::engine::Composer::new(Renderer::new(&gpu, Fonts::bundled()));
     let p = engine.project();
-    let layers = p.layers_at(t);
-    let frame = p.settings.fps.frame_at(t).max(0) as u64;
-    r.set_grade(&crate::engine::grade_at(&p, &layers), frame);
-    r.set_bypass(*engine.bypass.lock().unwrap());
-    r.set_skin_view(engine.skin_view.load(std::sync::atomic::Ordering::Relaxed));
-    match hit.and_then(|(_, s)| s) {
-        Some((_, f)) => r
-            .upload(&f.source())
-            .map_err(|e| ApiError::new("render", e.to_string()))?,
-        None => r.clear_clip(),
-    }
-    let titles: Vec<&TitleClip> = layers
-        .iter()
-        .filter_map(|l| match l {
-            Layer::Title { title, .. } => Some(title),
-            _ => None,
-        })
-        .collect();
+    c.renderer.set_bypass(*engine.bypass.lock().unwrap());
+    c.renderer
+        .set_skin_view(engine.skin_view.load(std::sync::atomic::Ordering::Relaxed));
     let ((w, h), scale) = crate::preview::canvas_size(p.settings.width, p.settings.height);
-    r.compose((w, h), &titles, scale);
-    let px = r
+    let pics = hit.map(|(_, s)| s).unwrap_or_default();
+    c.draw(&p, t, &pics, (w, h), scale)
+        .map_err(|e| ApiError::new("render", e.to_string()))?;
+    let px = c
+        .renderer
         .read_rgba8()
         .map_err(|e| ApiError::new("render", e.to_string()))?;
     // FNV-1a 64: stable across runs and Rust versions.

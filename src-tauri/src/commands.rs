@@ -651,7 +651,7 @@ impl Core {
         let tools = self.tools()?.clone();
         let p = self.engine.project();
         let (start, c) = p.main_clips().find(|(_, c)| c.id == id).ok_or_else(gone)?;
-        let last = start + c.duration() - p.settings.fps.frame_duration();
+        let last = start + c.len(p.settings.fps) - p.settings.fps.frame_duration();
         let want = at.map_or_else(|| self.engine.position().0, |a| Tick(a as i64));
         let t = p.settings.fps.snap(want.clamp(start, last.max(start)));
         let layers = p.layers_at(t);
