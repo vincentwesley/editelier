@@ -9,6 +9,7 @@ mod commands;
 mod engine;
 mod export;
 mod export_ffmpeg;
+mod journal;
 mod library;
 mod measure;
 mod mix;
@@ -111,6 +112,7 @@ fn main() {
             commands::project_open,
             commands::project_save,
             commands::recent_projects,
+            commands::project_recover,
             commands::import_media,
             commands::dialog_open_media,
             commands::dialog_open_project,
@@ -129,7 +131,10 @@ fn main() {
         ])
         .setup(move |app| {
             let path = app.path();
-            let local = path.app_local_data_dir()?;
+            let local = match commands::test_data_dir() {
+                Some(d) => d,
+                None => path.app_local_data_dir()?,
+            };
             let dirs = Dirs {
                 cache: local.join("cache"),
                 data: local.join("data"),
@@ -231,6 +236,7 @@ fn main() {
         .run(|app, ev| {
             if let RunEvent::Exit = ev {
                 let state = app.state::<AppState>();
+                state.core.close_journal();
                 state.core.engine.shutdown();
                 #[cfg(all(feature = "agent", debug_assertions))]
                 agent::stop();

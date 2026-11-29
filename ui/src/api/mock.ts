@@ -388,6 +388,7 @@ export function createMock({ tick = 120 }: MockOptions = {}): Backend {
       return snap();
     },
     recent_projects: () => structuredClone(recent),
+    project_recover: () => null,
     run_command: (a) => runCommand(a.name as CommandName, (a.args ?? {}) as Record<string, unknown>),
     import_media(a) {
       const p = need();

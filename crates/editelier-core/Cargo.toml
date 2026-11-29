@@ -10,3 +10,5 @@ publish = false
 craft-time = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
+# Journal line checksums (D26); already in the tree via png/flate2.
+crc32fast = "1.5.0"

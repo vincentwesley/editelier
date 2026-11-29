@@ -166,6 +166,12 @@ export interface RecentProject {
   modified: string;
 }
 
+/** The project reopened from its journal after a crash (D26); `at` is ISO 8601 UTC. */
+export interface Recovered {
+  snapshot: Snapshot;
+  at: string;
+}
+
 export interface Encoder {
   label: string;
   hardware: boolean;

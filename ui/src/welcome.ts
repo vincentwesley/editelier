@@ -4,7 +4,16 @@ import type { AspectId, KeymapId } from "./api/types";
 import { $, h } from "./dom";
 import { enterEditor } from "./editor";
 import { ASPECTS } from "./model";
-import { showError } from "./toast";
+import { showError, toast } from "./toast";
+
+/** After a crash the shell replays the journal: reopen that project with a one-line banner. */
+async function recover(): Promise<void> {
+  const r = await api.projectRecover().catch(() => null);
+  if (!r) return;
+  enterEditor(r.snapshot);
+  const at = new Date(r.at).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+  toast(`Recovered your unsaved changes from ${at}.`, { kind: "ok", ms: 0 }).classList.add("toast--recovered");
+}
 
 const COMING: [KeymapId, string, string][] = [
   ["editelier", "New to editing, or CapCut", "Simple single keys"],
@@ -79,4 +88,5 @@ export function initWelcome(): void {
   });
   $("#open-project").addEventListener("click", async () => open(await api.pickProject().catch((e) => (showError(e), null))));
   void renderRecent();
+  void recover();
 }

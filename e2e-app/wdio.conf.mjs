@@ -11,6 +11,8 @@ const root = resolve(import.meta.dirname, "..");
 const app = process.env.EDITELIER_APP ?? join(root, "target", "debug", "editelier.exe");
 export const MEDIA = join(tmpdir(), "editelier-e2e");
 export const OUT = join(tmpdir(), "editelier-e2e-out");
+/** The app's local data + cache (crash journals, recent list), never the user's own. */
+export const DATA = join(tmpdir(), "editelier-e2e-data");
 
 // Inherited by tauri-driver -> msedgedriver -> the app.
 Object.assign(process.env, {
@@ -19,6 +21,7 @@ Object.assign(process.env, {
   EDITELIER_TEST_OFFSCREEN: "1",
   // The export dialog's "Choose…" answers with this folder, no native picker (debug + agent only).
   EDITELIER_TEST_EXPORT_DIR: OUT,
+  EDITELIER_TEST_DATA_DIR: DATA,
   // Chromium treats an off-screen window as occluded and stops painting; keep it rendering.
   // Tauri's own defaults are repeated because this variable replaces them.
   WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS: "--disable-features=CalculateNativeWinOcclusion,msWebOOUI,msPdfOOUI,msSmartScreenProtection",
@@ -67,7 +70,12 @@ export const config = {
   onPrepare() {
     rmSync(INFO, { force: true });
     makeMedia();
+    rmSync(DATA, { recursive: true, force: true });
     before = e2ePids();
+  },
+  // Every spec file starts on Welcome: a previous app's leftover crash journal isn't replayed.
+  beforeSession() {
+    for (const d of ["journal", "autosave"]) rmSync(join(DATA, "data", d), { recursive: true, force: true });
   },
   // The service stops tauri-driver but not its msedgedriver child (nor a stuck app): stop only the
   // PIDs this run started, so `npm test` alone leaves nothing behind (xtask keeps a backstop).

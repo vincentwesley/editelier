@@ -5,9 +5,11 @@
 use crate::api::{self, ApiError, ApiResult, ProxyState, Snapshot, invalid};
 use crate::engine::Engine;
 use crate::export;
+use crate::journal::{self, Journal};
 use crate::library::{self, Decoders, Library, Proxy};
 use editelier_core::{
-    Command, Fix, Grade, Id, Library as GradeLibrary, Project, ProjectInfo, Session, Settings, Tick,
+    Command, Fix, Grade, Id, Library as GradeLibrary, Op, Project, ProjectInfo, Session, Settings,
+    Tick,
 };
 use editelier_export::CancelToken;
 use editelier_media::{Tools, cache, ffmpeg, needs_proxy, win};
@@ -25,6 +27,37 @@ pub struct Doc {
     pub session: Session,
     pub path: Option<PathBuf>,
     pub dirty: bool,
+    /// Crash journal (D26); `None` if its folder couldn't be written (editing carries on).
+    journal: Option<Journal>,
+}
+
+impl Doc {
+    /// Journal `op`, just applied; `before` is the history depth before it.
+    fn log(&mut self, op: Op, before: (usize, usize)) {
+        if let Some(j) = &mut self.journal
+            && let Err(e) = j.record(&op, before, &self.session, self.path.as_deref())
+        {
+            eprintln!("journal: {e}");
+        }
+    }
+
+    fn execute(&mut self, cmd: &Command) -> ApiResult<Option<Id>> {
+        let before = self.session.depth();
+        let id = self.session.execute(cmd)?;
+        self.log(Op::Do { cmd: cmd.clone() }, before);
+        Ok(id)
+    }
+
+    /// A fresh journal for the current path, replacing (and deleting) the old one.
+    fn restart_journal(&mut self, data: &Path, dirty: bool) {
+        if let Some(j) = self.journal.take() {
+            j.close();
+        }
+        let dir = journal::dir_for(data, self.path.as_deref());
+        self.journal = Journal::start(dir, &self.session, self.path.as_deref(), dirty)
+            .map_err(|e| eprintln!("journal: {e}"))
+            .ok();
+    }
 }
 
 pub struct Dirs {
@@ -149,13 +182,21 @@ impl Core {
     }
 
     pub(crate) fn replace_doc(&self, session: Session, path: Option<PathBuf>) -> Snapshot {
+        self.install(session, path, false)
+    }
+
+    /// Make `session` the open project with a fresh journal; the old one closes cleanly.
+    fn install(&self, session: Session, path: Option<PathBuf>, dirty: bool) -> Snapshot {
         self.generation.fetch_add(1, Ordering::Relaxed);
-        let d = Doc {
+        let mut d = Doc {
             id: self.counter.fetch_add(1, Ordering::Relaxed),
             session,
             path,
-            dirty: false,
+            dirty,
+            journal: None,
         };
+        self.close_journal();
+        d.restart_journal(&self.dirs.data, dirty);
         library::sync_apple_log(&self.lib, d.session.project());
         self.engine.set_project(d.session.project().clone());
         self.engine.seek(Tick::ZERO);
@@ -164,22 +205,70 @@ impl Core {
         s
     }
 
+    /// Clean close (app exit): the open project's journal goes, nothing to recover.
+    pub fn close_journal(&self) {
+        if let Some(j) = self
+            .doc
+            .lock()
+            .unwrap()
+            .as_mut()
+            .and_then(|d| d.journal.take())
+        {
+            j.close();
+        }
+    }
+
+    /// Flush the journal to disk (tick loop, at most 1 s after an edit).
+    fn sync_journal(&self) {
+        if let Some(Err(e)) = self
+            .doc
+            .lock()
+            .unwrap()
+            .as_mut()
+            .and_then(|d| d.journal.as_mut())
+            .map(Journal::sync)
+        {
+            eprintln!("journal: {e}");
+        }
+    }
+
+    /// After an unclean shutdown: reopen the newest crashed project from its journal, marked
+    /// unsaved. Returns the snapshot and when its last change was written.
+    pub fn recover(self: &Arc<Self>, app: Option<&AppHandle>) -> Option<(Snapshot, String)> {
+        let dir = journal::find_crashed(&self.dirs.data)?;
+        let Some(r) = journal::recover(&dir) else {
+            journal::discard(&self.dirs.data, &dir);
+            return None;
+        };
+        let ids = self.load_library(r.session.project()).unwrap_or_default();
+        let snap = self.install(r.session, r.path, true);
+        // A titled project reuses its folder (its lock is ours now, so this leaves it alone);
+        // an untitled one got a new folder and the old one goes.
+        journal::discard(&self.dirs.data, &dir);
+        self.background(app.cloned(), ids);
+        Some((snap, iso(r.at)))
+    }
+
     pub fn run_command(&self, name: &str, args: &Value) -> ApiResult<Snapshot> {
         self.with_doc(|d| {
             match name {
                 "history.undo" => {
+                    let before = d.session.depth();
                     d.session
                         .undo()
                         .ok_or_else(|| ApiError::new("nothing_to_undo", "Nothing to undo."))?;
+                    d.log(Op::Undo, before);
                 }
                 "history.redo" => {
+                    let before = d.session.depth();
                     d.session
                         .redo()
                         .ok_or_else(|| ApiError::new("nothing_to_redo", "Nothing to redo."))?;
+                    d.log(Op::Redo, before);
                 }
                 _ => {
                     for c in api::translate(d.session.project(), name, args)? {
-                        d.session.execute(&c)?;
+                        d.execute(&c)?;
                     }
                 }
             }
@@ -266,14 +355,13 @@ impl Core {
                 let meta = library::meta_of(&e.probe, e.index.as_ref());
                 let log = library::looks_apple_log(&e.probe);
                 let id = d
-                    .session
                     .execute(&Command::AddMedia {
                         path: e.path.display().to_string(),
                         meta,
                     })?
                     .ok_or_else(|| invalid("no media id"))?;
                 if log {
-                    d.session.execute(&Command::SetAppleLog {
+                    d.execute(&Command::SetAppleLog {
                         media: id,
                         on: true,
                     })?;
@@ -380,6 +468,15 @@ impl Core {
         }
         let text = std::fs::read_to_string(&path)?;
         let p = editelier_core::from_json(&text)?;
+        let ids = self.load_library(&p)?;
+        let snap = self.replace_doc(Session::new(p), Some(path.clone()));
+        self.add_recent(&path);
+        self.background(app.cloned(), ids);
+        Ok(snap)
+    }
+
+    /// Probe + index `p`'s media into the library (replacing it); returns the ids loaded.
+    fn load_library(&self, p: &Project) -> ApiResult<Vec<Id>> {
         let tools = self.tools()?.clone();
         let mut entries = HashMap::new();
         for m in p.media.iter() {
@@ -393,10 +490,7 @@ impl Core {
         }
         let ids: Vec<Id> = entries.keys().copied().collect();
         *self.lib.write().unwrap() = entries;
-        let snap = self.replace_doc(Session::new(p), Some(path.clone()));
-        self.add_recent(&path);
-        self.background(app.cloned(), ids);
-        Ok(snap)
+        Ok(ids)
     }
 
     pub fn save(&self, raw: Option<&str>) -> ApiResult<Snapshot> {
@@ -448,6 +542,8 @@ impl Core {
             )?;
             d.path = Some(path.clone());
             d.dirty = false;
+            // Saved: the journal restarts clean (and moves to the new path's folder).
+            d.restart_journal(&self.dirs.data, false);
             Ok((self.snap(d), path))
         })?;
         self.add_recent(&path);
@@ -487,20 +583,17 @@ impl Core {
         }
     }
 
-    /// Autosave to the app data folder (never over the user's file) when there are edits.
+    /// Autosave when there are edits: a journal checkpoint in the app's sidecar folder
+    /// (compaction), never over the user's file.
     pub fn autosave(&self) -> Option<String> {
         let mut g = self.doc.lock().unwrap();
         let d = g.as_mut().filter(|d| d.dirty)?;
-        let file = self
-            .dirs
-            .data
-            .join("autosave")
-            .join(format!("{}.{PROJECT_EXT}", d.id));
-        cache::write_atomic(
-            &file,
-            editelier_core::to_json(d.session.project()).as_bytes(),
-        )
-        .ok()?;
+        let path = d.path.clone();
+        d.journal
+            .as_mut()?
+            .checkpoint(&d.session, path.as_deref(), true)
+            .map_err(|e| eprintln!("autosave: {e}"))
+            .ok()?;
         d.dirty = false;
         Some(iso_now())
     }
@@ -816,9 +909,13 @@ pub struct Recent {
     modified: String,
 }
 
-/// UTC now as ISO 8601 (no date crate: days-from-civil inverse).
 fn iso_now() -> String {
-    let secs = std::time::SystemTime::now()
+    iso(std::time::SystemTime::now())
+}
+
+/// UTC as ISO 8601 (no date crate: days-from-civil inverse).
+fn iso(t: std::time::SystemTime) -> String {
+    let secs = t
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |d| d.as_secs() as i64);
     let (days, rem) = (secs.div_euclid(86_400), secs.rem_euclid(86_400));
@@ -898,6 +995,27 @@ pub async fn recent_projects(state: State<'_, crate::AppState>) -> Res<Vec<Recen
     Ok(core(&state).recent())
 }
 
+#[derive(Serialize)]
+pub struct Recovered {
+    snapshot: Snapshot,
+    /// ISO 8601 UTC of the last journalled change.
+    at: String,
+}
+
+/// Called once by the UI at launch: the project recovered after a crash, if any.
+#[tauri::command]
+pub async fn project_recover(
+    state: State<'_, crate::AppState>,
+    app: AppHandle,
+) -> Res<Option<Recovered>> {
+    let c = core(&state);
+    blocking(move || {
+        Ok(c.recover(Some(&app))
+            .map(|(snapshot, at)| Recovered { snapshot, at }))
+    })
+    .await
+}
+
 #[tauri::command]
 pub async fn import_media(
     state: State<'_, crate::AppState>,
@@ -956,6 +1074,18 @@ fn test_export_dir() -> Option<String> {
         return std::env::var("EDITELIER_TEST_EXPORT_DIR")
             .ok()
             .filter(|d| !d.is_empty());
+    }
+    None
+}
+
+/// E2E hook (D7), same gate: `EDITELIER_TEST_DATA_DIR` replaces the app's local data folder so
+/// tests (crash journals, recent list) never touch the user's own.
+pub fn test_data_dir() -> Option<PathBuf> {
+    #[cfg(all(feature = "agent", debug_assertions))]
+    if std::env::var("EDITELIER_AGENT").as_deref() == Ok("1") {
+        return std::env::var_os("EDITELIER_TEST_DATA_DIR")
+            .filter(|d| !d.is_empty())
+            .map(PathBuf::from);
     }
     None
 }
@@ -1111,6 +1241,9 @@ pub fn tick_loop(app: AppHandle, c: Arc<Core>) {
                 last = now;
             }
             n += 1;
+            if n.is_multiple_of(15) {
+                c.sync_journal(); // edits reach the disk within 0.5 s
+            }
             if n.is_multiple_of(90)
                 && let Some(at) = c.autosave()
             {
@@ -1199,6 +1332,65 @@ mod tests {
         assert_eq!(s["project"]["name"], "Holiday");
         assert!(c.recent().iter().any(|r| r.path.ends_with("t.editelier")));
         assert!(iso_now().ends_with('Z') && iso_now().len() == 20);
+    }
+
+    #[test]
+    fn killed_app_recovers_its_journal_once() {
+        let tmp = std::env::temp_dir().join("editelier-recover-test");
+        let _ = std::fs::remove_dir_all(&tmp);
+        let dirs = || Dirs {
+            cache: tmp.join("cache"),
+            data: tmp.join("data"),
+            videos: None,
+            documents: Some(tmp.join("docs")),
+        };
+        let a = Core::new(dirs(), None);
+        a.project_new("Trip", "16:9", "master", "editelier")
+            .unwrap();
+        for n in ["One", "Two", "Three"] {
+            a.run_command("project.rename", &serde_json::json!({ "name": n }))
+                .unwrap();
+        }
+        assert!(a.autosave().is_some()); // checkpoint, then more edits after it
+        a.run_command("project.rename", &serde_json::json!({"name": "Four"}))
+            .unwrap();
+        a.run_command("history.undo", &Value::Null).unwrap();
+        a.sync_journal();
+        let want = editelier_core::to_json(
+            a.with_doc(|d| Ok(d.session.project().clone()))
+                .unwrap()
+                .as_ref(),
+        );
+        // Kill: no clean close; the lock's PID is now a dead process.
+        let dir = a
+            .with_doc(|d| Ok(d.journal.as_ref().unwrap().dir().to_path_buf()))
+            .unwrap();
+        drop(a);
+        std::fs::write(dir.join("lock"), "4294967295").unwrap();
+
+        let b = Core::new(dirs(), None);
+        let (snap, at) = b.recover(None).expect("recovered");
+        assert!(at.ends_with('Z'));
+        let s = serde_json::to_value(snap).unwrap();
+        assert_eq!(s["project"]["name"], "Three");
+        assert_eq!(s["redo_label"], "Rename project");
+        b.with_doc(|d| {
+            assert!(d.dirty);
+            assert_eq!(editelier_core::to_json(d.session.project()), want);
+            Ok(())
+        })
+        .unwrap();
+        assert!(!dir.exists(), "old untitled sidecar removed");
+        // Its new journal is live (ours): nothing more to recover; a clean close removes it.
+        assert!(b.recover(None).is_none());
+        b.close_journal();
+        assert!(journal::find_crashed(&tmp.join("data")).is_none());
+        assert_eq!(
+            std::fs::read_dir(tmp.join("data").join("autosave"))
+                .unwrap()
+                .count(),
+            0
+        );
     }
 
     #[test]
