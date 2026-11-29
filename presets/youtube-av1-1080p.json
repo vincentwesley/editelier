@@ -1,0 +1,20 @@
+{
+  "id": "youtube-av1-1080p",
+  "name": "YouTube 1080p AV1 (royalty-free)",
+  "width": 1920,
+  "height": 1080,
+  "fps_num": 30,
+  "fps_den": 1,
+  "video": {
+    "codec": "av1",
+    "rate_control": { "mode": "crf", "crf": 32 },
+    "gop_seconds": 1.0,
+    "b_frames": 0,
+    "speed": 9
+  },
+  "audio": { "bitrate_kbps": 160 },
+  "loudness": { "target_lufs": -14.0, "true_peak_dbtp": -1.0 },
+  "source_url": "https://support.google.com/youtube/answer/1722171",
+  "verified_on": "2026-11-29",
+  "notes": "The 'Standard' AV1 preset: SVT-AV1 (libsvtav1) CRF 32 preset 9 (SVT-AV1 warns that non-RTC presets 10+ are for automation) + libopus 160 kbps 48 kHz stereo in MP4, faststart, no edit lists (the YouTube encoding page lists Opus in MP4 and asks for no edit lists; https://support.google.com/youtube/troubleshooter/2888402 lists MP4 and WebM uploads; YouTube names H.264 as its recommended video codec, AV1 is not listed there). Closed GOP 1 s. Caller overrides fps. -14 LUFS is a convention, not a YouTube spec."
+}

@@ -347,6 +347,13 @@ fn payload(lay: &Path) -> R {
         &lic.join("OFL.txt"),
     )?;
     copy(&ff.join("LICENSE.txt"), &lic.join("FFmpeg/LICENSE.txt"))?;
+    // Also inside LICENSE.txt; standalone so the AOM patent licence is easy to find (D26).
+    if ff.join("SVT-AV1-PATENTS.txt").is_file() {
+        copy(
+            &ff.join("SVT-AV1-PATENTS.txt"),
+            &lic.join("FFmpeg/SVT-AV1-PATENTS.txt"),
+        )?;
+    }
     let conf =
         output(Command::new(ff.join("bin/ffmpeg.exe")).args(["-hide_banner", "-buildconf"]))?;
     let pinned = read(&ff.join("PINNED.txt")).unwrap_or_default();
@@ -1070,6 +1077,26 @@ fn act(a: Act) -> R<String> {
                     if let Some(n) = l.split_whitespace().nth(1).filter(|n| names.contains(n)) {
                         bad.push(format!("{list} has {n}"));
                     }
+                }
+            }
+            // Encoder allow-list (packaging/ffmpeg-build.md): royalty-free only, SVT-AV1 and
+            // libopus (BSD) since M3 S5. Anything else (libx264, *_qsv, ...) fails.
+            const ENCODERS: [&str; 8] = [
+                "ffv1",
+                "opus",
+                "libopus",
+                "libsvtav1",
+                "flac",
+                "png",
+                "rawvideo",
+                "wrapped_avframe",
+            ];
+            let text = q("-encoders")?;
+            for l in text.lines().skip_while(|l| l.trim() != "------").skip(1) {
+                if let Some(n) = l.split_whitespace().nth(1)
+                    && !(ENCODERS.contains(&n) || n.starts_with("pcm_"))
+                {
+                    bad.push(format!("-encoders has {n} (not allow-listed)"));
                 }
             }
             let build = exe.with_file_name("licences/FFmpeg/BUILD-FFMPEG.txt");
