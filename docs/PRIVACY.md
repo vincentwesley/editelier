@@ -19,7 +19,10 @@ Editelier collects no data. Your videos, photos, audio and projects stay on your
 The app makes no network connections on its own. The only exception is a link you choose to click (for example in About), which opens in your web browser; the app only opens a short list of its own and its licensors' pages that way.
 
 ## On-device AI
-Version 0.1.0 contains no AI features or models. Auto captions and background removal are planned and will run entirely on your device: your audio and images will never be sent anywhere. If optional models are ever offered as downloads, the download will only start when you ask for it, and this policy will be updated before that ships.
+Version 0.2.0 contains no AI features or models. Auto captions and background removal are planned and will run entirely on your device: your audio and images will never be sent anywhere. If optional models are ever offered as downloads, the download will only start when you ask for it, and this policy will be updated before that ships.
+
+## This website
+The landing page (editelier.pages.dev) has no analytics, cookies or trackers and loads nothing from other hosts. It remembers your theme and logo size choice in your browser's local storage, and nothing else. The host, Cloudflare, may keep standard request logs to run and protect the service.
 
 ## Children
 The app collects no personal information from anyone, including children.
