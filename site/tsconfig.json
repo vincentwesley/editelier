@@ -1,0 +1,6 @@
+{
+  "extends": "astro/tsconfigs/strict",
+  "include": [".astro/types.d.ts", "src", "tests", "e2e", "*.ts"],
+  "exclude": ["dist", "node_modules"],
+  "compilerOptions": { "types": ["node"], "allowJs": true }
+}

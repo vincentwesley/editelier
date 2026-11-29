@@ -1,0 +1,13 @@
+/* TEAM */
+Developer: Vin
+Studio: Vin's Atelier
+Site: vwesley.dev
+
+/* LOGO */
+Vin's Atelier logo: Portus Workstation (Instagram @portus_workstation, @wason25_pz)
+
+/* SITE */
+Product: Editelier, a free video and photo editor for Windows
+Standards: HTML, CSS, TypeScript
+Components: Astro
+Fonts: Space Grotesk, Inter, Silkscreen, JetBrains Mono (self-hosted, OFL 1.1)

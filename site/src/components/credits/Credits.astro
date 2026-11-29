@@ -1,0 +1,54 @@
+---
+// Credits card: house kit, bottom of every page. Art is all rights reserved (see PROVENANCE.md).
+import creator from "./creator.webp";
+import "./credits.css";
+const { project = "{{PROJECT}}" } = Astro.props;
+---
+<section class="section span-12 creator" aria-labelledby="h-creator">
+  <div class="card">
+    <div class="card__head"><h2 id="h-creator">Credits</h2></div>
+    <div class="card__body creator__body">
+      <div class="creator__fx" aria-hidden="true">
+        <i></i>
+        <i></i>
+        <i></i>
+        <i></i>
+        <i></i>
+        <i></i>
+        <i></i>
+        <i></i>
+        <i></i>
+        <i></i>
+        <i></i>
+        <i></i>
+        <i></i>
+        <i></i>
+        <i></i>
+        <i></i>
+        <b class="spark">></b><b class="spark">></b><b class="spark spark--sm">></b><b class="spark spark--sm">></b>
+      </div>
+      <div class="creator__art" aria-hidden="true">
+        <img src={creator.src} alt="" width="456" height="613" loading="lazy" decoding="async">
+      </div>
+      <div class="creator__text">
+        <p class="creator__eyebrow">Made by</p>
+        <p class="creator__name"><span>Vin</span></p>
+        <p class="creator__blurb">{project} was designed and built by Vin. Find more of my work on my website, or say hi on Instagram and X.</p>
+        <ul class="creator__links">
+          <li><a href="https://vwesley.dev" target="_blank" rel="noopener">
+            <svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3c2.5 2.6 3.8 5.6 3.8 9s-1.3 6.4-3.8 9c-2.5-2.6-3.8-5.6-3.8-9S9.5 5.6 12 3z"/></svg>
+            <span>vwesley.dev</span></a></li>
+          <li><a href="https://www.instagram.com/vinnql/" target="_blank" rel="noopener">
+            <svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><rect x="3.5" y="3.5" width="17" height="17" rx="5"/><circle cx="12" cy="12" r="4"/><circle cx="17.2" cy="6.8" r="1" class="fill"/></svg>
+            <span>@vinnql</span><span class="sr-only"> on Instagram</span></a></li>
+          <li><a href="https://x.com/Vin_Koe" target="_blank" rel="noopener">
+            <svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path class="fill" d="M17.8 3h3.1l-6.8 7.8L22 21h-6.2l-4.9-6.4L5.3 21H2.2l7.3-8.3L2 3h6.4l4.4 5.8L17.8 3zm-1.1 16.2h1.7L7.4 4.7H5.6l11.1 14.5z"/></svg>
+            <span>@Vin_Koe</span><span class="sr-only"> on X (Twitter)</span></a></li>
+        </ul>
+      </div>
+    </div>
+  </div>
+</section>
+<script>
+  import "./credits.js";
+</script>

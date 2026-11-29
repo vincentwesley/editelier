@@ -4,6 +4,8 @@ Editelier is a free video and photo editor for Windows by Vin's Atelier. Trim an
 
 Status: early scaffold (M0). The UI shell lives in `ui/`; the Rust core arrives next. Plan and decisions: `docs/PLAN.md`, `docs/DECISIONS.md`; privacy policy: `docs/PRIVACY.md`.
 
+Website: https://editelier.pages.dev (source in `site/`, see `site/README.md`).
+
 ## Run the UI
 ```
 cd ui
