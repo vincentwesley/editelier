@@ -6,6 +6,18 @@ Perf ids run on the reference laptop (i5-1335U / Iris Xe / 16 GB, plugged in, ba
 
 Fixtures: `F-*` are self-generated and committed (`test-media/synthetic/`); `C-*` are fetched corpus files (see Import corpus).
 
+## Last run (M2, 2026-11-28/29, v0.2.0)
+
+M2 exit = A-COL-01..05 + M1 ids still green, all run on the M2 code in groups.
+
+| Group | Result | Notes |
+|---|---|---|
+| A-COL-01..05 | 5 pass (02, 03, 05 partial: synthetic charts/frame) | heaviest look (Sunlit Film 100 % + film) 3.36 ms p95 at 1080p, budget 5 |
+| A-CUT, A-QUAL-01/02/03/06/07, A-IMPORT-01/02, A-LEGAL-01/04/05, A-MSIX-01 | 18 pass | same partials as M1 |
+| A-PERF-01..04 | 4 pass | after the regression fix: neutral export at v0.1.0 speed (re-measured under the same load), 4K proxy 59.7 fps; a 100 % look about doubles export time |
+| A-UI-01..06 | 6 pass | run per spec file (`npx wdio run wdio.conf.mjs --spec …`); the whole suite now exceeds 10 min |
+| A-MSIX-02..04 | blocked | dev cert not trusted |
+
 ## Last run (M1, 2026-11-28, reference laptop, own LGPL FFmpeg 8.1.3)
 
 Run in groups (`CARGO_BUILD_JOBS=2`; a single full run nearly exhausted 16 GB). "Partial" = the runner checks part of the row; the gap is named.
