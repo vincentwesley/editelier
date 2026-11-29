@@ -13,6 +13,7 @@ import type {
   LookInfo,
   PresetId,
   RecentProject,
+  Recovered,
   Snapshot,
   Ticks,
 } from "./types";
@@ -59,6 +60,8 @@ export const projectNew = ({ export_preset, ...a }: { name: string; aspect: Aspe
 export const projectOpen = (path: string) => backend.invoke<Snapshot>("project_open", { path });
 export const projectSave = (path?: string) => backend.invoke<Snapshot>("project_save", { path: path ?? null });
 export const recentProjects = () => backend.invoke<RecentProject[]>("recent_projects");
+/** Once at launch: the project recovered after a crash, or null. */
+export const projectRecover = () => backend.invoke<Recovered | null>("project_recover");
 
 export const importMedia = (paths: string[]) => backend.invoke<Snapshot>("import_media", { paths });
 

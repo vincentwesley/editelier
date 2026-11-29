@@ -8,6 +8,7 @@ Editelier collects no data. Your videos, photos, audio and projects stay on your
 ## What the app does with your files
 - It reads the media you choose to import and writes the projects and exports you choose to save.
 - It keeps preview copies (proxies), thumbnails and waveforms in a local cache on your device so editing is smooth. The cache is in `%LOCALAPPDATA%\dev.vwesley.editelier\cache` (Store installs keep it in the app's own package folder, which uninstalling removes); you can delete it at any time. A clear-cache button in Settings is planned.
+- While a project is open it keeps a recovery journal of your edits (and an autosave copy every few seconds) in `%LOCALAPPDATA%\dev.vwesley.editelier\data\journal` (saved projects) or `...\data\autosave` (unsaved ones), never next to your files, so a crash loses at most about a second of work. It is deleted when you close Editelier normally.
 - Your original files are never changed.
 
 ## What the app does not do

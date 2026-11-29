@@ -1011,6 +1011,7 @@ name = "editelier-core"
 version = "0.1.0"
 dependencies = [
  "craft-time",
+ "crc32fast",
  "serde",
  "serde_json",
 ]

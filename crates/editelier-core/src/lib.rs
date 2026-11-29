@@ -14,7 +14,7 @@ pub use craft_time::{FrameRate, TICKS_PER_SECOND, Tick, TimeRange};
 pub use file::{FORMAT_VERSION, from_json, to_json};
 pub use grade::*;
 pub use model::*;
-pub use session::Session;
+pub use session::{Op, Session, seal, unseal};
 
 use std::fmt;
 
