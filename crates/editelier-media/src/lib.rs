@@ -434,27 +434,29 @@ pub fn resample_to_48k(input: AudioBuffer) -> Result<AudioBuffer> {
     })
 }
 
-/// Streaming resampler to 48 kHz (rubato FFT), delay-compensated: output frame k is at input time
-/// k / 48000, and the output has `round(input frames * ratio)` frames once finished.
+/// Streaming resampler to 48 kHz (rubato), delay-compensated: output frame k is at input time
+/// k / 48000, and the output has `floor(input frames * ratio)` frames once finished.
 pub struct To48k {
-    r: Option<rubato::Fft<f32>>,
+    r: Option<Box<dyn rubato::Resampler<f32>>>,
     ch: usize,
     pending: Vec<f32>,
     out: Vec<f32>,
     trim: usize,
     frames_in: u64,
     frames_out: u64,
-    rate: u32,
+    /// Output frames per input frame, as (out, in).
+    ratio: (u64, u64),
 }
 
 impl To48k {
+    /// From `rate` Hz (FFT resampler, fixed ratio).
     pub fn new(rate: u32, channels: u32) -> Result<Self> {
-        use rubato::{Fft, FixedSync, Resampler};
+        use rubato::{Fft, FixedSync};
         let ch = channels.max(1) as usize;
-        let r = if rate == SAMPLE_RATE || rate == 0 {
+        let r: Option<Box<dyn rubato::Resampler<f32>>> = if rate == SAMPLE_RATE || rate == 0 {
             None
         } else {
-            Some(
+            Some(Box::new(
                 Fft::<f32>::new(
                     rate as usize,
                     SAMPLE_RATE as usize,
@@ -463,12 +465,40 @@ impl To48k {
                     FixedSync::Input,
                 )
                 .map_err(|e| Error::Codec(format!("resample failed: {e}")))?,
-            )
+            ))
         };
+        Ok(Self::with(r, ch, (SAMPLE_RATE.into(), rate.max(1).into())))
+    }
+
+    /// Varispeed (pitch follows speed): 48 kHz audio played `num/den` times as fast, so the
+    /// output has `den/num` frames per input frame. rubato `Async` sinc (D26, R07 §4).
+    pub fn varispeed(num: u32, den: u32, channels: u32) -> Result<Self> {
+        use rubato::{Async, FixedAsync, SincInterpolationParameters};
+        let ch = channels.max(1) as usize;
+        let (num, den) = (num.max(1), den.max(1));
+        let r: Option<Box<dyn rubato::Resampler<f32>>> = if num == den {
+            None
+        } else {
+            Some(Box::new(
+                Async::<f32>::new_sinc(
+                    f64::from(den) / f64::from(num),
+                    1.0,
+                    &SincInterpolationParameters::default(),
+                    1024,
+                    ch,
+                    FixedAsync::Input,
+                )
+                .map_err(|e| Error::Codec(format!("resample failed: {e}")))?,
+            ))
+        };
+        Ok(Self::with(r, ch, (den.into(), num.into())))
+    }
+
+    fn with(r: Option<Box<dyn rubato::Resampler<f32>>>, ch: usize, ratio: (u64, u64)) -> Self {
         let (trim, out) = r
             .as_ref()
             .map_or((0, 0), |r| (r.output_delay(), r.output_frames_max() * ch));
-        Ok(Self {
+        Self {
             r,
             ch,
             pending: Vec::new(),
@@ -476,17 +506,16 @@ impl To48k {
             trim,
             frames_in: 0,
             frames_out: 0,
-            rate,
-        })
+            ratio,
+        }
     }
 
     fn want(&self) -> u64 {
-        (self.frames_in as u128 * SAMPLE_RATE as u128 / self.rate.max(1) as u128) as u64
+        (self.frames_in as u128 * self.ratio.0 as u128 / self.ratio.1 as u128) as u64
     }
 
     /// Runs one resampler chunk over `pending` (zero-padded when `partial`) and emits the output.
     fn step(&mut self, partial: bool, sink: &mut dyn FnMut(&[f32]) -> Result<()>) -> Result<()> {
-        use rubato::Resampler;
         use rubato::audioadapter_buffers::direct::InterleavedSlice;
         let err = |e: &dyn fmt::Display| Error::Codec(format!("resample failed: {e}"));
         let r = self.r.as_mut().expect("resampling");
@@ -522,7 +551,6 @@ impl To48k {
         let Some(r) = &self.r else {
             return sink(input);
         };
-        use rubato::Resampler;
         let need = r.input_frames_next() * self.ch;
         self.pending.extend_from_slice(input);
         while self.pending.len() >= need {
@@ -541,6 +569,67 @@ impl To48k {
         }
         Ok(())
     }
+}
+
+/// Renders a speed-changed copy of a 48 kHz stereo f32 LE cache file `src` into `dst`:
+/// `num/den` times as fast, `floor(frames * den / num)` frames, frame 0 at source frame 0.
+/// `keep_pitch` time-stretches with the helper's LGPL `atempo` (WSOLA); otherwise varispeed
+/// (pitch follows speed) with rubato. Written to `dst.part`, then renamed.
+pub fn speed_pcm(
+    tools: &Tools,
+    src: &Path,
+    dst: &Path,
+    (num, den): (u32, u32),
+    keep_pitch: bool,
+) -> Result<()> {
+    use std::io::{Read, Write};
+    let part = dst.with_extension("part");
+    let frames = std::fs::metadata(src)?.len() / 8;
+    let want = (u128::from(frames) * u128::from(den) / u128::from(num.max(1))) as u64;
+    let res = (|| -> Result<()> {
+        if keep_pitch {
+            ffmpeg::atempo(tools, src, &part, f64::from(num) / f64::from(den.max(1)))?;
+            // atempo's length is within a few frames of exact: pad with silence or cut.
+            std::fs::OpenOptions::new()
+                .write(true)
+                .open(&part)?
+                .set_len(want * 8)?;
+            return Ok(());
+        }
+        let mut r = To48k::varispeed(num, den, 2)?;
+        let mut w = std::io::BufWriter::new(std::fs::File::create(&part)?);
+        let mut sink = |s: &[f32]| -> Result<()> {
+            for x in s {
+                w.write_all(&x.to_le_bytes())?;
+            }
+            Ok(())
+        };
+        let mut f = std::io::BufReader::new(std::fs::File::open(src)?);
+        let mut buf = vec![0u8; 1 << 16];
+        loop {
+            // Whole stereo frames per push.
+            let mut got = 0;
+            while got < buf.len() {
+                match f.read(&mut buf[got..])? {
+                    0 => break,
+                    k => got += k,
+                }
+            }
+            if got < 8 {
+                break;
+            }
+            r.push(&f32_le(&buf[..got - got % 8]), &mut sink)?;
+        }
+        r.finish(&mut sink)?;
+        w.flush()?;
+        Ok(())
+    })();
+    if let Err(e) = res {
+        let _ = std::fs::remove_file(&part);
+        return Err(e);
+    }
+    std::fs::rename(&part, dst)?;
+    Ok(())
 }
 
 #[cfg(test)]
@@ -592,6 +681,59 @@ mod tests {
         assert!(ix.keyframe_between(4, 5));
         assert!(!ix.keyframe_between(5, 9));
         assert_eq!(ix.pts_at_micros(100_000), 3);
+    }
+
+    /// Frequency of the left channel from rising zero crossings over the middle half.
+    fn freq(stereo: &[f32]) -> f64 {
+        let l: Vec<f32> = stereo.iter().step_by(2).copied().collect();
+        let (a, b) = (l.len() / 4, l.len() * 3 / 4);
+        let ups: Vec<usize> = (a..b).filter(|&i| l[i - 1] < 0.0 && l[i] >= 0.0).collect();
+        let span = (ups[ups.len() - 1] - ups[0]) as f64 / f64::from(SAMPLE_RATE);
+        (ups.len() - 1) as f64 / span
+    }
+
+    #[test]
+    fn speed_pcm_sample_count_and_pitch() {
+        // A-CUT-09 audio: 3 s of 1 kHz at 2x and 0.5x, varispeed (rubato) and keep-pitch (atempo).
+        let dir = std::env::temp_dir().join("editelier-speed-tests");
+        std::fs::create_dir_all(&dir).unwrap();
+        let src = dir.join("sine.pcm");
+        let n = 48_000 * 3;
+        let bytes: Vec<u8> = (0..n)
+            .flat_map(|i| {
+                let x = 0.5 * (i as f32 * 1000.0 * std::f32::consts::TAU / 48_000.0).sin();
+                [x, x]
+            })
+            .flat_map(f32::to_le_bytes)
+            .collect();
+        std::fs::write(&src, bytes).unwrap();
+        let tools = Tools::locate().ok();
+        for (num, den) in [(2u32, 1u32), (1, 2)] {
+            for keep in [false, true] {
+                let Some(t) = tools
+                    .clone()
+                    .or_else(|| (!keep).then(|| Tools::in_dir(&dir)))
+                else {
+                    eprintln!("SKIP keep-pitch {num}/{den}: no FFmpeg helper");
+                    continue;
+                };
+                let dst = dir.join(format!("out-{num}-{den}-{keep}.pcm"));
+                speed_pcm(&t, &src, &dst, (num, den), keep).unwrap();
+                let out = f32_le(&std::fs::read(&dst).unwrap());
+                let want = (n * den as usize / num as usize) as i64;
+                assert!(((out.len() / 2) as i64 - want).abs() <= 1, "{}", out.len());
+                let hz = if keep {
+                    1000.0
+                } else {
+                    1000.0 * num as f64 / den as f64
+                };
+                let got = freq(&out);
+                assert!(
+                    (got / hz - 1.0).abs() <= 0.01,
+                    "{num}/{den} keep={keep}: {got} Hz"
+                );
+            }
+        }
     }
 
     #[test]

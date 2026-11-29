@@ -627,14 +627,37 @@ fn plan(id: &str) -> Option<(Vec<Act>, &'static str)> {
             "partial: title golden only",
         ),
         "A-QUAL-06" => (
-            vec![core(&[
-                "test",
-                "-p",
-                "editelier-export",
-                "--lib",
-                "loudness",
-            ])],
-            "partial: unit gain maths, no ebur128 oracle",
+            vec![
+                core(&["test", "-p", "editelier-export", "--lib", "loudness"]),
+                core(&[
+                    "test",
+                    "-p",
+                    "editelier",
+                    "mix::tests::",
+                    "--",
+                    "--test-threads=1",
+                ]),
+            ],
+            "Social + Broadcast on a 3-track mix (pan, mute, solo) vs oracle ffmpeg ebur128; \
+             pan law, live meters vs integrated; skips oracle when missing",
+        ),
+        "A-CUT-09" => (
+            vec![
+                core(&[
+                    "test",
+                    "-p",
+                    "editelier-media",
+                    "--lib",
+                    "speed_pcm_sample_count_and_pitch",
+                ]),
+                core(&[
+                    "test",
+                    "-p",
+                    "editelier",
+                    "speed_keeps_av_sync_over_60s_at_1_5x",
+                ]),
+            ],
+            "partial: audio only (count, pitch at 2x/0.5x both modes, A/V at 1.5x)",
         ),
         "A-QUAL-07" => (
             vec![core(&[

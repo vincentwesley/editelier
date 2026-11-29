@@ -434,9 +434,9 @@ pub enum GradeParts {
 
 impl Project {
     /// The grade clip `id` renders with: its own, or the project grade when the clip has no look
-    /// and a neutral fix. `None` when no main-track clip has that id.
+    /// and a neutral fix. Covers main and free-track clips; `None` when no clip has that id.
     pub fn grade_of(&self, id: Id) -> Option<&Grade> {
-        let c = self.timeline.main.iter().find(|c| c.id == id)?;
+        let c = self.clip(id)?;
         Some(match &self.timeline.project_grade {
             Some(g) if c.grade.follows_project() => g,
             _ => &c.grade,

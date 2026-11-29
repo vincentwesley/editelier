@@ -11,6 +11,12 @@ pub const SOCIAL: LoudnessTarget = LoudnessTarget {
     true_peak_dbtp: -1.0,
 };
 
+/// Broadcast preset: EBU R 128, -23 LUFS / -1 dBTP.
+pub const BROADCAST: LoudnessTarget = LoudnessTarget {
+    target_lufs: -23.0,
+    true_peak_dbtp: -1.0,
+};
+
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct LoudnessReport {
     pub integrated_lufs: f64,
@@ -34,11 +40,7 @@ pub fn measure(samples: &[f32], target: LoudnessTarget) -> Result<LoudnessReport
         .map_err(err)?
         .into_iter()
         .fold(0.0f64, f64::max);
-    let tp_db = if peak > 0.0 {
-        20.0 * peak.log10()
-    } else {
-        f64::NEG_INFINITY
-    };
+    let tp_db = to_db(peak);
     let gain_db = if integrated.is_finite() {
         target.target_lufs - integrated
     } else {
@@ -50,6 +52,55 @@ pub fn measure(samples: &[f32], target: LoudnessTarget) -> Result<LoudnessReport
         gain_db,
         needs_limiter: tp_db + gain_db > target.true_peak_dbtp,
     })
+}
+
+/// Live meter for one stereo 48 kHz signal: momentary (400 ms) and short-term (3 s) loudness
+/// plus the true peak of the last [`add`](Self::add). Feed it off the audio callback (R07 §5).
+pub struct LiveMeter(EbuR128);
+
+impl LiveMeter {
+    pub fn new() -> Result<Self, ExportError> {
+        EbuR128::new(
+            AUDIO_CHANNELS,
+            AUDIO_SAMPLE_RATE,
+            Mode::M | Mode::S | Mode::TRUE_PEAK,
+        )
+        .map(Self)
+        .map_err(|e| ExportError::Media(format!("ebur128: {e:?}")))
+    }
+
+    /// Adds stereo interleaved frames; returns their true peak in dBTP (-inf for silence).
+    pub fn add(&mut self, samples: &[f32]) -> f64 {
+        if self.0.add_frames_f32(samples).is_err() {
+            return f64::NEG_INFINITY;
+        }
+        let peak = (0..AUDIO_CHANNELS)
+            .filter_map(|c| self.0.prev_true_peak(c).ok())
+            .fold(0.0f64, f64::max);
+        to_db(peak)
+    }
+
+    /// Momentary and short-term loudness in LUFS (-inf until there is signal).
+    pub fn loudness(&self) -> (f64, f64) {
+        let v = |r: Result<f64, ebur128::Error>| r.unwrap_or(f64::NEG_INFINITY);
+        (
+            v(self.0.loudness_momentary()),
+            v(self.0.loudness_shortterm()),
+        )
+    }
+
+    /// Forget the history (after a seek).
+    pub fn reset(&mut self) {
+        self.0.reset();
+    }
+}
+
+fn to_db(peak: f64) -> f64 {
+    if peak > 0.0 {
+        20.0 * peak.log10()
+    } else {
+        f64::NEG_INFINITY
+    }
 }
 
 /// Linear factor for a gain in dB.
@@ -92,6 +143,26 @@ mod tests {
         let mut s = sine(0.02, 5);
         s[1000] = 1.0;
         assert!(measure(&s, SOCIAL).unwrap().needs_limiter);
+    }
+
+    #[test]
+    fn live_meter_matches_integrated_on_a_steady_tone() {
+        // 1 kHz sine at about -20 LUFS: momentary and short-term settle on the integrated value.
+        let tone = sine(0.1, 4);
+        let i = measure(&tone, BROADCAST).unwrap().integrated_lufs;
+        let mut m = LiveMeter::new().unwrap();
+        let mut tp = f64::NEG_INFINITY;
+        for block in tone.chunks(960) {
+            tp = tp.max(m.add(block));
+        }
+        let (mom, short) = m.loudness();
+        assert!(
+            (mom - i).abs() <= 0.5 && (short - i).abs() <= 0.5,
+            "{mom} {short} {i}"
+        );
+        assert!((tp - 20.0 * 0.1f64.log10()).abs() < 0.3, "{tp}");
+        m.reset();
+        assert_eq!(m.loudness().0, f64::NEG_INFINITY);
     }
 
     #[test]

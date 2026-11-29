@@ -47,6 +47,21 @@ pub struct MediaEntry {
     pub proxy: Proxy,
     /// Decoded audio on disk (filled in the background).
     pub audio: Option<Arc<AudioPcm>>,
+    /// Speed-changed renders of `audio` by [`speed_key`] (filled by [`prepare_speeds`]).
+    pub speeds: HashMap<SpeedKey, Arc<AudioPcm>>,
+}
+
+/// Reduced `(num, den, keep_pitch)` of a speed other than 1/1.
+pub type SpeedKey = (u32, u32, bool);
+
+/// The audio cache key of a speed; `None` at 1/1 (the plain decode is used).
+pub fn speed_key(s: editelier_core::Speed) -> Option<SpeedKey> {
+    let (mut a, mut b) = (s.num.max(1), s.den.max(1));
+    while b != 0 {
+        (a, b) = (b, a % b);
+    }
+    let (num, den) = (s.num.max(1) / a, s.den.max(1) / a);
+    (num != den).then_some((num, den, s.keep_pitch))
 }
 
 pub type Library = Arc<RwLock<HashMap<Id, Arc<MediaEntry>>>>;
@@ -231,6 +246,7 @@ pub fn load(tools: &Tools, cache_dir: &Path, path: &Path) -> ApiResult<MediaEntr
         thumb: None,
         proxy: Proxy::None,
         audio: None,
+        speeds: HashMap::new(),
     };
     if e.probe.kind != editelier_media::MediaKind::Audio {
         e.thumb = thumbnail(tools, cache_dir, &e).ok();
@@ -363,7 +379,7 @@ pub fn load_audio(tools: &Tools, cache_dir: &Path, e: &MediaEntry) -> ApiResult<
         .audio
         .first()
         .ok_or_else(|| ApiError::new("no_audio", "no audio stream"))?;
-    let file = cache_dir.join(format!("{}.a{}.pcm", cache::cache_key(&e.path)?, a.index));
+    let file = audio_file(cache_dir, e, a.index)?;
     if !file.is_file() {
         std::fs::create_dir_all(cache_dir).map_err(io)?;
         // Decoded sample 0 is file time 0; source time 0 is the first video frame (D4).
@@ -422,6 +438,74 @@ pub fn load_audio(tools: &Tools, cache_dir: &Path, e: &MediaEntry) -> ApiResult<
         });
     }
     Ok(Arc::new(AudioPcm::open(&file).map_err(io)?))
+}
+
+fn audio_file(cache_dir: &Path, e: &MediaEntry, stream: u32) -> ApiResult<PathBuf> {
+    Ok(cache_dir.join(format!("{}.a{stream}.pcm", cache::cache_key(&e.path)?)))
+}
+
+/// Renders (or reuses) the speed-changed copy of `e`'s decoded audio for `key` in the disk
+/// cache: varispeed through rubato, keep-pitch through the helper's `atempo` (D26). Needs
+/// [`load_audio`] to have run.
+pub fn speed_audio(
+    tools: &Tools,
+    cache_dir: &Path,
+    e: &MediaEntry,
+    (num, den, keep_pitch): SpeedKey,
+) -> ApiResult<Arc<AudioPcm>> {
+    let a = e
+        .probe
+        .audio
+        .first()
+        .ok_or_else(|| ApiError::new("no_audio", "no audio stream"))?;
+    let src = audio_file(cache_dir, e, a.index)?;
+    let mode = if keep_pitch { "p" } else { "v" };
+    let file = src.with_extension(format!("x{num}-{den}{mode}.pcm"));
+    if !file.is_file() {
+        editelier_media::speed_pcm(tools, &src, &file, (num, den), keep_pitch)?;
+    }
+    Ok(Arc::new(AudioPcm::open(&file).map_err(io)?))
+}
+
+/// Renders every speed variant `p` plays that isn't in `lib` yet (blocking; run it off the UI
+/// thread after a speed change or project load, and before an export mix). Until a variant is
+/// ready the mixer plays a linear-interpolated varispeed of the plain decode.
+#[allow(
+    dead_code,
+    reason = "called by the S6 shell wiring (api.rs, export.rs)"
+)]
+pub fn prepare_speeds(
+    tools: &Tools,
+    cache_dir: &Path,
+    lib: &Library,
+    p: &editelier_core::Project,
+) -> ApiResult<()> {
+    use editelier_core::Body;
+    let main = p.timeline.main.iter().map(|c| (c.media, c.speed));
+    let items = p.items().filter_map(|(_, _, i)| match &i.body {
+        Body::Clip(c) => Some((c.media, c.speed)),
+        Body::Audio(a) => Some((a.media, a.speed)),
+        Body::Title(_) => None,
+    });
+    let mut want: Vec<(Id, SpeedKey)> = main
+        .chain(items)
+        .filter_map(|(m, s)| Some((m, speed_key(s)?)))
+        .collect();
+    want.sort_unstable();
+    want.dedup();
+    for (id, key) in want {
+        let Some(e) = lib.read().unwrap().get(&id).cloned() else {
+            continue;
+        };
+        if e.audio.is_none() || e.speeds.contains_key(&key) {
+            continue;
+        }
+        let a = speed_audio(tools, cache_dir, &e, key)?;
+        update(lib, id, |e| {
+            e.speeds.insert(key, a);
+        });
+    }
+    Ok(())
 }
 
 /// A decoded frame owned by the caller, ready to upload.

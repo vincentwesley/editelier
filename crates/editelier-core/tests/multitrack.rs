@@ -1048,3 +1048,26 @@ fn multitrack_undo_all_and_redo_all_are_byte_exact() {
     while s.redo().is_some() {}
     assert_eq!(to_json(s.project()), fin);
 }
+
+#[test]
+fn free_track_clips_follow_the_project_look() {
+    let mut s = session();
+    let main = insert(&mut s, 1, 0, 30);
+    let v2 = track(&mut s, TrackKind::Video);
+    let pip = item(&mut s, v2, Place::Abs(f(0)), 2, 0, 30);
+    let look = Grade {
+        look: Some("silver".into()),
+        ..Grade::default()
+    };
+    ok(
+        &mut s,
+        Command::SetProjectGrade {
+            grade: Some(look.clone()),
+            drag: None,
+        },
+    );
+    let p = s.project();
+    assert_eq!(p.grade_of(main), Some(&look));
+    assert_eq!(p.grade_of(pip), Some(&look), "free-track clip follows too");
+    assert_eq!(p.grade_of(9999), None);
+}

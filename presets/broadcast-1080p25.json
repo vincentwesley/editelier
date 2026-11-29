@@ -1,0 +1,19 @@
+{
+  "id": "broadcast-1080p25",
+  "name": "Broadcast 1080p 25 (EBU R128)",
+  "width": 1920,
+  "height": 1080,
+  "fps_num": 25,
+  "fps_den": 1,
+  "video": {
+    "codec": "h264",
+    "rate_control": { "mode": "vbr", "bitrate_kbps": 20000, "max_bitrate_kbps": 30000 },
+    "gop_seconds": 1.0,
+    "b_frames": 2
+  },
+  "audio": { "bitrate_kbps": 192 },
+  "loudness": { "target_lufs": -23.0, "true_peak_dbtp": -1.0 },
+  "source_url": "https://tech.ebu.ch/publications/r128",
+  "verified_on": "2026-11-29",
+  "notes": "Broadcast loudness (D6): EBU R 128 programme loudness -23 LUFS, max true peak -1 dBTP. H.264 High 20 Mbps VBR, AAC-LC 48 kHz stereo 192 kbps. A delivery file for review or upload, not a broadcaster's playout spec (those name their own codec and wrapper). Caller overrides fps to the sequence rate."
+}
