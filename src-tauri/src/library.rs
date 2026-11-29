@@ -462,16 +462,31 @@ pub fn pts_at(index: &Index, t: Tick) -> i64 {
     index.pts_at_ticks(t.0, TICKS_PER_SECOND)
 }
 
+/// An open decoder, the clip it serves and the frame it returned last.
+struct Open {
+    path: PathBuf,
+    clip: Option<Id>,
+    /// [`Decoders::begin_frame`] generation of the last use.
+    used: u64,
+    last: Option<(i64, Arc<OwnedFrame>)>,
+    dec: win::VideoDecoder,
+}
+
 /// Decoders for one thread (Media Foundation decoders aren't `Send`). Uses `device` for DXVA
 /// decode and reads frames back to the CPU, or with [`zero_copy`](Self::zero_copy) hands NV12
-/// frames to the renderer's GPU without leaving it.
+/// frames to the renderer's GPU without leaving it. One decoder per clip being shown, so layers
+/// and transitions over the same file each stream forward instead of seeking each other away.
 pub struct Decoders {
     tools: Tools,
     device: Option<ID3D11Device>,
     interop: Option<Interop>,
-    open: HashMap<PathBuf, win::VideoDecoder>,
+    open: Vec<Open>,
+    generation: u64,
     stills: HashMap<PathBuf, Arc<OwnedFrame>>,
 }
+
+/// Open decoders per thread (oldest dropped first).
+const MAX_DECODERS: usize = 8;
 
 impl Decoders {
     pub fn new(tools: Tools, device: Option<ID3D11Device>) -> Self {
@@ -479,7 +494,8 @@ impl Decoders {
             tools,
             device,
             interop: None,
-            open: HashMap::new(),
+            open: Vec::new(),
+            generation: 0,
             stills: HashMap::new(),
         }
     }
@@ -493,8 +509,33 @@ impl Decoders {
         }
     }
 
+    /// Starts a new timeline frame showing `clips`: their decoders stay theirs; the others may
+    /// move to a clip that has none.
+    pub fn begin_frame(&mut self, clips: &[Id]) {
+        self.generation += 1;
+        for o in &mut self.open {
+            if o.clip.is_some_and(|c| clips.contains(&c)) {
+                o.used = self.generation;
+            }
+        }
+    }
+
     /// The frame of media `e` at source time `t`, from its proxy when `proxy` and one is ready.
     pub fn decode(&mut self, e: &MediaEntry, t: Tick, proxy: bool) -> ApiResult<Arc<OwnedFrame>> {
+        self.decode_for(None, e, t, proxy)
+    }
+
+    /// [`decode`](Self::decode) on the decoder of `clip`: its own, else one of the same file
+    /// unused this frame, else a new one. Asking again for the frame it returned last costs
+    /// nothing (slow motion repeats frames); forward steps only seek when a keyframe lies
+    /// between (fast motion skips whole GOPs, `VideoDecoder::frame_at`).
+    pub fn decode_for(
+        &mut self,
+        clip: Option<Id>,
+        e: &MediaEntry,
+        t: Tick,
+        proxy: bool,
+    ) -> ApiResult<Arc<OwnedFrame>> {
         if e.probe.kind == editelier_media::MediaKind::Image {
             if let Some(s) = self.stills.get(&e.path) {
                 return Ok(s.clone());
@@ -522,55 +563,90 @@ impl Decoders {
         let pts = pts_at(index, t);
         // Proxies are encoded from unrotated decoder output, so both carry the source rotation.
         let orient = Orient(e.probe.video.first().map_or(1, |v| v.orientation()));
-        if !self.open.contains_key(path) {
-            if self.open.len() >= 8 {
-                self.open.clear();
-            }
-            match win::VideoDecoder::open(path, v, index.clone(), self.device.as_ref()) {
-                Ok(mut d) => {
-                    d.set_cpu_readback(self.interop.is_none());
-                    self.open.insert(path.clone(), d);
+        let now = self.generation;
+        let pick = self
+            .open
+            .iter()
+            .position(|o| o.path == *path && o.clip == clip)
+            .or_else(|| {
+                self.open
+                    .iter()
+                    .position(|o| o.path == *path && o.used < now)
+            });
+        let i = match pick {
+            Some(i) => i,
+            None => {
+                let mut d =
+                    match win::VideoDecoder::open(path, v, index.clone(), self.device.as_ref()) {
+                        Ok(d) => d,
+                        Err(err) => {
+                            // Royalty-free codecs Windows can't decode go through the FFmpeg
+                            // helper.
+                            let f = ffmpeg::frame_at(&self.tools, path, v, index, pts)
+                                .map_err(|_| ApiError::from(err))?;
+                            return Ok(Arc::new(own(f, e.color, used_proxy, orient)?));
+                        }
+                    };
+                d.set_cpu_readback(self.interop.is_none());
+                if self.open.len() >= MAX_DECODERS
+                    && let Some(old) = (0..self.open.len()).min_by_key(|&i| self.open[i].used)
+                {
+                    self.open.remove(old);
                 }
-                Err(err) => {
-                    // Royalty-free codecs Windows can't decode go through the FFmpeg helper.
-                    let f = ffmpeg::frame_at(&self.tools, path, v, index, pts)
-                        .map_err(|_| ApiError::from(err))?;
-                    return Ok(Arc::new(own(f, e.color, used_proxy, orient)?));
-                }
+                self.open.push(Open {
+                    path: path.clone(),
+                    clip,
+                    used: now,
+                    last: None,
+                    dec: d,
+                });
+                self.open.len() - 1
             }
-        }
-        let d = self.open.get_mut(path).expect("inserted above");
-        let mut f = d.frame_at(pts)?;
-        if let FrameData::D3D11(g) = &f.data {
-            if let (Some(i), PixelFormat::Nv12) = (&self.interop, f.format) {
-                let img = i
-                    .import(&g.texture, g.subresource, (f.width, f.height))
-                    .map_err(|e| ApiError::new("media_error", e.to_string()))?;
-                let (width, height) = img.size();
-                return Ok(Arc::new(OwnedFrame {
-                    key: (f.pts, used_proxy),
-                    width,
-                    height,
-                    format: f.format,
-                    bytes: Vec::new(),
-                    stride: 0,
-                    color: if used_proxy {
-                        proxy_color(e, height)
-                    } else {
-                        e.color
-                    },
-                    orient,
-                    gpu: Some(img),
-                }));
-            }
-            f = d.to_cpu(&f)?;
-        }
-        let color = if used_proxy {
-            proxy_color(e, f.height)
-        } else {
-            e.color
         };
-        Ok(Arc::new(own(f, color, used_proxy, orient)?))
+        let o = &mut self.open[i];
+        (o.clip, o.used) = (clip, now);
+        if let Some((p, f)) = &o.last
+            && *p == pts
+        {
+            return Ok(f.clone());
+        }
+        let d = &mut o.dec;
+        let mut f = d.frame_at(pts)?;
+        let frame = 'own: {
+            if let FrameData::D3D11(g) = &f.data {
+                if let (Some(i), PixelFormat::Nv12) = (&self.interop, f.format) {
+                    let img = i
+                        .import(&g.texture, g.subresource, (f.width, f.height))
+                        .map_err(|e| ApiError::new("media_error", e.to_string()))?;
+                    let (width, height) = img.size();
+                    break 'own OwnedFrame {
+                        key: (f.pts, used_proxy),
+                        width,
+                        height,
+                        format: f.format,
+                        bytes: Vec::new(),
+                        stride: 0,
+                        color: if used_proxy {
+                            proxy_color(e, height)
+                        } else {
+                            e.color
+                        },
+                        orient,
+                        gpu: Some(img),
+                    };
+                }
+                f = d.to_cpu(&f)?;
+            }
+            let color = if used_proxy {
+                proxy_color(e, f.height)
+            } else {
+                e.color
+            };
+            own(f, color, used_proxy, orient)?
+        };
+        let frame = Arc::new(frame);
+        o.last = Some((pts, frame.clone()));
+        Ok(frame)
     }
 }
 
@@ -709,6 +785,65 @@ mod tests {
             -i32::from_le_bytes(bmp[22..26].try_into().unwrap()),
         );
         assert!(th > tw, "thumbnail {tw}x{th}");
+    }
+
+    /// A-CUT-09 video part: at 2x and 1/2x, clip frame k shows source frame floor(k * r) through
+    /// the engine/export decode path, and the clip is ceil(frames / r) frames long.
+    #[test]
+    fn speed_maps_clip_frames_to_source_frames() {
+        use editelier_core::{Command, Project, Session, Settings};
+        let Some((tools, path, cache)) = fixture("marker_360p_h264_aac.mp4") else {
+            return;
+        };
+        let e = Arc::new(load(&tools, &cache, &path).unwrap());
+        let meta = meta_of(&e.probe, e.index.as_ref());
+        let pts = &e.index.as_ref().unwrap().pts;
+        let n = pts.len() as i64;
+        let fps = FrameRate::FPS_30;
+        for (num, den) in [(2u32, 1u32), (1, 2)] {
+            let mut s = Session::new(Project::new(Settings::default()));
+            let media = s
+                .execute(&Command::AddMedia {
+                    path: path.display().to_string(),
+                    meta: meta.clone(),
+                })
+                .unwrap()
+                .unwrap();
+            let clip = s
+                .execute(&Command::InsertClip {
+                    media,
+                    source_in: Tick::ZERO,
+                    source_out: meta.duration,
+                    index: None,
+                })
+                .unwrap()
+                .unwrap();
+            s.execute(&Command::SetSpeed {
+                id: clip,
+                num,
+                den,
+                keep_pitch: false,
+            })
+            .unwrap();
+            let p = s.project().clone();
+            let frames = fps.frame_at(p.timeline.main[0].len(fps));
+            let (num, den) = (i64::from(num), i64::from(den));
+            assert_eq!(frames, (n * den + num - 1) / num, "{num}/{den} length");
+            let mut dec = Decoders::new(tools.clone(), None);
+            for k in 0..frames {
+                let layers = p.layers_at(fps.tick_of(k));
+                let pics =
+                    crate::engine::decode_pics(&mut dec, &layers, |_| Some(e.clone()), false);
+                let shown = pts
+                    .iter()
+                    .position(|&x| x == pics[0].as_ref().unwrap().frame.key.0);
+                assert_eq!(
+                    shown,
+                    Some(((k * num / den).min(n - 1)) as usize),
+                    "{num}/{den} k={k}"
+                );
+            }
+        }
     }
 
     #[test]

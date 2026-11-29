@@ -1,7 +1,9 @@
-//! `--measure`: scripted playback bench, prints stats, then exits (≈ 45 s, no lingering window).
+//! `--measure`: scripted playback bench, prints stats, then exits (≈ 55 s, no lingering window).
 //! Phase 1: a 1080p30 H.264 timeline from the originals for 10 s. Phase 2: a 4K60 H.264 clip on a
-//! 60 fps timeline through its auto proxy for 20 s (A-PERF-02 asks ≥ 30 fps). Media come from
-//! `scripts/make-test-media.ps1` (`test-media/`), or `EDITELIER_MEASURE_DIR`.
+//! 60 fps timeline through its auto proxy for 20 s (A-PERF-02 asks ≥ 30 fps). Phase 3 (A-PERF-10,
+//! report only): phase 1's timeline with a dissolve on every cut and the same clip again as a
+//! picture-in-picture on a video track (2 layers, 3 decodes in a dissolve) for 10 s. Media come
+//! from `scripts/make-test-media.ps1` (`test-media/`), or `EDITELIER_MEASURE_DIR`.
 //! `EDITELIER_MEASURE_SECS=60` plays each phase that long (A-PERF-01/02, `cargo xtask accept`).
 
 use std::path::PathBuf;
@@ -10,7 +12,10 @@ use std::time::{Duration, Instant};
 
 use crate::AppState;
 use crate::library::Proxy;
-use editelier_core::{FrameRate, Project, Session, Settings, Tick};
+use editelier_core::{
+    Command, Ease, FrameRate, NewItem, Place, Project, Prop, Session, Settings, Tick, TrackKind,
+    Transition, TransitionKind,
+};
 use tauri::{AppHandle, Manager};
 use windows::Win32::Foundation::FILETIME;
 use windows::Win32::System::Threading::{GetCurrentProcess, GetProcessTimes};
@@ -115,95 +120,106 @@ pub fn run(app: &AppHandle) -> bool {
             .unwrap_or(quick)
     };
     // `clip_secs`: fixture length; enough copies go on the timeline to outlast the phase.
-    let phase =
-        |name: &str, file: &str, fps: FrameRate, clip_secs: f64, secs: f64, proxies: bool| {
-            let copies = (secs / clip_secs).ceil() as usize + 1;
-            let path = dir.join(file);
-            if !path.is_file() {
-                println!(
-                    "SKIP {name}: {} missing (scripts/make-test-media.ps1)",
-                    path.display()
-                );
-                return None;
-            }
-            let p = Project::new(Settings {
-                fps,
-                ..Settings::default()
-            });
-            core.replace_doc(Session::new(p), None);
-            if let Err(e) = core.import(Some(app), &[path.display().to_string()]) {
-                println!("FAIL {name}: import: {}", e.message);
-                return None;
-            }
-            let id = *core.lib.read().unwrap().keys().next()?;
-            if proxies {
-                let t = Instant::now();
-                loop {
-                    let proxy = core.lib.read().unwrap().get(&id).map(|e| e.proxy.clone());
-                    match proxy {
-                        Some(Proxy::Ready { .. }) => break,
-                        Some(Proxy::Failed(e)) => {
-                            println!("FAIL {name}: proxy: {e}");
-                            return None;
-                        }
-                        _ if t.elapsed() > Duration::from_secs(90) => {
-                            println!("FAIL {name}: proxy timed out");
-                            return None;
-                        }
-                        _ => std::thread::sleep(Duration::from_millis(50)),
-                    }
-                }
-                println!(
-                    "  {name}: proxy ready after {:.1} s",
-                    t.elapsed().as_secs_f64()
-                );
-            }
-            core.engine.use_proxies.store(proxies, Ordering::Relaxed);
-            for _ in 0..copies {
-                let args = serde_json::json!({"media_id": id.to_string()});
-                if let Err(e) = core.run_command("timeline.append", &args) {
-                    println!("FAIL {name}: {}", e.message);
-                    return None;
-                }
-            }
-            core.engine.seek(Tick::ZERO);
-            std::thread::sleep(Duration::from_millis(400)); // first frames decoded
-            std::mem::take(&mut *state.acc.lock().unwrap());
-            std::mem::take(&mut *core.engine.stats.lock().unwrap());
-            let mut cpu = CpuClock::now();
-            let t = Instant::now();
-            core.engine.play(1.0);
-            std::thread::sleep(Duration::from_secs_f64(secs));
-            let wall = t.elapsed().as_secs_f64();
-            core.engine.play(0.0);
-            let cpu_pct = cpu.lap_percent_of_core();
-            std::thread::sleep(Duration::from_millis(150)); // let the 100 ms drain catch up
-            let w = std::mem::take(&mut *state.acc.lock().unwrap());
-            let d = std::mem::take(&mut *core.engine.stats.lock().unwrap());
-            let s = summarize(&w.intervals_ms);
-            let avg = |v: &[f64]| v.iter().sum::<f64>() / v.len().max(1) as f64;
-            let video_fps = w.uploads as f64 / wall;
+    // `layered`: a dissolve on every cut plus a picture-in-picture copy above (A-PERF-10).
+    let phase = |name: &str,
+                 file: &str,
+                 fps: FrameRate,
+                 clip_secs: f64,
+                 secs: f64,
+                 proxies: bool,
+                 layered: bool| {
+        let copies = (secs / clip_secs).ceil() as usize + 1;
+        let path = dir.join(file);
+        if !path.is_file() {
             println!(
-                "{:<16} {:>7.1} {:>9.1} {:>9.2} {:>9.1} {:>7.1} {:>10.2} {:>10.2} {:>10.2} {:>6.1}",
-                name,
-                wall,
-                video_fps,
-                fps.as_f64(),
-                s.fps,
-                s.p99,
-                avg(&w.upload_ms),
-                avg(&d.decode_ms),
-                pct(&d.decode_ms, 0.95),
-                cpu_pct
+                "SKIP {name}: {} missing (scripts/make-test-media.ps1)",
+                path.display()
             );
-            Some(video_fps)
-        };
+            return None;
+        }
+        let p = Project::new(Settings {
+            fps,
+            ..Settings::default()
+        });
+        core.replace_doc(Session::new(p), None);
+        if let Err(e) = core.import(Some(app), &[path.display().to_string()]) {
+            println!("FAIL {name}: import: {}", e.message);
+            return None;
+        }
+        let id = *core.lib.read().unwrap().keys().next()?;
+        if proxies {
+            let t = Instant::now();
+            loop {
+                let proxy = core.lib.read().unwrap().get(&id).map(|e| e.proxy.clone());
+                match proxy {
+                    Some(Proxy::Ready { .. }) => break,
+                    Some(Proxy::Failed(e)) => {
+                        println!("FAIL {name}: proxy: {e}");
+                        return None;
+                    }
+                    _ if t.elapsed() > Duration::from_secs(90) => {
+                        println!("FAIL {name}: proxy timed out");
+                        return None;
+                    }
+                    _ => std::thread::sleep(Duration::from_millis(50)),
+                }
+            }
+            println!(
+                "  {name}: proxy ready after {:.1} s",
+                t.elapsed().as_secs_f64()
+            );
+        }
+        core.engine.use_proxies.store(proxies, Ordering::Relaxed);
+        for _ in 0..copies {
+            let args = serde_json::json!({"media_id": id.to_string()});
+            if let Err(e) = core.run_command("timeline.append", &args) {
+                println!("FAIL {name}: {}", e.message);
+                return None;
+            }
+        }
+        if layered && let Err(e) = add_layers(&core, fps) {
+            println!("FAIL {name}: {e}");
+            return None;
+        }
+        core.engine.seek(Tick::ZERO);
+        std::thread::sleep(Duration::from_millis(400)); // first frames decoded
+        std::mem::take(&mut *state.acc.lock().unwrap());
+        std::mem::take(&mut *core.engine.stats.lock().unwrap());
+        let mut cpu = CpuClock::now();
+        let t = Instant::now();
+        core.engine.play(1.0);
+        std::thread::sleep(Duration::from_secs_f64(secs));
+        let wall = t.elapsed().as_secs_f64();
+        core.engine.play(0.0);
+        let cpu_pct = cpu.lap_percent_of_core();
+        std::thread::sleep(Duration::from_millis(150)); // let the 100 ms drain catch up
+        let w = std::mem::take(&mut *state.acc.lock().unwrap());
+        let d = std::mem::take(&mut *core.engine.stats.lock().unwrap());
+        let s = summarize(&w.intervals_ms);
+        let avg = |v: &[f64]| v.iter().sum::<f64>() / v.len().max(1) as f64;
+        let video_fps = w.uploads as f64 / wall;
+        println!(
+            "{:<16} {:>7.1} {:>9.1} {:>9.2} {:>9.1} {:>7.1} {:>10.2} {:>10.2} {:>10.2} {:>6.1}",
+            name,
+            wall,
+            video_fps,
+            fps.as_f64(),
+            s.fps,
+            s.p99,
+            avg(&w.upload_ms),
+            avg(&d.decode_ms),
+            pct(&d.decode_ms, 0.95),
+            cpu_pct
+        );
+        Some(video_fps)
+    };
     if let Some(f) = phase(
         "1080p30 original",
         "cfr30_1080p_h264_aac.mp4",
         FrameRate::FPS_30,
         4.0,
         secs_or(10.0),
+        false,
         false,
     ) {
         ok &= f >= 29.5; // A-PERF-01 (docs/ACCEPTANCE.md; xtask verdict judges)
@@ -215,9 +231,83 @@ pub fn run(app: &AppHandle) -> bool {
         3.0,
         secs_or(20.0),
         true,
+        false,
     ) {
         ok &= f >= 30.0;
     }
+    // A-PERF-10 asks >= 29.5; reported only until its xtask row exists.
+    phase(
+        "1080p30 2 layers",
+        "cfr30_1080p_h264_aac.mp4",
+        FrameRate::FPS_30,
+        3.0,
+        secs_or(10.0),
+        false,
+        true,
+    );
     println!("total {:.1} s; ok: {ok}", t_start.elapsed().as_secs_f64());
     ok
+}
+
+/// A-PERF-10 timeline from a main track of copies of one clip: each trimmed by half a second at
+/// both ends (transition handles), a 15-frame dissolve on every cut and a copy of each main clip
+/// on a video track, at 40 % in the top right corner.
+fn add_layers(core: &crate::commands::Core, fps: FrameRate) -> Result<(), editelier_core::Error> {
+    let mut s = Session::new((*core.engine.project()).clone());
+    for c in core.engine.project().timeline.main.iter() {
+        let handle = fps.tick_of(15);
+        s.execute(&Command::TrimEnd {
+            id: c.id,
+            source_out: c.source_out - handle,
+            drag: None,
+        })?;
+        s.execute(&Command::TrimStart {
+            id: c.id,
+            source_in: c.source_in + handle,
+            drag: None,
+        })?;
+    }
+    let p = s.project().clone();
+    let track = s
+        .execute(&Command::AddTrack {
+            kind: TrackKind::Video,
+            name: None,
+            index: None,
+        })?
+        .expect("track id");
+    let main: Vec<_> = p.main_clips().map(|(t, c)| (t, c.clone())).collect();
+    for (i, (start, c)) in main.iter().enumerate() {
+        if i + 1 < main.len() {
+            s.execute(&Command::SetTransition {
+                clip: c.id,
+                transition: Some(Transition {
+                    kind: TransitionKind::Dissolve,
+                    duration: fps.tick_of(15),
+                    ease: Ease::Linear,
+                }),
+                drag: None,
+            })?;
+        }
+        let item = s
+            .execute(&Command::AddItem {
+                track,
+                at: Place::Abs(*start),
+                item: NewItem::Media {
+                    media: c.media,
+                    source_in: c.source_in,
+                    source_out: c.source_out,
+                },
+            })?
+            .expect("item id");
+        for (prop, v) in [(Prop::Scale, 0.4), (Prop::X, 0.25), (Prop::Y, -0.25)] {
+            s.execute(&Command::SetParam {
+                target: item,
+                prop,
+                v,
+                drag: None,
+            })?;
+        }
+    }
+    core.replace_doc(s, None);
+    Ok(())
 }

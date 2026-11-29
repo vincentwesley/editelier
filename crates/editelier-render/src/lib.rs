@@ -26,7 +26,7 @@ pub use orient::Orient;
 pub use quality::ssim;
 pub use text::Fonts;
 
-use editelier_core::{Film, Fix, LookParams, ResolvedGrade, TitleClip};
+use editelier_core::{Film, Fix, LookParams, ResolvedGrade, TitleClip, TransitionKind, Xf};
 use std::fmt;
 use text::TitleCache;
 
@@ -252,12 +252,127 @@ fn floats(v: &[f32]) -> Vec<u8> {
     v.iter().flat_map(|w| w.to_le_bytes()).collect()
 }
 
-/// QuadU: rect, tint, mode.
+/// QuadU: rect, tint, mode, then an identity placement (see [`place`]).
 fn quad_uniform(rect: [f32; 4], tint: [f32; 4], mode: u32) -> Vec<u8> {
     let mut b = floats(&rect);
     b.extend(floats(&tint));
     b.extend(words(&[mode, 0, 0, 0]));
+    b.extend(floats(&[1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0]));
     b
+}
+
+/// Writes layer transform `xf` into a QuadU (scale and rotation about the rect centre in canvas
+/// pixels, then the offset; positive rotation is clockwise on screen). Identity leaves the quad
+/// on the untransformed path, bit for bit.
+fn place(u: &mut [u8], rect: [f32; 4], canvas: (u32, u32), xf: Xf) {
+    if xf == Xf::IDENTITY {
+        return;
+    }
+    let (sin, cos) = xf.rotation.to_radians().sin_cos();
+    let m = [xf.scale * cos, -xf.scale * sin, 2.0 * xf.x, -2.0 * xf.y];
+    let aspect = canvas.0.max(1) as f32 / canvas.1.max(1) as f32;
+    let pivot = [
+        (rect[0] + rect[2]) / 2.0,
+        (rect[1] + rect[3]) / 2.0,
+        aspect,
+        1.0,
+    ];
+    u[48..64].copy_from_slice(&floats(&m));
+    u[64..80].copy_from_slice(&floats(&pivot));
+}
+
+/// Opacity of a quad: titles scale their premultiplied tint, clips switch to mode 2 (sample
+/// times `tint.a`). Opacity 1 changes nothing.
+fn fade(u: &mut [u8], opacity: f32) {
+    if opacity == 1.0 {
+        return;
+    }
+    if u[32..36] == 1u32.to_le_bytes() {
+        let tint: Vec<f32> = u[16..32]
+            .chunks(4)
+            .map(|b| f32::from_le_bytes(b.try_into().unwrap()) * opacity)
+            .collect();
+        u[16..32].copy_from_slice(&floats(&tint));
+    } else {
+        u[28..32].copy_from_slice(&opacity.to_le_bytes());
+        u[32..36].copy_from_slice(&2u32.to_le_bytes());
+    }
+}
+
+/// Soft edge half-width of a wipe, in canvas widths.
+pub const WIPE_SOFT: f32 = 0.02;
+
+/// CPU reference of the transition pass (A-CUT-08 parity tests): one premultiplied
+/// display-linear pixel of outgoing `a` and incoming `b` at horizontal position `u` (pixel
+/// centre / canvas width).
+pub fn transition_pixel(
+    kind: TransitionKind,
+    progress: f32,
+    a: [f32; 4],
+    b: [f32; 4],
+    u: f32,
+) -> [f32; 4] {
+    let mix =
+        |x: [f32; 4], y: [f32; 4], t: f32| std::array::from_fn(|i| x[i] * (1.0 - t) + y[i] * t);
+    let p = progress;
+    match kind {
+        TransitionKind::Dissolve => mix(a, b, p),
+        TransitionKind::DipBlack | TransitionKind::DipWhite => {
+            let c = if kind == TransitionKind::DipWhite {
+                1.0
+            } else {
+                0.0
+            };
+            let c = [c, c, c, 1.0];
+            if p < 0.5 {
+                mix(a, c, 2.0 * p)
+            } else {
+                mix(c, b, 2.0 * p - 1.0)
+            }
+        }
+        TransitionKind::WipeLeft | TransitionKind::WipeRight => {
+            let x = if kind == TransitionKind::WipeRight {
+                1.0 - u
+            } else {
+                u
+            };
+            let s = WIPE_SOFT;
+            let e = p * (1.0 + 2.0 * s) - s;
+            let t = ((x - (e - s)) / (2.0 * s)).clamp(0.0, 1.0);
+            mix(a, b, 1.0 - t * t * (3.0 - 2.0 * t))
+        }
+    }
+}
+
+fn transition_code(kind: TransitionKind) -> u32 {
+    match kind {
+        TransitionKind::Dissolve => 0,
+        TransitionKind::DipBlack => 1,
+        TransitionKind::DipWhite => 2,
+        TransitionKind::WipeLeft => 3,
+        TransitionKind::WipeRight => 4,
+    }
+}
+
+/// One layer for [`Renderer::compose_layers`], listed bottom to top.
+#[derive(Clone, Copy, Debug)]
+pub enum Draw<'a> {
+    /// The graded picture in clip slot `slot`, fitted, then placed by `xf`, times `opacity`.
+    Clip { slot: usize, xf: Xf, opacity: f32 },
+    /// Outgoing `a` and incoming `b` (slot, xf, opacity; `None` = nothing) blended by `kind`
+    /// at `progress` in display-linear light.
+    Transition {
+        a: Option<(usize, Xf, f32)>,
+        b: Option<(usize, Xf, f32)>,
+        kind: TransitionKind,
+        progress: f32,
+    },
+    /// Never graded (D20).
+    Title {
+        title: &'a TitleClip,
+        xf: Xf,
+        opacity: f32,
+    },
 }
 
 /// NDC rect (x0, y0 bottom, x1, y1 top) of a `src`-sized image placed in `dst` with `fit`.
@@ -270,6 +385,31 @@ pub fn fit_rect(src: (u32, u32), dst: (u32, u32), fit: Fit) -> [f32; 4] {
     };
     let (hx, hy) = (sw * s / dw, sh * s / dh);
     [-hx, -hy, hx, hy]
+}
+
+/// One clip slot (a video layer of the frame): its textures and the grade they were drawn with.
+struct Slot {
+    clip: Option<Clip>,
+    orient: Orient,
+    grade: ResolvedGrade,
+    /// Seeds the grain.
+    frame: u64,
+    /// The grade, bypass, overlay or frame index changed since the clip was last graded.
+    regrade: bool,
+    show: bool,
+}
+
+impl Default for Slot {
+    fn default() -> Self {
+        Slot {
+            clip: None,
+            orient: Orient::default(),
+            grade: neutral_grade(),
+            frame: 0,
+            regrade: false,
+            show: false,
+        }
+    }
 }
 
 struct Clip {
@@ -317,21 +457,20 @@ pub fn neutral_grade() -> ResolvedGrade {
     }
 }
 
-/// One renderer per output (preview or an export job). Holds the current clip frame, the canvas
-/// and cached title masks.
+/// One renderer per output (preview or an export job). Holds the clip slots (one per video
+/// layer; the single-clip calls use slot 0), the canvas and cached title masks.
 pub struct Renderer {
     gpu: Gpu,
     clip_pipe: wgpu::RenderPipeline,
     /// The input pass with a neutral grade fused in: writes the scene and the out texture.
     clip_neutral_pipe: wgpu::RenderPipeline,
     grade_pipes: GradePipes,
-    grade: ResolvedGrade,
-    frame: u64,
+    trans_pipe: wgpu::RenderPipeline,
+    /// Canvas-size scratch pairs (outgoing, incoming), one pair per transition in a frame.
+    trans_tex: Vec<wgpu::Texture>,
     bypass: BeforeAfter,
     /// Preview-only skin-protect overlay ("show protected area"); never set by export.
     skin_view: bool,
-    /// The grade, bypass, overlay or frame index changed since the clip was last graded.
-    regrade: bool,
     /// Glow pyramids and grain cell textures, by size and format.
     targets: Vec<((u32, u32), wgpu::TextureFormat, Vec<wgpu::Texture>)>,
     timer: Option<GradeTimer>,
@@ -341,9 +480,7 @@ pub struct Renderer {
     quad_module: wgpu::ShaderModule,
     linear: wgpu::Sampler,
     dummy: wgpu::Texture,
-    clip: Option<Clip>,
-    orient: Orient,
-    show_clip: bool,
+    slots: Vec<Slot>,
     canvas: Option<wgpu::Texture>,
     nv12_buf: Option<wgpu::Buffer>,
     titles: TitleCache,
@@ -357,6 +494,7 @@ impl Renderer {
         let grade_mod = shader(device, "grade");
         let quad_module = shader(device, "quad");
         let nv_mod = shader(device, "nv12");
+        let trans_mod = shader(device, "transition");
         let target = |format, blend| {
             [Some(wgpu::ColorTargetState {
                 format,
@@ -439,6 +577,15 @@ impl Renderer {
                 &target(GRAIN_FORMAT, None),
             ),
         };
+        let trans_pipe = render(
+            &trans_mod,
+            "vs_full",
+            "fs_transition",
+            &target(
+                CANVAS_FORMAT,
+                Some(wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING),
+            ),
+        );
         let quad_pipe = render(
             &quad_module,
             "vs_quad",
@@ -474,11 +621,10 @@ impl Renderer {
             clip_pipe,
             clip_neutral_pipe,
             grade_pipes,
-            grade: neutral_grade(),
-            frame: 0,
+            trans_pipe,
+            trans_tex: Vec::new(),
             bypass: BeforeAfter::Off,
             skin_view: false,
-            regrade: false,
             targets: Vec::new(),
             timer: None,
             quad_pipe,
@@ -487,9 +633,7 @@ impl Renderer {
             quad_module,
             linear,
             dummy,
-            clip: None,
-            orient: Orient::default(),
-            show_clip: false,
+            slots: Vec::new(),
             canvas: None,
             nv12_buf: None,
             titles: TitleCache::new(fonts),
@@ -544,8 +688,21 @@ impl Renderer {
         t.create_view(&Default::default())
     }
 
-    /// Upload a decoded frame and run the per-clip stage. Replaces the shown clip frame.
+    /// Upload a decoded frame into slot 0 and run the per-clip stage (single-clip callers).
     pub fn upload(&mut self, f: &SourceFrame) -> Result<()> {
+        self.upload_to(0, f)
+    }
+
+    fn slot_mut(&mut self, i: usize) -> &mut Slot {
+        if self.slots.len() <= i {
+            self.slots.resize_with(i + 1, Slot::default);
+        }
+        &mut self.slots[i]
+    }
+
+    /// Upload a decoded frame into clip slot `slot` and run its per-clip stage (input transform
+    /// and grade). Replaces that slot's frame.
+    pub fn upload_to(&mut self, slot: usize, f: &SourceFrame) -> Result<()> {
         let (w, h) = (f.width, f.height);
         if w == 0 || h == 0 {
             return Err(RenderError("empty frame".into()));
@@ -605,8 +762,10 @@ impl Renderer {
         {
             return Err(RenderError("frame buffer is smaller than its size".into()));
         }
+        self.slot_mut(slot);
         let device = &self.gpu.device;
-        if !self
+        let s = &mut self.slots[slot];
+        if !s
             .clip
             .as_ref()
             .is_some_and(|c| c.size == (w, h) && c.kind == kind)
@@ -619,7 +778,7 @@ impl Renderer {
             } else {
                 (cw, ch)
             };
-            self.clip = Some(Clip {
+            s.clip = Some(Clip {
                 size: (w, h),
                 kind,
                 a: texture(device, "clip-a", a_size, fa, usage),
@@ -643,9 +802,11 @@ impl Renderer {
                 ),
             });
         }
-        let clip = self.clip.as_mut().expect("clip set above");
+        let clip = s.clip.as_mut().expect("clip set above");
         clip.hdr = f.color.transfer != Transfer::Sdr && kind != 2;
-        let clip = self.clip.as_ref().expect("clip set above");
+        s.orient = f.orient;
+        let s = &self.slots[slot];
+        let clip = s.clip.as_ref().expect("clip set above");
         if let Some((data, stride)) = cpu {
             let write = |t: &wgpu::Texture, offset: usize, size: (u32, u32)| {
                 self.gpu.queue.write_texture(
@@ -690,12 +851,11 @@ impl Renderer {
             _ if kind == 2 => (Self::view(&clip.a), Self::view(&self.dummy)),
             _ => (Self::view(&clip.a), Self::view(&clip.b)),
         };
-        self.orient = f.orient;
         // A neutral grade (no flag bits) is fused into the input pass; timing wants the real pass.
         let neutral = self.timer.is_none()
             && grade::uniform(
-                &self.grade,
-                &self.grade_target(clip, self.bypass, self.skin_view),
+                &s.grade,
+                &Self::grade_target(s, clip, self.bypass, self.skin_view),
             )
             .1 == 0;
         let pipe = if neutral {
@@ -750,7 +910,7 @@ impl Renderer {
             pass.draw(0..3, 0..1);
         }
         if neutral {
-            self.regrade = false;
+            self.slots[slot].regrade = false;
         } else {
             // Input pass alone: the decode slot goes back to D3D11 as soon as it is read, not
             // after the grade.
@@ -759,7 +919,7 @@ impl Renderer {
                 img.submit(enc.finish())?;
                 enc = device.create_command_encoder(&Default::default());
             }
-            self.encode_clip_grade(&mut enc);
+            self.encode_clip_grade(slot, &mut enc);
         }
         match f.pixels {
             #[cfg(windows)]
@@ -768,27 +928,34 @@ impl Renderer {
                 self.gpu.queue.submit([enc.finish()]);
             }
         }
-        self.show_clip = true;
+        self.slots[slot].show = true;
         Ok(())
     }
 
-    /// The grade the next frames are drawn with (D24) and the frame index that seeds the grain
-    /// (deterministic exports). Takes effect on the next [`upload`](Self::upload), or on the next
-    /// [`compose`](Self::compose) for the frame already shown (no new upload needed).
+    /// The grade of slot 0 (single-clip callers); see [`set_slot_grade`](Self::set_slot_grade).
     pub fn set_grade(&mut self, grade: &ResolvedGrade, frame_index: u64) {
+        self.set_slot_grade(0, grade, frame_index);
+    }
+
+    /// The grade slot `slot`'s next frames are drawn with (D24) and the frame index that seeds
+    /// the grain (deterministic exports). Takes effect on the next
+    /// [`upload_to`](Self::upload_to), or on the next compose for the frame already in the slot
+    /// (no new upload needed).
+    pub fn set_slot_grade(&mut self, slot: usize, grade: &ResolvedGrade, frame_index: u64) {
+        let s = self.slot_mut(slot);
         // The frame index only seeds the grain: without grain a new index is no regrade.
-        if *grade != self.grade || (frame_index != self.frame && grade.film.grain > 0.0) {
-            self.grade = grade.clone();
-            self.regrade = true;
+        if *grade != s.grade || (frame_index != s.frame && grade.film.grain > 0.0) {
+            s.grade = grade.clone();
+            s.regrade = true;
         }
-        self.frame = frame_index;
+        s.frame = frame_index;
     }
 
     /// Before/after view (hold `\` = [`BeforeAfter::Full`], the split line = `SplitAt`).
     pub fn set_bypass(&mut self, bypass: BeforeAfter) {
         if bypass != self.bypass {
             self.bypass = bypass;
-            self.regrade = true;
+            self.slots.iter_mut().for_each(|s| s.regrade = true);
         }
     }
 
@@ -797,28 +964,29 @@ impl Renderer {
     pub fn set_skin_view(&mut self, on: bool) {
         if on != self.skin_view {
             self.skin_view = on;
-            self.regrade = true;
+            self.slots.iter_mut().for_each(|s| s.regrade = true);
         }
     }
 
-    fn grade_target(&self, clip: &Clip, split: BeforeAfter, skin_view: bool) -> grade::Target {
-        let (w, h) = self.orient.size(clip.size);
+    fn grade_target(s: &Slot, clip: &Clip, split: BeforeAfter, skin_view: bool) -> grade::Target {
+        let (w, h) = s.orient.size(clip.size);
         grade::Target {
-            frame: self.frame,
+            frame: s.frame,
             hdr: clip.hdr,
-            orient_inv: self.orient.inverse_code(),
+            orient_inv: s.orient.inverse_code(),
             aspect: w as f32 / h as f32,
             split,
             skin_view,
         }
     }
 
-    /// Records the grade of the current clip's scene texture into its out texture.
-    fn encode_clip_grade(&mut self, enc: &mut wgpu::CommandEncoder) {
-        let Some(clip) = &self.clip else { return };
-        let t = self.grade_target(clip, self.bypass, self.skin_view);
+    /// Records the grade of slot `i`'s scene texture into its out texture.
+    fn encode_clip_grade(&mut self, i: usize, enc: &mut wgpu::CommandEncoder) {
+        let s = &self.slots[i];
+        let Some(clip) = &s.clip else { return };
+        let t = Self::grade_target(s, clip, self.bypass, self.skin_view);
         let (scene, out) = (Self::view(&clip.scene), clip.out.clone());
-        let g = self.grade.clone();
+        let g = s.grade.clone();
         let timer = self.timer.as_ref().map(|t| t.queries.clone());
         self.encode_grade(enc, &g, &t, &scene, &out, timer.as_ref());
         if let Some(t) = &mut self.timer {
@@ -826,7 +994,13 @@ impl Renderer {
             enc.copy_buffer_to_buffer(&t.resolve, 0, &t.read, 0, 16);
             t.pending = true;
         }
-        self.regrade = false;
+        self.slots[i].regrade = false;
+    }
+
+    /// Slot 0's clip frame (thumbnails, auto fix, scopes).
+    fn first(&self) -> Option<(&Slot, &Clip)> {
+        let s = self.slots.first()?;
+        Some((s, s.clip.as_ref()?))
     }
 
     /// GPU time of the last clip grade (glow pyramid + fused pass) in ms, when the device has
@@ -1032,16 +1206,16 @@ impl Renderer {
         grades: &[ResolvedGrade],
         size: (u32, u32),
     ) -> Result<Vec<Vec<u8>>> {
-        let clip = self
-            .clip
-            .as_ref()
+        let (slot, clip) = self
+            .first()
             .ok_or_else(|| RenderError("no clip frame to thumbnail".into()))?;
+        let orient = slot.orient;
         let (w, h) = (size.0.max(1), size.1.max(1));
-        let shown = self.orient.size(clip.size);
+        let shown = orient.size(clip.size);
         let s = (w as f32 / shown.0 as f32).min(h as f32 / shown.1 as f32);
         let small = |v: u32| ((v as f32 * s).round() as u32).max(1);
         let gsize = (small(clip.size.0), small(clip.size.1));
-        let t = self.grade_target(clip, BeforeAfter::Off, false);
+        let t = Self::grade_target(slot, clip, BeforeAfter::Off, false);
         let scene = Self::view(&clip.scene);
         let device = self.gpu.device.clone();
         let graded = texture(
@@ -1070,8 +1244,8 @@ impl Renderer {
             mapped_at_creation: false,
         });
         let pipe = self.out_pipe(format);
-        let rect = fit_rect(self.orient.size(gsize), (w, h), Fit::Contain);
-        let bind = self.quad_bind(&pipe, &graded_view, &orient::clip_quad(rect, self.orient));
+        let rect = fit_rect(orient.size(gsize), (w, h), Fit::Contain);
+        let bind = self.quad_bind(&pipe, &graded_view, &orient::clip_quad(rect, orient));
         let mut enc = device.create_command_encoder(&Default::default());
         for (i, g) in grades.iter().enumerate() {
             self.encode_grade(&mut enc, g, &t, &scene, &graded, None);
@@ -1111,9 +1285,8 @@ impl Renderer {
     /// Auto Fix (R06 §4.2) of the current clip frame: its scene-linear picture box-downsampled to
     /// 256x144 on the GPU, read back and run through [`auto_fix`].
     pub fn auto_fix(&mut self) -> Result<Fix> {
-        let clip = self
-            .clip
-            .as_ref()
+        let (_, clip) = self
+            .first()
             .ok_or_else(|| RenderError("no clip frame to fix".into()))?;
         let small = texture(
             &self.gpu.device,
@@ -1146,18 +1319,65 @@ impl Renderer {
         Ok(auto_fix(&self.read_f16(&small)?))
     }
 
-    /// Show no clip (black canvas under the titles) until the next [`upload`](Self::upload).
+    /// Show no clip in slot 0 (black canvas under the titles) until the next upload.
     pub fn clear_clip(&mut self) {
-        self.show_clip = false;
+        self.clear_slot(0);
     }
 
-    /// Composite the canvas: black, the current clip fitted, then `titles` (positions in canvas
+    /// Slot `slot` draws nothing until its next [`upload_to`](Self::upload_to).
+    pub fn clear_slot(&mut self, slot: usize) {
+        if let Some(s) = self.slots.get_mut(slot) {
+            s.show = false;
+        }
+    }
+
+    /// Composite the canvas: black, slot 0's clip fitted, then `titles` (positions in canvas
     /// units, sizes in project pixels times `title_scale`).
     pub fn compose(&mut self, size: (u32, u32), titles: &[&TitleClip], title_scale: f32) {
+        let mut layers = vec![Draw::Clip {
+            slot: 0,
+            xf: Xf::IDENTITY,
+            opacity: 1.0,
+        }];
+        layers.extend(titles.iter().map(|title| Draw::Title {
+            title,
+            xf: Xf::IDENTITY,
+            opacity: 1.0,
+        }));
+        self.compose_layers(size, &layers, title_scale);
+    }
+
+    /// The quad uniform of slot `slot`'s graded picture: fitted, placed, faded. `None` when the
+    /// slot shows nothing.
+    fn clip_quad(
+        &self,
+        slot: usize,
+        size: (u32, u32),
+        xf: Xf,
+        opacity: f32,
+    ) -> Option<(wgpu::TextureView, Vec<u8>)> {
+        let s = self.slots.get(slot).filter(|s| s.show && opacity > 0.0)?;
+        let c = s.clip.as_ref()?;
+        let rect = fit_rect(s.orient.size(c.size), size, self.fit);
+        let mut u = orient::clip_quad(rect, s.orient);
+        place(&mut u, rect, size, xf);
+        fade(&mut u, opacity);
+        Some((Self::view(&c.out), u))
+    }
+
+    /// Composite the canvas: black, then `layers` bottom to top in linear light (clips and
+    /// transitions from their graded slots, titles ungraded; title sizes in project pixels times
+    /// `title_scale`).
+    pub fn compose_layers(&mut self, size: (u32, u32), layers: &[Draw], title_scale: f32) {
         let device = self.gpu.device.clone();
-        if self.regrade && self.clip.is_some() {
+        let stale: Vec<usize> = (0..self.slots.len())
+            .filter(|&i| self.slots[i].regrade && self.slots[i].clip.is_some())
+            .collect();
+        if !stale.is_empty() {
             let mut enc = device.create_command_encoder(&Default::default());
-            self.encode_clip_grade(&mut enc);
+            for i in stale {
+                self.encode_clip_grade(i, &mut enc);
+            }
             self.gpu.queue.submit([enc.finish()]);
         }
         if !self.canvas.as_ref().is_some_and(|c| {
@@ -1174,35 +1394,100 @@ impl Renderer {
                     | wgpu::TextureUsages::COPY_SRC,
             ));
         }
-        let mut quads: Vec<(wgpu::TextureView, Vec<u8>)> = Vec::new();
-        if self.show_clip
-            && let Some(c) = &self.clip
+        let transitions = layers
+            .iter()
+            .filter(|l| matches!(l, Draw::Transition { .. }))
+            .count();
+        if self.trans_tex.len() < transitions * 2
+            || self
+                .trans_tex
+                .first()
+                .is_some_and(|t| (t.width(), t.height()) != size)
         {
-            let rect = fit_rect(self.orient.size(c.size), size, self.fit);
-            quads.push((Self::view(&c.out), orient::clip_quad(rect, self.orient)));
+            self.trans_tex = (0..transitions * 2)
+                .map(|_| {
+                    texture(
+                        &device,
+                        "transition",
+                        size,
+                        CANVAS_FORMAT,
+                        wgpu::TextureUsages::RENDER_ATTACHMENT
+                            | wgpu::TextureUsages::TEXTURE_BINDING,
+                    )
+                })
+                .collect();
         }
-        for t in titles {
-            if let Some((tex, rect)) =
-                self.titles
-                    .get(&device, &self.gpu.queue, t, size, title_scale)
-            {
-                let [r, g, b, a] = t.style.color.map(|c| c as f32 / 255.0);
-                let lin = |c: f32| c.powf(2.4) * a;
-                quads.push((tex, quad_uniform(rect, [lin(r), lin(g), lin(b), a], 1)));
+        // (is a transition, bind group) per canvas draw, bottom to top.
+        let mut draws: Vec<(bool, wgpu::BindGroup)> = Vec::new();
+        let mut enc = device.create_command_encoder(&Default::default());
+        let mut scratch = self.trans_tex.chunks(2);
+        for l in layers {
+            match *l {
+                Draw::Clip { slot, xf, opacity } => {
+                    if let Some((view, u)) = self.clip_quad(slot, size, xf, opacity) {
+                        draws.push((false, self.quad_bind(&self.quad_pipe, &view, &u)));
+                    }
+                }
+                Draw::Transition {
+                    a,
+                    b,
+                    kind,
+                    progress,
+                } => {
+                    let pair = scratch.next().expect("scratch sized above");
+                    let views: Vec<_> = pair.iter().map(Self::view).collect();
+                    for (side, view) in [a, b].iter().zip(&views) {
+                        let quad =
+                            side.and_then(|(slot, xf, op)| self.clip_quad(slot, size, xf, op));
+                        let bind = quad.map(|(v, u)| self.quad_bind(&self.quad_pipe, &v, &u));
+                        let mut pass = begin(&mut enc, view, Some(wgpu::Color::TRANSPARENT));
+                        if let Some(bind) = &bind {
+                            pass.set_pipeline(&self.quad_pipe);
+                            pass.set_bind_group(0, bind, &[]);
+                            pass.draw(0..6, 0..1);
+                        }
+                    }
+                    let mut u = words(&[transition_code(kind)]);
+                    u.extend(floats(&[progress.clamp(0.0, 1.0), WIPE_SOFT, 0.0]));
+                    let ubuf = uniform(&device, &u);
+                    let bind = self.bind(
+                        &self.trans_pipe,
+                        &[
+                            wgpu::BindingResource::TextureView(&views[0]),
+                            wgpu::BindingResource::TextureView(&views[1]),
+                            ubuf.as_entire_binding(),
+                        ],
+                    );
+                    draws.push((true, bind));
+                }
+                Draw::Title { title, xf, opacity } => {
+                    if let Some((tex, rect)) =
+                        self.titles
+                            .get(&device, &self.gpu.queue, title, size, title_scale)
+                    {
+                        let [r, g, b, a] = title.style.color.map(|c| c as f32 / 255.0);
+                        let lin = |c: f32| c.powf(2.4) * a;
+                        let mut u = quad_uniform(rect, [lin(r), lin(g), lin(b), a], 1);
+                        place(&mut u, rect, size, xf);
+                        fade(&mut u, opacity);
+                        draws.push((false, self.quad_bind(&self.quad_pipe, &tex, &u)));
+                    }
+                }
             }
         }
-        let binds: Vec<wgpu::BindGroup> = quads
-            .iter()
-            .map(|(view, u)| self.quad_bind(&self.quad_pipe, view, u))
-            .collect();
         let canvas = Self::view(self.canvas.as_ref().expect("canvas set above"));
-        let mut enc = device.create_command_encoder(&Default::default());
         {
             let mut pass = begin(&mut enc, &canvas, Some(wgpu::Color::BLACK));
-            pass.set_pipeline(&self.quad_pipe);
-            for b in &binds {
-                pass.set_bind_group(0, b, &[]);
-                pass.draw(0..6, 0..1);
+            for (trans, b) in &draws {
+                if *trans {
+                    pass.set_pipeline(&self.trans_pipe);
+                    pass.set_bind_group(0, b, &[]);
+                    pass.draw(0..3, 0..1);
+                } else {
+                    pass.set_pipeline(&self.quad_pipe);
+                    pass.set_bind_group(0, b, &[]);
+                    pass.draw(0..6, 0..1);
+                }
             }
         }
         self.gpu.queue.submit([enc.finish()]);
@@ -1355,9 +1640,8 @@ impl Renderer {
     /// The current clip frame after the input transform: scene-linear Rec.709 RGBA f32, straight
     /// alpha, at source size (tests, scopes).
     pub fn read_scene(&mut self) -> Result<Vec<f32>> {
-        let clip = self
-            .clip
-            .as_ref()
+        let (_, clip) = self
+            .first()
             .ok_or_else(|| RenderError("no clip frame".into()))?;
         self.read_f16(&clip.scene)
     }
@@ -1576,6 +1860,29 @@ mod tests {
         assert!((r[3] - 1.0).abs() < 1e-6 && r[2] < 0.33);
         let r = fit_rect((1080, 1920), (1920, 1080), Fit::Cover);
         assert!((r[2] - 1.0).abs() < 1e-6 && r[3] > 3.0);
+    }
+
+    #[test]
+    fn transition_reference_ends_and_wipe_direction() {
+        use TransitionKind as K;
+        let (a, b) = ([0.2, 0.4, 0.6, 1.0], [0.9, 0.1, 0.3, 1.0]);
+        for k in [
+            K::Dissolve,
+            K::DipBlack,
+            K::DipWhite,
+            K::WipeLeft,
+            K::WipeRight,
+        ] {
+            for u in [0.0, 0.5, 1.0] {
+                assert_eq!(transition_pixel(k, 0.0, a, b, u), a, "{k:?}");
+                assert_eq!(transition_pixel(k, 1.0, a, b, u), b, "{k:?}");
+            }
+        }
+        assert_eq!(transition_pixel(K::DipWhite, 0.5, a, b, 0.5), [1.0; 4]);
+        // From the left: the left edge is already incoming at half way, the right is not.
+        assert_eq!(transition_pixel(K::WipeLeft, 0.5, a, b, 0.1), b);
+        assert_eq!(transition_pixel(K::WipeLeft, 0.5, a, b, 0.9), a);
+        assert_eq!(transition_pixel(K::WipeRight, 0.5, a, b, 0.9), b);
     }
 
     #[test]
