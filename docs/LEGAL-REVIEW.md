@@ -13,8 +13,8 @@ Run before every public release (GitHub Release or Store submission). Engineerin
 ## 2. FFmpeg LGPL compliance ([ffmpeg.org/legal](https://ffmpeg.org/legal.html), [R04 §7](research/04-windows-media-legal.md))
 - [ ] Our own build, no `--enable-gpl`/`--enable-nonfree`; software h264/hevc/aac disabled (A-LEGAL-01).
 - [ ] Shared DLLs, original names, beside the exe.
-- [ ] `COPYING.LGPLv2.1` + bundled lib licences (dav1d BSD-2, zlib; both in the build's `LICENSE.txt`) in the package and in `THIRD_PARTY_NOTICES.md`.
-- [ ] Exact corresponding source (`third_party/ffmpeg-lgpl-src/`: FFmpeg, dav1d, zlib tarballs + `build-ffmpeg.sh` + `CONFIGURE.txt`; no patches) attached to the same GitHub Release.
+- [ ] `COPYING.LGPLv2.1` + bundled lib licences (dav1d BSD-2, zlib, SVT-AV1 BSD-3-Clause-Clear + AOMedia Patent License 1.0, libopus BSD-3; all in the build's `LICENSE.txt`, the AOM patent licence also as `licences/FFmpeg/SVT-AV1-PATENTS.txt`) in the package and in `THIRD_PARTY_NOTICES.md`.
+- [ ] Exact corresponding source (`third_party/ffmpeg-lgpl-src/`: FFmpeg, dav1d, zlib, SVT-AV1, libopus tarballs + `build-ffmpeg.sh` + `CONFIGURE.txt`; no patches) attached to the same GitHub Release.
 - [ ] `BUILD-FFMPEG.txt` (configure line, toolchain, versions) shipped.
 - [ ] About box credits FFmpeg under LGPLv2.1 with links (D13). Spelled "FFmpeg".
 - [ ] Licence terms / Store terms say FFmpeg is LGPLv2.1, not ours, and don't forbid reverse engineering of it.
@@ -22,12 +22,19 @@ Run before every public release (GitHub Release or Store submission). Engineerin
 - [ ] Repeat on every FFmpeg bump.
 - **Status (2026-11-27):** our own LGPLv2.1 build exists: `packaging/build-ffmpeg.sh` (WSL2, mingw-w64) → `third_party/ffmpeg-lgpl/`, FFmpeg 8.1.3 + dav1d 1.5.5 (BSD-2) + zlib 1.3.1 static, allow-list config with no h264/hevc/aac codecs/parsers/hwaccels and no network (`packaging/ffmpeg-build.md`). A-LEGAL-01 passes on it. `cargo xtask package` bundles it when present (falls back to the dev BtbN LGPLv3 build with a warning; never publish that MSIX). Source archive for the Release: `third_party/ffmpeg-lgpl-src/`.
 - **Status (2026-11-28):** portable ZIP + `README-PORTABLE.txt` added; About links (ffmpeg.org, LGPL text, releases, notices) and credits links now open in the default browser: the shell allow-lists https prefixes (`EXTERNAL` in `src-tauri/src/main.rs`) and drops every other new window or off-app navigation (no opener plugin, no capability change). Credits card names the logo artist (Portus Workstation).
+- **Status (2026-11-29, M3 S5):** build adds SVT-AV1 4.3.0 (BSD-3-Clause-Clear + AOMedia Patent License 1.0) and libopus 1.6.1 (BSD-3-Clause), static inside the LGPLv2.1 DLLs, encoders `libsvtav1`/`libopus` and filter `atempo`; still no gpl/version3/nonfree and no h264/hevc/aac. A-LEGAL-01 now also checks `-encoders` against an allow-list.
+
+| Component | Licence | Patent terms | Shipped as | Notice |
+|---|---|---|---|---|
+| SVT-AV1 4.3.0 | BSD-3-Clause-Clear (grants no patent rights itself) | AOMedia Patent License 1.0: royalty-free, defensive termination; third-party pool claims (Sisvel, Access Advance exploration) unproven, residual risk as D3 | static in `avcodec-62.dll` | `LICENSE.txt`, `SVT-AV1-PATENTS.txt`, THIRD_PARTY_NOTICES |
+| libopus 1.6.1 | BSD-3-Clause | royalty-free grants from Xiph, Broadcom, Microsoft ([opus-codec.org/license](https://opus-codec.org/license/)); some RAND disclosures | static in `avcodec-62.dll` | `LICENSE.txt`, THIRD_PARTY_NOTICES |
+
 - Package layout: `licences/FFmpeg/LICENSE.txt` (the build's own licence text) and `licences/FFmpeg/BUILD-FFMPEG.txt` (`-buildconf` + pin + source links) are written by `cargo xtask package`.
 
 ## 3. Codec patents ([R04 §3](research/04-windows-media-legal.md))
 - [ ] H.264, HEVC, AAC encode/decode only via Windows Media Foundation (D3). Our binaries contain no implementation of them.
 - [ ] HEVC: detect the Store extension and link to it; never bundled.
-- [ ] Royalty-free export path (AV1 + Opus) works.
+- [ ] Royalty-free export path (AV1 + Opus) works. (2026-11-29: SVT-AV1 + libopus in the helper, presets `youtube-av1-1080p` / `master-av1`, `crates/editelier-export/tests/ffmpeg_export.rs`.)
 - [ ] **Open:** ProRes / DNx decode patent status verified before enabling.
 - Stance: relying on OS codecs is industry practice (Firefox precedent), not a written safe harbour. Revisit with counsel if the app ever turns commercial.
 

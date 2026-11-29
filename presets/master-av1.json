@@ -1,0 +1,20 @@
+{
+  "id": "master-av1",
+  "name": "High quality master AV1 (royalty-free)",
+  "width": 1920,
+  "height": 1080,
+  "fps_num": 30,
+  "fps_den": 1,
+  "video": {
+    "codec": "av1",
+    "rate_control": { "mode": "crf", "crf": 24 },
+    "gop_seconds": 1.0,
+    "b_frames": 0,
+    "speed": 8
+  },
+  "audio": { "bitrate_kbps": 192 },
+  "loudness": null,
+  "source_url": "https://trac.ffmpeg.org/wiki/Encode/AV1",
+  "verified_on": "2026-11-29",
+  "notes": "The 'High' AV1 preset (A-QUAL-01 thresholds): SVT-AV1 CRF 24 preset 8 (presets 0-13, higher = faster, per the FFmpeg AV1 wiki) + libopus 192 kbps 48 kHz stereo in MP4. Caller overrides size and fps to the sequence. No loudness change by default."
+}

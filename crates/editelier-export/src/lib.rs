@@ -2,13 +2,15 @@
 //!
 //! H.264/HEVC + AAC are encoded **only** through Windows Media Foundation (OS-licensed
 //! codecs, D3). Types, presets and loudness are platform-free; the encoder lives in
-//! [`win`] behind `cfg(windows)`.
+//! [`win`] behind `cfg(windows)`. Royalty-free AV1 + Opus goes through the LGPL FFmpeg
+//! helper process ([`ffmpeg`], SVT-AV1 + libopus, D26).
 
 use serde::Deserialize;
 use std::fmt;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
+pub mod ffmpeg;
 pub mod loudness;
 pub mod mp4;
 #[cfg(windows)]
@@ -23,6 +25,8 @@ pub const AUDIO_CHANNELS: u32 = 2;
 pub enum VideoCodec {
     H264,
     Hevc,
+    /// SVT-AV1 in the FFmpeg helper (no AV1 encoder MFT on the reference laptop).
+    Av1,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Deserialize)]
@@ -43,6 +47,10 @@ pub enum RateControl {
     ConstQp {
         qp: u32,
     },
+    /// SVT-AV1 constant rate factor 1..=63 (lower = better).
+    Crf {
+        crf: u32,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Deserialize)]
@@ -52,12 +60,15 @@ pub struct VideoSettings {
     /// Closed GOP length; must be in (0, 2] s.
     pub gop_seconds: f64,
     pub b_frames: u32,
+    /// SVT-AV1 preset 0..=13 (higher = faster); AV1 only.
+    #[serde(default)]
+    pub speed: Option<u32>,
 }
 
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 pub struct AudioSettings {
-    /// Requested AAC bitrate. MF's AAC encoder supports 96/128/160/192 kbps; the
-    /// highest supported value not above this is used.
+    /// Requested bitrate. AAC: MF's encoder supports 96/128/160/192 kbps; the highest
+    /// supported value not above this is used. Opus (AV1 presets): used as is.
     pub bitrate_kbps: u32,
 }
 
@@ -99,6 +110,8 @@ const BUILTIN: &[&str] = &[
     include_str!("../../../presets/master-1080p.json"),
     include_str!("../../../presets/master-4k.json"),
     include_str!("../../../presets/test-near-lossless.json"),
+    include_str!("../../../presets/youtube-av1-1080p.json"),
+    include_str!("../../../presets/master-av1.json"),
 ];
 
 impl Preset {
@@ -154,7 +167,17 @@ impl Preset {
                 return bad("quality must be 1..=100");
             }
             RateControl::ConstQp { qp } if qp > 51 => return bad("qp must be 0..=51"),
+            RateControl::Crf { crf } if !(1..=63).contains(&crf) => {
+                return bad("crf must be 1..=63");
+            }
             _ => {}
+        }
+        let av1 = self.video.codec == VideoCodec::Av1;
+        if av1 != matches!(self.video.rate_control, RateControl::Crf { .. }) {
+            return bad("crf rate control is for AV1 only, and AV1 needs it");
+        }
+        if self.video.speed.is_some_and(|s| !av1 || s > 13) {
+            return bad("speed is for AV1 only, 0..=13");
         }
         if self.source_url.is_empty() || self.verified_on.is_empty() {
             return bad("source_url and verified_on are required");
@@ -255,6 +278,8 @@ pub enum ExportError {
     InvalidInput(String),
     Unsupported(String),
     Media(String),
+    /// The FFmpeg helper process failed (its last error line).
+    Helper(String),
     Io(std::io::Error),
     Cancelled,
 }
@@ -265,6 +290,7 @@ impl fmt::Display for ExportError {
             ExportError::InvalidInput(m) => write!(f, "invalid input: {m}"),
             ExportError::Unsupported(m) => write!(f, "unsupported: {m}"),
             ExportError::Media(m) => write!(f, "media foundation: {m}"),
+            ExportError::Helper(m) => write!(f, "ffmpeg: {m}"),
             ExportError::Io(e) => write!(f, "io: {e}"),
             ExportError::Cancelled => write!(f, "export cancelled"),
         }

@@ -8,6 +8,7 @@ mod api;
 mod commands;
 mod engine;
 mod export;
+mod export_ffmpeg;
 mod library;
 mod measure;
 mod mix;

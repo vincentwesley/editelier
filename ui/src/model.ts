@@ -63,4 +63,6 @@ export const PRESETS: Record<PresetId, { label: string; summary: string; aspect:
   "instagram-reel": { label: "Instagram Reel", summary: "1080×1920 vertical, H.264 + AAC", aspect: "9:16" },
   "instagram-45": { label: "Instagram 4:5", summary: "1080×1350 portrait, H.264 + AAC", aspect: "4:5" },
   master: { label: "Master file", summary: "Project size and frame rate, highest quality", aspect: null },
+  "youtube-av1": { label: "YouTube 1080p AV1", summary: "1920×1080, AV1 + Opus, royalty-free, slower", aspect: "16:9" },
+  "master-av1": { label: "Master file AV1", summary: "Project size, AV1 + Opus, royalty-free, slower", aspect: null },
 };
