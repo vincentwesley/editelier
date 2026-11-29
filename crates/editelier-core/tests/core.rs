@@ -217,16 +217,12 @@ fn undo_all_and_redo_all_are_byte_exact() {
                 .map_or(999, |c| c.id)
         };
         let title_id = |r: &mut Rng| {
-            p.timeline
-                .titles
-                .get(r.next(p.timeline.titles.len() as u64) as usize)
-                .map_or(999, |c| c.id)
+            let v = p.titles();
+            v.get(r.next(v.len() as u64) as usize).map_or(999, |c| c.id)
         };
         let music_id = |r: &mut Rng| {
-            p.timeline
-                .music
-                .get(r.next(p.timeline.music.len() as u64) as usize)
-                .map_or(999, |c| c.id)
+            let v = p.music();
+            v.get(r.next(v.len() as u64) as usize).map_or(999, |c| c.id)
         };
         let t = |r: &mut Rng| frames(r.next(2000) as i64);
         let cmd = match rng.next(15) {
@@ -394,20 +390,33 @@ fn layers_map_to_source_time() {
         Layer::Video {
             clip: p.timeline.main[0].id,
             media: 1,
-            source_time: frames(15)
+            source_time: frames(15),
+            xf: Xf::IDENTITY,
+            opacity: 1.0,
         }
     );
-    assert!(matches!(layers[1], Layer::Title(t) if t.id == title));
-    assert_eq!(
+    assert!(matches!(&layers[1], Layer::Title { title: t, .. } if t.id == title));
+    // Main clip sound, then the music at -3 dB, half way up its fade-in.
+    assert!(matches!(
         layers[2],
-        Layer::Music {
-            clip: music,
-            media: 3,
-            source_time: frames(5),
-            gain_db: -3.0,
-            fade: 0.5
+        Layer::Audio {
+            strip: None,
+            gain: 1.0,
+            ..
         }
-    );
+    ));
+    let Layer::Audio {
+        clip,
+        media,
+        source_time,
+        gain,
+        ..
+    } = layers[3]
+    else {
+        panic!("music layer")
+    };
+    assert_eq!((clip, media, source_time), (music, 3, frames(5)));
+    assert!((gain - 0.5 * 10f32.powf(-3.0 / 20.0)).abs() < 1e-6);
 
     // VFR media gets the raw source time (the media layer picks the latest frame <= it).
     let layers = p.layers_at(frames(31));
@@ -416,10 +425,16 @@ fn layers_map_to_source_time() {
         Layer::Video {
             clip: p.timeline.main[1].id,
             media: 2,
-            source_time: frames(1)
+            source_time: frames(1),
+            xf: Xf::IDENTITY,
+            opacity: 1.0,
         }
     );
-    assert_eq!(layers.len(), 2, "title ended at frame 15");
+    assert_eq!(
+        layers.len(),
+        3,
+        "title ended at frame 15; main sound + music"
+    );
     assert!(p.layers_at(frames(60)).is_empty());
     assert_eq!(p.duration(), frames(60));
 }
@@ -526,7 +541,7 @@ fn commands_and_projects_round_trip_through_json() {
     })
     .unwrap();
     let json = to_json(s.project());
-    assert!(json.contains("\"version\": 2"));
+    assert!(json.contains("\"version\": 3"));
     let back = from_json(&json).unwrap();
     assert_eq!(back, **s.project());
     assert_eq!(to_json(&back), json);
@@ -535,11 +550,11 @@ fn commands_and_projects_round_trip_through_json() {
 #[test]
 fn project_load_rejects_future_and_broken_files() {
     let json = to_json(&Project::new(Settings::default()));
-    let future = json.replace("\"version\": 2", "\"version\": 3");
+    let future = json.replace("\"version\": 3", "\"version\": 4");
     assert_eq!(
         from_json(&future),
         Err(Error::UnsupportedVersion {
-            found: 3,
+            found: 4,
             supported: FORMAT_VERSION
         })
     );
@@ -547,10 +562,10 @@ fn project_load_rejects_future_and_broken_files() {
         from_json(&future)
             .unwrap_err()
             .to_string()
-            .contains("version 3")
+            .contains("version 4")
     );
     assert!(matches!(
-        from_json(&json.replace("\"version\": 2,", "")),
+        from_json(&json.replace("\"version\": 3,", "")),
         Err(Error::Json(_))
     ));
     assert!(matches!(from_json("not json"), Err(Error::Json(_))));
@@ -581,7 +596,7 @@ fn split_title_and_music_rename_and_canvas() {
         })
         .unwrap()
         .unwrap();
-    let titles = &s.project().timeline.titles;
+    let titles = s.project().titles();
     assert_eq!(
         (titles[0].start, titles[0].duration),
         (frames(10), frames(15))
@@ -619,7 +634,7 @@ fn split_title_and_music_rename_and_canvas() {
         at: frames(130),
     })
     .unwrap();
-    let music = &s.project().timeline.music;
+    let music = s.project().music();
     assert_eq!(
         (music[0].source_out, music[0].fade_in, music[0].fade_out),
         (frames(100), frames(20), Tick::ZERO)
@@ -671,7 +686,7 @@ const V1_FILE: &str = r#"{
 }"#;
 
 #[test]
-fn v1_projects_load_with_neutral_grades_and_resave_as_v2() {
+fn v1_projects_load_with_neutral_grades_and_resave_as_v3() {
     let p = from_json(V1_FILE).unwrap();
     assert_eq!(p.timeline.main[0].grade, Grade::default());
     assert_eq!(p.timeline.project_grade, None);
@@ -680,7 +695,7 @@ fn v1_projects_load_with_neutral_grades_and_resave_as_v2() {
     assert_eq!((r.look, r.film), (LookParams::default(), Film::default()));
     assert_eq!(p.resolved_grade(99, lib), None);
     let json = to_json(&p);
-    assert!(json.contains("\"version\": 2") && json.contains("\"skin_protect\": 0.7"));
+    assert!(json.contains("\"version\": 3") && json.contains("\"skin_protect\": 0.7"));
     assert_eq!(from_json(&json).unwrap(), p);
 }
 

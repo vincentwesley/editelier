@@ -1,13 +1,15 @@
 //! Editelier's platform-free editing core: tick time, the project model, edit commands shared by
 //! UI, CLI and agent, copy-on-write undo, render queries and project JSON. No OS, GPU or IO here.
 
+mod anim;
 mod command;
 mod file;
 mod grade;
 mod model;
 mod session;
 
-pub use command::Command;
+pub use anim::*;
+pub use command::{Command, Edge, NewItem};
 pub use craft_time::{FrameRate, TICKS_PER_SECOND, Tick, TimeRange};
 pub use file::{FORMAT_VERSION, from_json, to_json};
 pub use grade::*;
@@ -19,7 +21,7 @@ use std::fmt;
 /// Why a command or a project load was refused. Messages are safe to show users.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Error {
-    /// No clip, title, music clip or media item has this id.
+    /// No clip, title, item, track or media item has this id.
     NotFound(Id),
     /// The command's parameters can't be applied to the current project.
     Invalid(&'static str),
