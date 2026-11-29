@@ -38,6 +38,7 @@ fn subtype(codec: VideoCodec) -> GUID {
     match codec {
         VideoCodec::H264 => MFVideoFormat_H264,
         VideoCodec::Hevc => MFVideoFormat_HEVC,
+        VideoCodec::Av1 => MFVideoFormat_AV1,
     }
 }
 
@@ -322,6 +323,7 @@ fn encoder_params(p: &Preset, hardware: bool) -> Result<IMFAttributes> {
                 a.SetUINT32(&CODECAPI_AVEncVideoMinQP, qp)?;
                 a.SetUINT32(&CODECAPI_AVEncVideoMaxQP, qp)?;
             }
+            RateControl::Crf { .. } => {} // AV1 only, rejected in Exporter::new
         }
         a.SetUINT32(&CODECAPI_AVEncMPVGOPSize, p.gop_frames())?;
         a.SetUINT32(&CODECAPI_AVEncMPVGOPOpen, 0)?;
@@ -337,6 +339,11 @@ fn encoder_params(p: &Preset, hardware: bool) -> Result<IMFAttributes> {
 impl Exporter {
     pub fn new(path: &Path, preset: &Preset, opts: ExportOptions) -> Result<Self> {
         preset.validate()?;
+        if preset.video.codec == VideoCodec::Av1 {
+            return Err(ExportError::Unsupported(
+                "AV1 exports go through the FFmpeg helper (editelier_export::ffmpeg)".into(),
+            ));
+        }
         let encoder = match opts.encoder {
             Some(e) => e,
             None => enumerate_encoders(preset.video.codec)?
@@ -408,6 +415,7 @@ impl Exporter {
             let profile = match p.video.codec {
                 VideoCodec::H264 => eAVEncH264VProfile_High.0 as u32,
                 VideoCodec::Hevc => eAVEncH265VProfile_Main_420_8.0 as u32,
+                VideoCodec::Av1 => 0, // rejected in Exporter::new
             };
             out.SetUINT32(&MF_MT_MPEG2_PROFILE, profile)?;
             self.video = writer.AddStream(&out)?;

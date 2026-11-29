@@ -13,7 +13,12 @@ DAV1D_VER=1.5.5   # BSD-2-Clause, AV1 decode
 DAV1D_SHA=ca96b1d0ba3f01f55de7231d775892b64994ba061aaeeaaa4f662a390b3abf9e
 ZLIB_VER=1.3.1    # zlib licence, PNG
 ZLIB_SHA=9a93b2b7dfdac77ceba5a558a580e74667dd6fede4585b91eefb60f03b72df23
-PKGS="gcc libc6-dev gcc-mingw-w64-x86-64-win32 binutils-mingw-w64-x86-64 mingw-w64-x86-64-dev nasm meson ninja-build pkg-config make xz-utils curl ca-certificates"
+SVTAV1_VER=4.3.0  # BSD-3-Clause-Clear + AOMedia Patent License 1.0, AV1 encode
+SVTAV1_SHA=95ce8fc2381ba707e65ac8b9b2e165915bfbe9cd4d2f7b0f58d64ce31bd98f6d
+OPUS_VER=1.6.1    # BSD-3-Clause, Opus encode
+OPUS_SHA=6ffcb593207be92584df15b32466ed64bbec99109f007c82205f0194572411a1
+PKGS="gcc libc6-dev gcc-mingw-w64-x86-64-win32 g++-mingw-w64-x86-64-win32 binutils-mingw-w64-x86-64 mingw-w64-x86-64-dev nasm meson ninja-build cmake pkg-config make xz-utils curl ca-certificates"
+JOBS="${JOBS:-$(nproc)}"
 
 repo="$(cd "$(dirname "$0")/.." && pwd)"
 self="$repo/packaging/build-ffmpeg.sh"
@@ -44,6 +49,8 @@ fetch() { # url sha
 fetch "https://ffmpeg.org/releases/ffmpeg-$FFMPEG_VER.tar.xz" "$FFMPEG_SHA"
 fetch "https://downloads.videolan.org/pub/videolan/dav1d/$DAV1D_VER/dav1d-$DAV1D_VER.tar.xz" "$DAV1D_SHA"
 fetch "https://github.com/madler/zlib/releases/download/v$ZLIB_VER/zlib-$ZLIB_VER.tar.gz" "$ZLIB_SHA"
+fetch "https://gitlab.com/AOMediaCodec/SVT-AV1/-/archive/v$SVTAV1_VER/SVT-AV1-v$SVTAV1_VER.tar.gz" "$SVTAV1_SHA"
+fetch "https://downloads.xiph.org/releases/opus/opus-$OPUS_VER.tar.gz" "$OPUS_SHA"
 rm -rf "$work/build" "$pfx" && mkdir -p "$work/build" "$pfx"
 cd "$work/build"
 for f in "$work"/dl/*; do tar xf "$f"; done
@@ -70,6 +77,18 @@ meson setup "dav1d-$DAV1D_VER/b" "dav1d-$DAV1D_VER" --cross-file cross.txt --pre
   --libdir=lib --buildtype=release --default-library=static -Denable_tools=false -Denable_tests=false >/dev/null
 ninja -C "dav1d-$DAV1D_VER/b" install >/dev/null
 
+# SVT-AV1 (static, encoder only; no LTO so the objects link into avcodec)
+cmake -S "SVT-AV1-v$SVTAV1_VER" -B "SVT-AV1-v$SVTAV1_VER/b" -G Ninja -DCMAKE_SYSTEM_NAME=Windows \
+  -DCMAKE_SYSTEM_PROCESSOR=x86_64 -DCMAKE_C_COMPILER="$cc" -DCMAKE_CXX_COMPILER="$host-g++-win32" \
+  -DCMAKE_RC_COMPILER="$host-windres" -DCMAKE_ASM_NASM_COMPILER=nasm -DCMAKE_BUILD_TYPE=Release \
+  -DCMAKE_INSTALL_PREFIX="$pfx" -DCMAKE_INSTALL_LIBDIR=lib -DBUILD_SHARED_LIBS=OFF -DBUILD_APPS=OFF \
+  -DBUILD_TESTING=OFF -DSVT_AV1_LTO=OFF -DEXCLUDE_HASH=ON -DREPRODUCIBLE_BUILDS=ON >/dev/null
+ninja -C "SVT-AV1-v$SVTAV1_VER/b" -j"$JOBS" install >/dev/null
+
+# libopus (static)
+(cd "opus-$OPUS_VER" && ./configure --host="$host" CC="$cc" --prefix="$pfx" --disable-shared \
+  --enable-static --disable-doc --disable-extra-programs >/dev/null && make -j"$JOBS" install >/dev/null)
+
 # FFmpeg: allow-list build. No gpl/version3/nonfree; no h264/hevc/aac software codecs, parsers or
 # hwaccels (Media Foundation handles those, D3); no network. Keep in sync with packaging/ffmpeg-build.md.
 CONFIGURE=(
@@ -78,18 +97,18 @@ CONFIGURE=(
   --extra-cflags="-I$pfx/include" --extra-ldflags="-L$pfx/lib -static-libgcc"
   --enable-shared --disable-static --disable-debug --disable-doc
   --disable-ffplay --disable-avdevice --disable-network --disable-autodetect --disable-everything
-  --enable-w32threads --enable-zlib --enable-libdav1d
+  --enable-w32threads --enable-zlib --enable-libdav1d --enable-libsvtav1 --enable-libopus
   --enable-protocol=file,pipe
   --enable-demuxer=mov,matroska,wav,w64,ogg,flac,mp3,aac,mpegts,avi,image2,png_pipe,jpeg_pipe,rawvideo,pcm_f32le,pcm_s16le
   --enable-muxer=mov,mp4,matroska,webm,wav,ogg,opus,flac,rawvideo,f32le,s16le,null,image2,framemd5
   --enable-decoder=libdav1d,ffv1,vp8,vp9,theora,opus,vorbis,flac,mp3,mp3float,png,mjpeg,rawvideo,'pcm_*'
-  --enable-encoder=ffv1,opus,flac,png,rawvideo,wrapped_avframe,'pcm_*'
+  --enable-encoder=ffv1,opus,libopus,libsvtav1,flac,png,rawvideo,wrapped_avframe,'pcm_*'
   --enable-parser=av1,vp8,vp9,opus,vorbis,flac,mpegaudio,png,mjpeg
-  --enable-filter=aresample,aformat,anull,null,format,scale,setpts,asetpts,trim,atrim,select,aselect,fps,volume,pad,crop,transpose,hflip,vflip
+  --enable-filter=aresample,aformat,anull,null,format,scale,setpts,asetpts,trim,atrim,select,aselect,fps,volume,pad,crop,transpose,hflip,vflip,atempo
 )
 cd "ffmpeg-$FFMPEG_VER"
 PKG_CONFIG_LIBDIR="$pfx/lib/pkgconfig" ./configure --prefix="$pfx/ffmpeg" "${CONFIGURE[@]}" | tail -3
-make -j"$(nproc)" install >"$work/make.log" 2>&1 || { tail -30 "$work/make.log"; exit 1; }
+make -j"$JOBS" install >"$work/make.log" 2>&1 || { tail -30 "$work/make.log"; exit 1; }
 cd ..
 
 rm -rf "$out" "$src_out" && mkdir -p "$out/bin" "$src_out"
@@ -100,9 +119,16 @@ cp "$pfx"/ffmpeg/bin/{ffmpeg,ffprobe}.exe "$pfx"/ffmpeg/bin/*.dll "$out/bin/"
   cat "dav1d-$DAV1D_VER/COPYING"
   printf '\n\n----- zlib %s (statically linked), zlib licence -----\n\n' "$ZLIB_VER"
   sed -n '/Copyright (C)/,/madler@alumni.caltech.edu/p' "zlib-$ZLIB_VER/zlib.h"
+  printf '\n\n----- SVT-AV1 %s (statically linked into avcodec), BSD-3-Clause-Clear -----\n\n' "$SVTAV1_VER"
+  cat "SVT-AV1-v$SVTAV1_VER/LICENSE.md"
+  printf '\n\n----- SVT-AV1 %s: Alliance for Open Media Patent License 1.0 -----\n\n' "$SVTAV1_VER"
+  cat "SVT-AV1-v$SVTAV1_VER/PATENTS.md"
+  printf '\n\n----- libopus %s (statically linked into avcodec), BSD-3-Clause -----\n\n' "$OPUS_VER"
+  cat "opus-$OPUS_VER/COPYING"
 } > "$out/LICENSE.txt"
-printf 'ffmpeg-%s LGPLv2.1 shared (packaging/build-ffmpeg.sh; dav1d %s, zlib %s; %s)\n' \
-  "$FFMPEG_VER" "$DAV1D_VER" "$ZLIB_VER" "$($cc --version | head -1)" > "$out/PINNED.txt"
+cp "SVT-AV1-v$SVTAV1_VER/PATENTS.md" "$out/SVT-AV1-PATENTS.txt"
+printf 'ffmpeg-%s LGPLv2.1 shared (packaging/build-ffmpeg.sh; dav1d %s, zlib %s, SVT-AV1 %s, libopus %s; %s)\n' \
+  "$FFMPEG_VER" "$DAV1D_VER" "$ZLIB_VER" "$SVTAV1_VER" "$OPUS_VER" "$($cc --version | head -1)" > "$out/PINNED.txt"
 cp "$work"/dl/* "$self" "$src_out/"
 grep 'define FFMPEG_CONFIGURATION' "ffmpeg-$FFMPEG_VER/config.h" > "$src_out/CONFIGURE.txt"
 

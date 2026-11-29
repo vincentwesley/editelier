@@ -1,16 +1,17 @@
 //! Export job: renders every output frame at constant frame rate from the original media (never
 //! proxies), mixes the audio once (optional loudness normalise to the preset target), and feeds
-//! the Media Foundation exporter (D3, D4, D6). Decode, render and encode are pipelined stages;
-//! frames stay on the GPU end to end where the hardware allows (A-PERF-03/04).
+//! the Media Foundation exporter, or the FFmpeg helper for AV1 + Opus (D3, D4, D6, D26). Decode,
+//! render and encode are pipelined stages; frames stay on the GPU end to end where the hardware
+//! allows (A-PERF-03/04).
 
 use crate::api::{ApiError, ApiResult};
 use crate::engine::{Composer, Shown, decode_pics};
+use crate::export_ffmpeg::{self, Sink};
 use crate::library::{Decoders, MediaEntry, decode_device};
 use crate::mix;
 use editelier_core::{FrameRate, Id, Project, Tick};
-use editelier_export::win::{
-    ExportOptions, ExportStats, Exporter, device_manager_for, enumerate_encoders,
-};
+use editelier_export::ffmpeg::FfmpegExporter;
+use editelier_export::win::{ExportOptions, Exporter, device_manager_for, enumerate_encoders};
 use editelier_export::{CancelToken, ExportError, Preset};
 use editelier_media::Tools;
 use editelier_render::{Fonts, Gpu, Interop, Nv12Frame, Renderer};
@@ -33,11 +34,12 @@ pub fn preset_for(ui_id: &str, p: &Project) -> ApiResult<Preset> {
         "instagram-45" => "instagram-feed-1080x1350",
         "master" if p.settings.width.max(p.settings.height) > 1920 => "master-4k",
         "master" => "master-1080p",
+        "youtube-av1" => "youtube-av1-1080p",
         other => other,
     };
     let mut preset = Preset::builtin_by_id(id)
         .ok_or_else(|| ApiError::new("invalid", "Unknown export preset."))?;
-    if ui_id == "master" {
+    if ui_id == "master" || ui_id == "master-av1" {
         (preset.width, preset.height) = (p.settings.width, p.settings.height);
     }
     // The timeline's frame rate wins; the preset sets size, codec and bitrate.
@@ -132,18 +134,28 @@ pub fn run(job: Job, tools: Tools, gpu: &Gpu, mut progress: impl FnMut(f32)) -> 
     }
     let preset = &job.preset;
     let size = (preset.width, preset.height);
-    let encoder = enumerate_encoders(preset.video.codec)
-        .map_err(export_err)?
-        .into_iter()
-        .next()
-        .ok_or_else(|| export_err(ExportError::Unsupported("no video encoder".into())))?;
+    // None = the FFmpeg helper (AV1 + Opus), fed CPU frames.
+    let encoder = if export_ffmpeg::uses_helper(preset.video.codec) {
+        None
+    } else {
+        Some(
+            enumerate_encoders(preset.video.codec)
+                .map_err(export_err)?
+                .into_iter()
+                .next()
+                .ok_or_else(|| export_err(ExportError::Unsupported("no video encoder".into())))?,
+        )
+    };
+    let ffmpeg = tools.ffmpeg.clone();
     let interop = Interop::new(gpu)
         .map_err(|e| eprintln!("export: zero-copy off ({e})"))
         .ok();
     // GPU output needs the encoder on the shared device's adapter.
-    let gpu_out = interop
-        .as_ref()
-        .filter(|i| encoder.hardware && encoder.adapter_luid.is_none_or(|l| l == i.adapter_luid()));
+    let gpu_out = interop.as_ref().filter(|i| {
+        encoder
+            .as_ref()
+            .is_some_and(|e| e.hardware && e.adapter_luid.is_none_or(|l| l == i.adapter_luid()))
+    });
     let shared_device = gpu_out.map(|i| i.device().clone());
     let title_scale = preset.height as f32 / p.settings.height.max(1) as f32;
     let cancel = &job.cancel;
@@ -173,37 +185,55 @@ pub fn run(job: Job, tools: Tools, gpu: &Gpu, mut progress: impl FnMut(f32)) -> 
             Ok(busy)
         });
         let (etx, erx) = std::sync::mpsc::sync_channel::<Out>(QUEUE);
-        let encode = s.spawn(move || -> ApiResult<(ExportStats, f64)> {
-            let mut exporter = Exporter::new(
-                &job.path,
-                &job.preset,
-                ExportOptions {
-                    encoder: Some(encoder),
-                    // Built here: MF device managers aren't `Send`.
-                    device_manager: match &shared_device {
-                        Some(d) => Some(device_manager_for(d).map_err(export_err)?),
-                        None => None,
-                    },
-                    total_frames: Some(total as u64),
-                    cancel: job.cancel.clone(),
-                    ..Default::default()
-                },
-            )
-            .map_err(export_err)?;
-            let audio = joined(audio)?;
+        let encode = s.spawn(move || -> ApiResult<((u64, String), f64)> {
+            let (mut sink, audio) = match encoder {
+                Some(encoder) => {
+                    let ex = Exporter::new(
+                        &job.path,
+                        &job.preset,
+                        ExportOptions {
+                            encoder: Some(encoder),
+                            // Built here: MF device managers aren't `Send`.
+                            device_manager: match &shared_device {
+                                Some(d) => Some(device_manager_for(d).map_err(export_err)?),
+                                None => None,
+                            },
+                            total_frames: Some(total as u64),
+                            cancel: job.cancel.clone(),
+                            ..Default::default()
+                        },
+                    )
+                    .map_err(export_err)?;
+                    (Sink::Mf(ex), joined(audio)?)
+                }
+                // The helper takes the whole mix up front, so no per-frame audio below.
+                None => {
+                    let audio = joined(audio)?;
+                    let ex = FfmpegExporter::new(
+                        &ffmpeg,
+                        &job.path,
+                        &job.preset,
+                        audio.as_deref(),
+                        job.cancel.clone(),
+                    )
+                    .map_err(export_err)?;
+                    (Sink::Ffmpeg(ex), None)
+                }
+            };
             let (mut n, mut busy) = (0, 0.0);
             for out in erx {
                 let t = Instant::now();
-                match out {
-                    Out::Gpu(f) => exporter.push_video_copy(|dst, sub| {
+                match (out, &mut sink) {
+                    (Out::Gpu(f), Sink::Mf(exporter)) => exporter.push_video_copy(|dst, sub| {
                         f.interop()
                             .copy_out(&f, dst, sub)
                             .map_err(|e| ExportError::Media(e.0))
                     }),
-                    Out::Cpu(nv12) => exporter.push_video_nv12(&nv12),
+                    (Out::Gpu(_), _) => Err(ExportError::Unsupported("GPU frames".into())),
+                    (Out::Cpu(nv12), sink) => sink.push_nv12(&nv12),
                 }
                 .map_err(export_err)?;
-                if let Some(a) = &audio {
+                if let (Some(a), Sink::Mf(exporter)) = (&audio, &mut sink) {
                     let (s0, s1) = (
                         frame_sample(fps, n) as usize,
                         frame_sample(fps, n + 1) as usize,
@@ -221,7 +251,7 @@ pub fn run(job: Job, tools: Tools, gpu: &Gpu, mut progress: impl FnMut(f32)) -> 
                 // Render stopped early: dropping the exporter deletes the partial file.
                 return Err(export_err(ExportError::Cancelled));
             }
-            Ok((exporter.finish().map_err(export_err)?, busy))
+            Ok((sink.finish().map_err(export_err)?, busy))
         });
 
         let rendered = (|| -> ApiResult<f64> {
@@ -257,7 +287,7 @@ pub fn run(job: Job, tools: Tools, gpu: &Gpu, mut progress: impl FnMut(f32)) -> 
         let stats = joined(encode);
         let rendered = rendered?;
         let decoded = decoded?;
-        let (stats, encoded) = stats?;
+        let ((frames, encoder_name), encoded) = stats?;
         let seconds = started.elapsed().as_secs_f64();
         eprintln!(
             "export: {total} frames in {seconds:.1} s, zero-copy {}; busy s: decode {decoded:.1}, \
@@ -266,9 +296,9 @@ pub fn run(job: Job, tools: Tools, gpu: &Gpu, mut progress: impl FnMut(f32)) -> 
             interop.as_ref().map_or(0.0, |i| i.waited_seconds()),
         );
         Ok(Done {
-            frames: stats.frames,
+            frames,
             seconds,
-            encoder: stats.encoder_name,
+            encoder: encoder_name,
         })
     })
 }

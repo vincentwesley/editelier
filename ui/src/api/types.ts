@@ -11,7 +11,7 @@ export interface Rational {
 
 export type AspectId = "16:9" | "9:16" | "1:1" | "4:5";
 export type KeymapId = "editelier" | "premiere" | "resolve";
-export type PresetId = "youtube-1080" | "youtube-4k" | "tiktok" | "instagram-reel" | "instagram-45" | "master";
+export type PresetId = "youtube-1080" | "youtube-4k" | "tiktok" | "instagram-reel" | "instagram-45" | "master" | "youtube-av1" | "master-av1";
 
 export interface Canvas {
   aspect: AspectId;
