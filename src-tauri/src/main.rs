@@ -128,6 +128,7 @@ fn main() {
             commands::preview_before_after,
             commands::transport_play,
             commands::transport_seek,
+            commands::mixer_meters,
         ])
         .setup(move |app| {
             let path = app.path();

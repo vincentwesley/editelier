@@ -482,7 +482,7 @@ impl Engine {
             if self.audio_running.load(Ordering::Relaxed) {
                 let at = self.audio_cursor.load(Ordering::Relaxed);
                 if let (Ok(p), Ok(lib)) = (self.project.try_read(), self.lib.try_read()) {
-                    mix::mix(&p, &lib, at, &mut buf);
+                    mix::mix_live(&p, &lib, at, &mut buf);
                 }
                 self.audio_cursor
                     .fetch_add((buf.len() / 2) as i64, Ordering::Relaxed);
@@ -527,7 +527,7 @@ impl Engine {
                 }
                 let at = cursor.load(Ordering::Relaxed);
                 match (me.project.try_read(), me.lib.try_read()) {
-                    (Ok(p), Ok(lib)) => mix::mix(&p, &lib, at, data),
+                    (Ok(p), Ok(lib)) => mix::mix_live(&p, &lib, at, data),
                     _ => data.fill(0.0),
                 }
                 cursor.fetch_add((data.len() / 2) as i64, Ordering::Relaxed);

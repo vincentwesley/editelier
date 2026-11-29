@@ -84,15 +84,29 @@ pub struct Core {
 }
 
 pub const PROJECT_EXT: &str = "editelier";
-const PRESETS: [&str; 6] = [
+const PRESETS: [&str; 9] = [
     "youtube-1080",
     "youtube-4k",
     "tiktok",
     "instagram-reel",
     "instagram-45",
     "master",
+    "youtube-av1",
+    "master-av1",
+    "broadcast",
 ];
 const KEYMAPS: [&str; 3] = ["editelier", "premiere", "resolve"];
+
+/// One speed-variant render at a time (two would write the same cache file).
+static SPEEDS: Mutex<()> = Mutex::new(());
+
+/// Renders the speed-changed audio `p` plays that isn't cached yet (blocking).
+fn prepare_speeds(tools: &Tools, cache: &Path, lib: &Library, p: &Project) {
+    let _one = SPEEDS.lock().unwrap_or_else(|e| e.into_inner());
+    if let Err(e) = library::prepare_speeds(tools, cache, lib, p) {
+        eprintln!("speed audio: {}", e.message);
+    }
+}
 
 /// `\\?\C:\x` -> `C:\x` (canonicalize's verbatim form confuses Explorer and users).
 pub fn plain(p: PathBuf) -> PathBuf {
@@ -172,6 +186,15 @@ impl Core {
             .as_mut()
             .ok_or_else(|| ApiError::new("no_project", "No project is open."))?;
         f(d)
+    }
+
+    /// [`prepare_speeds`] for `p` on a background thread.
+    fn speeds_later(&self, p: Arc<Project>) {
+        let Some(tools) = self.tools.clone() else {
+            return;
+        };
+        let (lib, cache) = (self.lib.clone(), self.dirs.cache.clone());
+        std::thread::spawn(move || prepare_speeds(&tools, &cache, &lib, &p));
     }
 
     /// After an edit: playback sees the new project, autosave picks it up.
@@ -273,6 +296,9 @@ impl Core {
                 }
             }
             self.changed(d);
+            if matches!(name, "speed.set" | "history.undo" | "history.redo") {
+                self.speeds_later(d.session.project().clone());
+            }
             Ok(self.snap(d))
         })
     }
@@ -402,7 +428,12 @@ impl Core {
                 }
                 if !e.probe.audio.is_empty() {
                     match library::load_audio(&tools, &me.dirs.cache, &e) {
-                        Ok(a) => library::update(&me.lib, id, |x| x.audio = Some(a)),
+                        Ok(a) => {
+                            library::update(&me.lib, id, |x| x.audio = Some(a));
+                            if let Ok(p) = me.with_doc(|d| Ok(d.session.project().clone())) {
+                                me.speeds_later(p);
+                            }
+                        }
                         Err(err) => eprintln!("audio {}: {}", e.path.display(), err.message),
                     }
                 }
@@ -675,8 +706,8 @@ impl Core {
             .lock()
             .unwrap()
             .insert(job_id.clone(), cancel.clone());
-        let job = export::Job {
-            media: self.lib.read().unwrap().clone(),
+        let mut job = export::Job {
+            media: HashMap::new(),
             project,
             preset,
             path: path.clone(),
@@ -685,6 +716,9 @@ impl Core {
         };
         let (me, id) = (self.clone(), job_id.clone());
         std::thread::spawn(move || {
+            // Speed-changed sound is rendered before the mix reads it (preview = export).
+            prepare_speeds(&tools, &me.dirs.cache, &me.lib, &job.project);
+            job.media = me.lib.read().unwrap().clone();
             let mut pct = -1i32;
             let res = export::run(job, tools, &gpu, |f| {
                 let now = (f * 100.0) as i32;
@@ -1223,6 +1257,12 @@ pub async fn transport_seek(state: State<'_, crate::AppState>, ticks: f64) -> Re
     }
     core(&state).engine.seek(Tick(ticks.max(0.0) as i64));
     Ok(())
+}
+
+/// Live mixer meters (master + each strip), updated ~15 times a second while playing.
+#[tauri::command]
+pub async fn mixer_meters() -> Res<Value> {
+    Ok(api::meters())
 }
 
 /// Emits `playhead` at ~30 Hz while playing (and once when it stops) and autosaves every 3 s.

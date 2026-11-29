@@ -213,12 +213,20 @@ fn mix_track(
     }
 }
 
-/// Strip gain and constant-power pan (−3 dB per side at centre), summed into `out`.
+/// Strip gain and pan, summed into `out`. Mono sound (both channels equal, as a mono file decodes)
+/// pans constant-power (−3 dB per side at centre); stereo uses a balance law (unity at centre,
+/// the far side fades out), so centred stereo plays at its own level.
+// ponytail: mono is detected per block; a block mixing mono and stereo items pans as stereo.
 fn strip_into(buf: &mut [f32], s: &Strip, out: &mut [f32]) {
     let g = db(s.gain_db);
-    let th = (s.pan.clamp(-1.0, 1.0) + 1.0) * std::f32::consts::FRAC_PI_4;
-    let (l, r) = (th.cos() * g, th.sin() * g);
+    let pan = s.pan.clamp(-1.0, 1.0);
     let (bs, os) = (buf.as_chunks_mut::<2>().0, out.as_chunks_mut::<2>().0);
+    let (l, r) = if bs.iter().all(|b| b[0] == b[1]) {
+        let th = (pan + 1.0) * std::f32::consts::FRAC_PI_4;
+        (th.cos() * g, th.sin() * g)
+    } else {
+        ((1.0 - pan).min(1.0) * g, (1.0 + pan).min(1.0) * g)
+    };
     for (b, o) in bs.iter_mut().zip(os) {
         b[0] *= l;
         b[1] *= r;
@@ -833,14 +841,14 @@ mod tests {
         ]);
         let mut out = vec![0f32; 48_000 * 4 * 2];
         mix(s.project(), &lib, 0, &mut out);
-        let c = std::f32::consts::FRAC_1_SQRT_2;
+        // Stereo sources pan by balance: unity at centre.
         let (from, to) = (96_000 - 8_000, 96_000 + 8_000);
         let at = |k: usize| (out[k * 2], out[k * 2 + 1]);
-        assert_eq!(at(from - 1), (c, 0.0));
-        assert_eq!(at(to), (0.0, c));
+        assert_eq!(at(from - 1), (1.0, 0.0));
+        assert_eq!(at(to), (0.0, 1.0));
         for k in (from..to).step_by(97) {
             let (l, r) = at(k);
-            assert!((l * l + r * r - 0.5).abs() < 2e-3, "{k}: {l} {r}");
+            assert!((l * l + r * r - 1.0).abs() < 2e-3, "{k}: {l} {r}");
         }
         let (l, r) = at(96_000);
         assert!((l - r).abs() < 2e-3, "equal at the cut: {l} {r}");
