@@ -51,6 +51,8 @@ Method: per timeline frame, the debug command `render_frame_hash --stage decoded
 | A-CUT-04 | Ripple delete a middle segment | downstream frames shift by exactly the deleted length; framemd5 identical |
 | A-CUT-05 | VFR: F-vfr-screen (PTS jitter) + C-phone-vfr on a 30p timeline | timeline frame t = latest source frame with PTS ≤ t (index check); CFR export A/V offset ≤ 5 ms at start and end of a 10 min fixture |
 | A-CUT-06 | Undo/redo: seeded random sequence of 500 commands | undo all → project JSON byte-equal to initial; redo all → byte-equal to final; no panic |
+| A-CUT-08 (M3) | Multi-track: ripple on main, anchored items, transitions | frames outside transitions framemd5-identical to the reference; anchored items shift by exactly the deleted length; transition frames meet A-QUAL-03 thresholds vs a CPU reference |
+| A-CUT-09 (M3) | Speed change (rational rate r) | clip frame k shows source floor(k·r); audio sample count ±1; A/V offset ≤ 1 ms over 60 s; pitch within ±1 % |
 | A-CUT-07 | Seek accuracy: 20 random seeks per fixture (CFR, VFR, B-frames, edit list, HEVC 10-bit, HLG) | returned PTS = `ffprobe -show_frames` PTS for 100% of seeks |
 
 ## A-QUAL: output quality and conformance
@@ -77,6 +79,7 @@ Measured by the headless bench (`cargo xtask accept` drives playback offscreen v
 | A-PERF-04 | 4K30 export on QSV, 60 s timeline | ≥ 0.75× realtime (≤ 80 s wall) |
 | A-PERF-05 | Cold start to interactive Welcome | < 2 s |
 | A-PERF-06 | Import probe per file (corpus mean) | < 300 ms/file; first thumbnail visible < 1 s |
+| A-PERF-10 (M3) | 2 video layers + dissolve, 1080p30 playback 60 s | ≥ 29.5 fps, no drops |
 | A-PERF-07 | Scrub to frame | ≤ 100 ms within keyframe interval / ≤ 250 ms long GOP (originals), p95 |
 
 ## A-UI: flows (WebdriverIO + automation channel)
@@ -89,7 +92,7 @@ Measured by the headless bench (`cargo xtask accept` drives playback offscreen v
 | A-UI-04 | Undo/redo via menu, keys and History | state after each matches A-CUT-06 expectation |
 | A-UI-05 | axe on Welcome, editor, export, About, settings, dark + light | 0 serious/critical |
 | A-UI-06 | About dialog | credits card, logo + artist credit, FFmpeg LGPLv2.1 notice with ffmpeg.org, licence and source-archive links |
-| A-UI-07 (M3) | Kill process mid-edit, relaunch | project reopens at the last journaled command with a one-line banner |
+| A-UI-07 (M3) | Kill process mid-edit at 10 random points, relaunch | reopens with a one-line banner; ≤ 1 s of edits lost; a torn last journal line never panics |
 
 ## A-COL: colour and looks (D20)
 
