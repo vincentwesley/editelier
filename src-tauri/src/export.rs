@@ -266,7 +266,7 @@ pub fn run(job: Job, tools: Tools, gpu: &Gpu, mut progress: impl FnMut(f32)) -> 
                 let titles: Vec<&TitleClip> = layers
                     .iter()
                     .filter_map(|l| match l {
-                        Layer::Title(t) => Some(*t),
+                        Layer::Title { title, .. } => Some(title),
                         _ => None,
                     })
                     .collect();

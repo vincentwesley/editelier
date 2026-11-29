@@ -1,0 +1,25 @@
+{
+  "version": 2,
+  "info": { "name": "M2 trip", "aspect": "16:9", "export_preset": "youtube-1080", "keymap": "editelier" },
+  "settings": { "width": 1920, "height": 1080, "fps": { "num": 30, "den": 1 }, "sample_rate": 48000 },
+  "media": [
+    { "id": 1, "path": "a.mp4", "meta": { "kind": "video", "duration": 15240960000000, "fps": { "num": 30, "den": 1 }, "is_vfr": false, "has_audio": false } },
+    { "id": 2, "path": "song.wav", "meta": { "kind": "audio", "duration": 30481920000000, "fps": null, "is_vfr": false, "has_audio": true } }
+  ],
+  "timeline": {
+    "main": [
+      { "id": 3, "media": 1, "source_in": 0, "source_out": 254016000000,
+        "grade": { "fix": { "exposure": 0.5, "temp": 0.0, "tint": 0.0 }, "look": "teal-orange", "strength": 0.8, "film": null, "skin_protect": 0.7 } },
+      { "id": 4, "media": 1, "source_in": 508032000000, "source_out": 762048000000 }
+    ],
+    "titles": [
+      { "id": 5, "start": 84672000000, "duration": 254016000000, "text": "Day one", "style": { "font": "Space Grotesk", "size": 72.0, "color": [255, 255, 255, 255] }, "position": [0.5, 0.82] },
+      { "id": 9, "start": 254016000000, "duration": 127008000000, "text": "Later", "style": { "font": "Inter", "size": 48.0, "color": [255, 200, 0, 255] }, "position": [0.5, 0.5] }
+    ],
+    "music": [
+      { "id": 7, "media": 2, "start": 0, "source_in": 0, "source_out": 508032000000, "gain_db": -6.0, "fade_in": 84672000000, "fade_out": 0 }
+    ],
+    "project_grade": null
+  },
+  "next_id": 8
+}

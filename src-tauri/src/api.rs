@@ -327,8 +327,8 @@ pub fn snapshot(
                         grade: c.grade.clone(),
                     })
                     .collect(),
-                titles: t
-                    .titles
+                titles: p
+                    .titles()
                     .iter()
                     .map(|c| TitleOut {
                         id: c.id.to_string(),
@@ -343,8 +343,8 @@ pub fn snapshot(
                         },
                     })
                     .collect(),
-                music: t
-                    .music
+                music: p
+                    .music()
                     .iter()
                     .map(|c| MusicOut {
                         id: c.id.to_string(),
@@ -496,10 +496,10 @@ pub fn translate(p: &Project, name: &str, a: &Value) -> ApiResult<Vec<Command>> 
                 .and_then(Value::as_str)
                 .and_then(|s| s.parse::<Id>().ok())
             {
-                Some(id) if tl.titles.iter().any(|t| t.id == id) => {
+                Some(id) if p.titles().iter().any(|t| t.id == id) => {
                     vec![Command::SplitTitle { id, at }]
                 }
-                Some(id) if tl.music.iter().any(|m| m.id == id) => {
+                Some(id) if p.music().iter().any(|m| m.id == id) => {
                     vec![Command::SplitMusic { id, at }]
                 }
                 _ => vec![Command::Split { at }],
@@ -523,7 +523,7 @@ pub fn translate(p: &Project, name: &str, a: &Value) -> ApiResult<Vec<Command>> 
                         drag: None,
                     }]
                 }
-            } else if let Some(c) = tl.music.iter().find(|c| c.id == id) {
+            } else if let Some(c) = p.music().iter().find(|c| c.id == id) {
                 if inn {
                     // Music keeps its place: the start moves with the in point (never before 0).
                     let lo = (c.source_in - c.start).max(Tick::ZERO);
@@ -542,7 +542,7 @@ pub fn translate(p: &Project, name: &str, a: &Value) -> ApiResult<Vec<Command>> 
                         source_out: Some((c.source_out + delta).max(c.source_in + frame)),
                     }]
                 }
-            } else if let Some(t) = tl.titles.iter().find(|t| t.id == id) {
+            } else if let Some(t) = p.titles().iter().find(|t| t.id == id) {
                 let (start, duration) = if inn {
                     let v = delta.clamp(-t.start, t.duration - frame);
                     (t.start + v, t.duration - v)
@@ -587,9 +587,9 @@ pub fn translate(p: &Project, name: &str, a: &Value) -> ApiResult<Vec<Command>> 
             let id = id_of(a, "clip_id")?;
             if tl.main.iter().any(|c| c.id == id) {
                 vec![Command::RippleDelete { id }]
-            } else if tl.titles.iter().any(|c| c.id == id) {
+            } else if p.titles().iter().any(|c| c.id == id) {
                 vec![Command::DeleteTitle { id }]
-            } else if tl.music.iter().any(|c| c.id == id) {
+            } else if p.music().iter().any(|c| c.id == id) {
                 vec![Command::DeleteMusic { id }]
             } else {
                 return Err(ApiError::new("not_found", "That clip is gone."));
@@ -623,13 +623,13 @@ pub fn translate(p: &Project, name: &str, a: &Value) -> ApiResult<Vec<Command>> 
         }],
         "title.update" => {
             let id = id_of(a, "id")?;
-            let t = tl
-                .titles
-                .iter()
+            let t = p
+                .titles()
+                .into_iter()
                 .find(|t| t.id == id)
                 .ok_or_else(|| ApiError::new("not_found", "That title is gone."))?;
             let (style, position) = match a.get("style") {
-                Some(s @ Value::Object(_)) => style_patch(t, s)?,
+                Some(s @ Value::Object(_)) => style_patch(&t, s)?,
                 _ => (None, None),
             };
             let start = opt_ticks(a, "start")?.map(|s| s.max(Tick::ZERO));
@@ -662,9 +662,9 @@ pub fn translate(p: &Project, name: &str, a: &Value) -> ApiResult<Vec<Command>> 
         }
         "music.update" => {
             let id = id_of(a, "id")?;
-            let c = tl
-                .music
-                .iter()
+            let c = p
+                .music()
+                .into_iter()
                 .find(|c| c.id == id)
                 .ok_or_else(|| ApiError::new("not_found", "That music is gone."))?;
             let mut out = Vec::new();
@@ -828,13 +828,13 @@ mod tests {
             "title.add",
             json!({"start": 0, "duration": 2 * sec, "text": "Hi"}),
         );
-        let t = s.project().timeline.titles[0].id.to_string();
+        let t = s.project().titles()[0].id.to_string();
         run(
             &mut s,
             "title.update",
             json!({"id": t, "style": {"position": "top", "color": "#ff0000", "font": "Inter"}}),
         );
-        let title = &s.project().timeline.titles[0];
+        let title = &s.project().titles()[0];
         assert_eq!(
             (title.position, title.style.color),
             ([0.5, 0.15], [255, 0, 0, 255])
@@ -844,21 +844,21 @@ mod tests {
             "clip.trim",
             json!({"clip_id": t, "edge": "in", "delta": sec}),
         );
-        assert_eq!(s.project().timeline.titles[0].start, Tick(sec));
+        assert_eq!(s.project().titles()[0].start, Tick(sec));
         run(
             &mut s,
             "clip.split",
             json!({"at": sec + sec / 2, "clip_id": t}),
         );
-        assert_eq!(s.project().timeline.titles.len(), 2);
+        assert_eq!(s.project().titles().len(), 2);
         run(&mut s, "music.add", json!({"media_id": "1", "start": sec}));
-        let m = s.project().timeline.music[0].id.to_string();
+        let m = s.project().music()[0].id.to_string();
         run(
             &mut s,
             "music.update",
             json!({"id": m, "gain_db": -6, "fade_in": sec, "fade_out": 99 * sec}),
         );
-        let mc = &s.project().timeline.music[0];
+        let mc = &s.project().music()[0];
         assert_eq!(
             (mc.gain_db, mc.fade_in, mc.fade_out),
             (-6.0, Tick(sec), Tick(9 * sec))

@@ -3,12 +3,41 @@
 //! one undoable. All times are frame-snapped to the project rate so cuts land on frame boundaries.
 
 use crate::model::{
-    Clip, Id, MediaKind, MediaMeta, MediaRef, MusicClip, Project, TitleClip, TitleStyle,
+    AudioClip, Body, Clip, Id, Item, MediaKind, MediaMeta, MediaRef, Place, Project, Speed, Strip,
+    Title, TitleStyle, Track, TrackKind, Transition,
 };
-use crate::{Error, Grade, GradeParts};
+use crate::{Anim, Ease, Error, Grade, GradeParts, Key, Param, Prop};
 use craft_time::Tick;
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
+
+/// What [`Command::AddItem`] puts on a free track.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub enum NewItem {
+    /// A video clip on a video track, or a sound on an audio track.
+    Media {
+        media: Id,
+        source_in: Tick,
+        source_out: Tick,
+    },
+    /// Video tracks only. `style` and `position` default to the house style, centred.
+    Title {
+        duration: Tick,
+        text: String,
+        style: Option<TitleStyle>,
+        position: Option<[f32; 2]>,
+    },
+}
+
+/// Which edge [`Command::TrimItem`] moves.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Edge {
+    /// The start moves and the content stays put (the in point follows).
+    Start,
+    End,
+}
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "cmd", rename_all = "snake_case", deny_unknown_fields)]
@@ -38,24 +67,26 @@ pub enum Command {
         drag: Option<u64>,
     },
     /// Cut the main-track clip under the playhead at the start of the frame containing `at`.
-    /// Returns the id of the right half.
+    /// Items anchored in the right half follow it. Returns the id of the right half.
     Split {
         at: Tick,
     },
-    /// Merge main-track clip `id` with the next one (same media, contiguous source).
+    /// Merge main-track clip `id` with the next one (same media, contiguous source, same speed
+    /// and keys).
     Join {
         id: Id,
     },
-    /// Remove a main-track clip; the magnetic track closes the gap.
+    /// Remove a main-track clip and the items anchored to it; the magnetic track closes the gap.
     RippleDelete {
         id: Id,
     },
-    /// Reorder a main-track clip to `index`.
+    /// Reorder a main-track clip to `index`; its anchored items go with it.
     MoveClip {
         id: Id,
         index: usize,
     },
-    /// Returns the title id. `style` and `position` default to the house style, centred.
+    /// Returns the title id. `style` and `position` default to the house style, centred. Goes on
+    /// the top title track (made when there is none).
     AddTitle {
         start: Tick,
         duration: Tick,
@@ -74,7 +105,8 @@ pub enum Command {
     DeleteTitle {
         id: Id,
     },
-    /// Returns the music clip id. Starts at 0 dB with no fades.
+    /// Returns the audio item id. Starts at 0 dB with no fades, on the first audio track (made
+    /// when there is none).
     AddMusic {
         media: Id,
         start: Tick,
@@ -111,7 +143,7 @@ pub enum Command {
         id: Id,
         at: Tick,
     },
-    /// Cut music clip `id` at the frame containing `at`; the halves keep the outer fades.
+    /// Cut audio item `id` at the frame containing `at`; the halves keep the outer fades.
     /// Returns the id of the right half.
     SplitMusic {
         id: Id,
@@ -140,6 +172,105 @@ pub enum Command {
     SetAppleLog {
         media: Id,
         on: bool,
+    },
+    /// Add a free track at `index` in the track list (append when `None`). Returns its id.
+    AddTrack {
+        kind: TrackKind,
+        name: Option<String>,
+        index: Option<usize>,
+    },
+    /// Remove a free track and everything on it.
+    RemoveTrack {
+        id: Id,
+    },
+    /// Reorder a free track to `index` (video tracks: higher index draws on top).
+    MoveTrack {
+        id: Id,
+        index: usize,
+    },
+    /// Put a clip, sound or title on free track `track`. Returns the item id.
+    AddItem {
+        track: Id,
+        at: Place,
+        item: NewItem,
+    },
+    /// Move an item to `at`, optionally onto another track of the same kind.
+    MoveItem {
+        id: Id,
+        track: Option<Id>,
+        at: Place,
+        drag: Option<u64>,
+    },
+    /// Move an item's start or end edge to timeline time `to`.
+    TrimItem {
+        id: Id,
+        edge: Edge,
+        to: Tick,
+        drag: Option<u64>,
+    },
+    RemoveItem {
+        id: Id,
+    },
+    /// Connect an item to main clip `clip`, keeping where it is now.
+    AnchorItem {
+        id: Id,
+        clip: Id,
+    },
+    /// Make an anchored item absolute, keeping where it is now.
+    UnanchorItem {
+        id: Id,
+    },
+    /// Set an un-keyed property of main clip or item `target`.
+    SetParam {
+        target: Id,
+        prop: Prop,
+        v: f32,
+        drag: Option<u64>,
+    },
+    /// Add or replace the key at media time `t` (clips: source time; titles: title time). `ease`
+    /// `None` keeps an existing key's easing (new keys: linear).
+    SetKey {
+        target: Id,
+        prop: Prop,
+        t: Tick,
+        v: f32,
+        ease: Option<Ease>,
+        drag: Option<u64>,
+    },
+    /// Remove the key at `t`; removing the last key leaves its value fixed.
+    RemoveKey {
+        target: Id,
+        prop: Prop,
+        t: Tick,
+    },
+    SetEase {
+        target: Id,
+        prop: Prop,
+        t: Tick,
+        ease: Ease,
+    },
+    /// Set (or clear with `None`) the transition on the cut after main clip `clip`.
+    SetTransition {
+        clip: Id,
+        transition: Option<Transition>,
+        drag: Option<u64>,
+    },
+    /// Constant speed `num/den` (1/10..10, each 1..=100) for a main clip or a clip/sound item.
+    SetSpeed {
+        id: Id,
+        num: u32,
+        den: u32,
+        keep_pitch: bool,
+    },
+    /// Mixer strip of free track `track`, or of main-track audio when `None`.
+    SetTrackMix {
+        track: Option<Id>,
+        mix: Strip,
+        drag: Option<u64>,
+    },
+    SetMasterGain {
+        gain_db: f32,
+        drag: Option<u64>,
     },
 }
 
@@ -173,23 +304,54 @@ impl Command {
             Command::SetProjectGrade { .. } => "set_project_grade",
             Command::ApplyGradeToAll { .. } => "apply_grade_to_all",
             Command::SetAppleLog { .. } => "set_apple_log",
+            Command::AddTrack { .. } => "add_track",
+            Command::RemoveTrack { .. } => "remove_track",
+            Command::MoveTrack { .. } => "move_track",
+            Command::AddItem { .. } => "add_item",
+            Command::MoveItem { .. } => "move_item",
+            Command::TrimItem { .. } => "trim_item",
+            Command::RemoveItem { .. } => "remove_item",
+            Command::AnchorItem { .. } => "anchor_item",
+            Command::UnanchorItem { .. } => "unanchor_item",
+            Command::SetParam { .. } => "set_param",
+            Command::SetKey { .. } => "set_key",
+            Command::RemoveKey { .. } => "remove_key",
+            Command::SetEase { .. } => "set_ease",
+            Command::SetTransition { .. } => "set_transition",
+            Command::SetSpeed { .. } => "set_speed",
+            Command::SetTrackMix { .. } => "set_track_mix",
+            Command::SetMasterGain { .. } => "set_master_gain",
         }
     }
 
-    /// Drag gesture id, for coalescing trims and strength drags into one undo step.
+    /// Drag gesture id, for coalescing one mouse drag into one undo step.
     pub fn drag(&self) -> Option<u64> {
         match self {
             Command::TrimStart { drag, .. }
             | Command::TrimEnd { drag, .. }
             | Command::SetGrade { drag, .. }
-            | Command::SetProjectGrade { drag, .. } => *drag,
+            | Command::SetProjectGrade { drag, .. }
+            | Command::MoveItem { drag, .. }
+            | Command::TrimItem { drag, .. }
+            | Command::SetParam { drag, .. }
+            | Command::SetKey { drag, .. }
+            | Command::SetTransition { drag, .. }
+            | Command::SetTrackMix { drag, .. }
+            | Command::SetMasterGain { drag, .. } => *drag,
             _ => None,
         }
     }
 
     /// Apply to `p` in place. On error `p` may be partly changed; [`crate::Session`] discards it.
-    /// Returns the id of anything created.
+    /// Returns the id of anything created. Afterwards, transitions an edit made impossible
+    /// (handles or length gone) are dropped.
     pub fn apply(&self, p: &mut Project) -> Result<Option<Id>, Error> {
+        let created = self.apply_inner(p)?;
+        prune_transitions(p);
+        Ok(created)
+    }
+
+    fn apply_inner(&self, p: &mut Project) -> Result<Option<Id>, Error> {
         let fps = p.settings.fps;
         let frame = fps.frame_duration();
         let snap = |t: Tick| fps.snap_nearest(t);
@@ -213,12 +375,7 @@ impl Command {
                 source_out,
                 index,
             } => {
-                let m = media_ref(p, *media)?;
-                if m.meta.kind == MediaKind::Audio {
-                    return Err(Error::Invalid(
-                        "audio-only media can't go on the video track",
-                    ));
-                }
+                let m = video_media(p, *media)?;
                 let (source_in, source_out) = source_range(*source_in, *source_out, m, p)?;
                 let main = &p.timeline.main;
                 let index = index.unwrap_or(main.len());
@@ -226,16 +383,9 @@ impl Command {
                     return Err(Error::Invalid("insert index is past the end of the track"));
                 }
                 let id = p.alloc_id();
-                Arc::make_mut(&mut p.timeline.main).insert(
-                    index,
-                    Clip {
-                        id,
-                        media: *media,
-                        source_in,
-                        source_out,
-                        grade: Grade::default(),
-                    },
-                );
+                let main = Arc::make_mut(&mut p.timeline.main);
+                main.insert(index, Clip::new(id, *media, source_in, source_out));
+                drop_out(main, index.checked_sub(1));
                 Ok(Some(id))
             }
             Command::TrimStart { id, source_in, .. } => {
@@ -254,32 +404,48 @@ impl Command {
             }
             Command::Split { at } => {
                 let at = fps.snap(*at);
-                let (i, start, _) = p
+                let (i, start, c) = p
                     .clip_at(at)
                     .ok_or(Error::Invalid("no clip under the playhead"))?;
                 if at == start {
                     return Err(Error::Invalid("the playhead is already on a cut"));
                 }
+                let (left, d) = (c.id, at - start);
+                let cut = c.source_in + c.speed.to_source(d);
+                if cut <= c.source_in || cut >= c.source_out {
+                    return Err(Error::Invalid("the playhead is already on a cut"));
+                }
                 let id = p.alloc_id();
                 let main = Arc::make_mut(&mut p.timeline.main);
-                let cut = main[i].source_in + (at - start);
                 let right = Clip {
                     id,
                     source_in: cut,
                     ..main[i].clone()
                 };
                 main[i].source_out = cut;
+                main[i].out = None;
                 main.insert(i + 1, right);
+                reanchor(p, left, |off| {
+                    Some(if off >= d { (id, off - d) } else { (left, off) })
+                });
                 Ok(Some(id))
             }
             Command::Join { id } => {
                 let i = main_index(p, *id)?;
                 let main = &p.timeline.main;
                 match main.get(i + 1) {
-                    Some(r) if r.media == main[i].media && r.source_in == main[i].source_out => {
+                    Some(r)
+                        if r.media == main[i].media
+                            && r.source_in == main[i].source_out
+                            && r.speed == main[i].speed
+                            && r.anim == main[i].anim =>
+                    {
+                        let (rid, len) = (r.id, main[i].len(fps));
                         let main = Arc::make_mut(&mut p.timeline.main);
                         let r = main.remove(i + 1);
                         main[i].source_out = r.source_out;
+                        main[i].out = r.out;
+                        reanchor(p, rid, |off| Some((*id, off + len)));
                         Ok(None)
                     }
                     _ => Err(Error::Invalid(
@@ -289,7 +455,10 @@ impl Command {
             }
             Command::RippleDelete { id } => {
                 let i = main_index(p, *id)?;
-                Arc::make_mut(&mut p.timeline.main).remove(i);
+                let main = Arc::make_mut(&mut p.timeline.main);
+                main.remove(i);
+                drop_out(main, i.checked_sub(1));
+                reanchor(p, *id, |_| None);
                 Ok(None)
             }
             Command::MoveClip { id, index } => {
@@ -298,8 +467,11 @@ impl Command {
                     return Err(Error::Invalid("move index is past the end of the track"));
                 }
                 let main = Arc::make_mut(&mut p.timeline.main);
-                let c = main.remove(i);
+                drop_out(main, i.checked_sub(1));
+                let mut c = main.remove(i);
+                c.out = None;
                 main.insert(*index, c);
+                drop_out(main, index.checked_sub(1));
                 Ok(None)
             }
             Command::AddTitle {
@@ -309,20 +481,9 @@ impl Command {
                 style,
                 position,
             } => {
-                let mut t = TitleClip {
-                    id: 0,
-                    start: Tick::ZERO,
-                    duration: frame,
-                    text: text.clone(),
-                    style: style.clone().unwrap_or_default(),
-                    position: position.unwrap_or([0.5, 0.5]),
-                };
-                set_title_times(&mut t, *start, *duration, p)?;
-                check_title_look(&t)?;
-                t.id = p.alloc_id();
-                let id = t.id;
-                Arc::make_mut(&mut p.timeline.titles).push(t);
-                Ok(Some(id))
+                let ti = title_track(p);
+                let at = place(p, Place::Abs(*start))?;
+                add_title(p, ti, at, *duration, text, style, position)
             }
             Command::EditTitle {
                 id,
@@ -332,15 +493,17 @@ impl Command {
                 style,
                 position,
             } => {
-                let i = p
-                    .timeline
-                    .titles
-                    .iter()
-                    .position(|t| t.id == *id)
-                    .ok_or(Error::NotFound(*id))?;
-                let mut t = p.timeline.titles[i].clone();
-                let (s, d) = (start.unwrap_or(t.start), duration.unwrap_or(t.duration));
-                set_title_times(&mut t, s, d, p)?;
+                let (ti, ii) = title_loc(p, *id)?;
+                let mut item = p.timeline.tracks[ti].items[ii].clone();
+                if let Some(s) = start {
+                    item.at = move_start(p, item.at, snap(*s).max(Tick::ZERO))?;
+                }
+                let Body::Title(t) = &mut item.body else {
+                    return Err(Error::NotFound(*id));
+                };
+                if let Some(d) = duration {
+                    t.duration = title_len(*d, p)?;
+                }
                 if let Some(x) = text {
                     t.text = x.clone();
                 }
@@ -350,18 +513,13 @@ impl Command {
                 if let Some(x) = position {
                     t.position = *x;
                 }
-                check_title_look(&t)?;
-                Arc::make_mut(&mut p.timeline.titles)[i] = t;
+                check_title_look(t)?;
+                *item_mut(p, ti, ii) = item;
                 Ok(None)
             }
             Command::DeleteTitle { id } => {
-                let i = p
-                    .timeline
-                    .titles
-                    .iter()
-                    .position(|t| t.id == *id)
-                    .ok_or(Error::NotFound(*id))?;
-                Arc::make_mut(&mut p.timeline.titles).remove(i);
+                let (ti, ii) = title_loc(p, *id)?;
+                items_mut(p, ti).remove(ii);
                 Ok(None)
             }
             Command::AddMusic {
@@ -370,21 +528,9 @@ impl Command {
                 source_in,
                 source_out,
             } => {
-                let m = music_media(p, *media)?;
-                let (source_in, source_out) = source_range(*source_in, *source_out, m, p)?;
-                let id = p.alloc_id();
-                let clip = MusicClip {
-                    id,
-                    media: *media,
-                    start: snap(*start).max(Tick::ZERO),
-                    source_in,
-                    source_out,
-                    gain_db: 0.0,
-                    fade_in: Tick::ZERO,
-                    fade_out: Tick::ZERO,
-                };
-                Arc::make_mut(&mut p.timeline.music).push(clip);
-                Ok(Some(id))
+                let ti = music_track(p);
+                let at = place(p, Place::Abs(*start))?;
+                add_media_item(p, ti, at, *media, *source_in, *source_out)
             }
             Command::EditMusic {
                 id,
@@ -392,20 +538,23 @@ impl Command {
                 source_in,
                 source_out,
             } => {
-                let i = music_index(p, *id)?;
-                let mut c = p.timeline.music[i].clone();
-                let m = music_media(p, c.media)?;
+                let (ti, ii) = audio_loc(p, *id)?;
+                let mut item = p.timeline.tracks[ti].items[ii].clone();
+                if let Some(s) = start {
+                    item.at = move_start(p, item.at, snap(*s).max(Tick::ZERO))?;
+                }
+                let Body::Audio(c) = &mut item.body else {
+                    return Err(Error::NotFound(*id));
+                };
+                let m = audio_media(p, c.media)?;
                 (c.source_in, c.source_out) = source_range(
                     source_in.unwrap_or(c.source_in),
                     source_out.unwrap_or(c.source_out),
                     m,
                     p,
                 )?;
-                c.start = snap(start.unwrap_or(c.start)).max(Tick::ZERO);
-                // Keep the fades inside the (maybe shorter) clip.
-                c.fade_in = c.fade_in.min(c.duration());
-                c.fade_out = c.fade_out.min(c.duration() - c.fade_in);
-                Arc::make_mut(&mut p.timeline.music)[i] = c;
+                fit_fades(c, fps);
+                *item_mut(p, ti, ii) = item;
                 Ok(None)
             }
             Command::SetMusicGain {
@@ -414,26 +563,24 @@ impl Command {
                 fade_in,
                 fade_out,
             } => {
-                let i = music_index(p, *id)?;
+                let (ti, ii) = audio_loc(p, *id)?;
                 if !GAIN_DB_RANGE.contains(gain_db) {
                     return Err(Error::Invalid("gain must be between -96 dB and +24 dB"));
                 }
-                let c = &p.timeline.music[i];
-                if *fade_in < Tick::ZERO
-                    || *fade_out < Tick::ZERO
-                    || *fade_in + *fade_out > c.duration()
-                {
+                let len = p.timeline.tracks[ti].items[ii].len(fps);
+                if *fade_in < Tick::ZERO || *fade_out < Tick::ZERO || *fade_in + *fade_out > len {
                     return Err(Error::Invalid(
                         "fades must be non-negative and fit inside the clip",
                     ));
                 }
-                let c = &mut Arc::make_mut(&mut p.timeline.music)[i];
-                (c.gain_db, c.fade_in, c.fade_out) = (*gain_db, *fade_in, *fade_out);
+                if let Body::Audio(c) = &mut item_mut(p, ti, ii).body {
+                    (c.gain_db, c.fade_in, c.fade_out) = (*gain_db, *fade_in, *fade_out);
+                }
                 Ok(None)
             }
             Command::DeleteMusic { id } => {
-                let i = music_index(p, *id)?;
-                Arc::make_mut(&mut p.timeline.music).remove(i);
+                let (ti, ii) = audio_loc(p, *id)?;
+                items_mut(p, ti).remove(ii);
                 Ok(None)
             }
             Command::Rename { name } => {
@@ -460,52 +607,73 @@ impl Command {
                 Ok(None)
             }
             Command::SplitTitle { id, at } => {
-                let i = p
-                    .timeline
-                    .titles
-                    .iter()
-                    .position(|t| t.id == *id)
-                    .ok_or(Error::NotFound(*id))?;
+                let (ti, ii) = title_loc(p, *id)?;
                 let at = fps.snap(*at);
-                let t = &p.timeline.titles[i];
-                if at <= t.start || at >= t.start + t.duration {
+                let item = &p.timeline.tracks[ti].items[ii];
+                let start = resolved(p, item.at)?;
+                let Body::Title(t) = &item.body else {
+                    return Err(Error::NotFound(*id));
+                };
+                if at <= start || at >= start + t.duration {
                     return Err(Error::Invalid("the playhead is not inside that title"));
                 }
-                let mut right = TitleClip {
-                    start: at,
-                    duration: t.start + t.duration - at,
+                let d = at - start;
+                let mut right = Title {
+                    duration: t.duration - d,
+                    key_in: t.key_in + d,
                     ..t.clone()
                 };
+                let right_at = shift(item.at, d);
                 right.id = p.alloc_id();
                 let rid = right.id;
-                let titles = Arc::make_mut(&mut p.timeline.titles);
-                titles[i].duration = at - titles[i].start;
-                titles.insert(i + 1, right);
+                let items = items_mut(p, ti);
+                if let Body::Title(t) = &mut items[ii].body {
+                    t.duration = d;
+                }
+                items.insert(
+                    ii + 1,
+                    Item {
+                        at: right_at,
+                        body: Body::Title(right),
+                    },
+                );
                 Ok(Some(rid))
             }
             Command::SplitMusic { id, at } => {
-                let i = music_index(p, *id)?;
+                let (ti, ii) = audio_loc(p, *id)?;
                 let at = fps.snap(*at);
-                let c = &p.timeline.music[i];
-                if at <= c.start || at >= c.start + c.duration() {
+                let item = &p.timeline.tracks[ti].items[ii];
+                let start = resolved(p, item.at)?;
+                let len = item.len(fps);
+                let Body::Audio(c) = &item.body else {
+                    return Err(Error::NotFound(*id));
+                };
+                let cut = c.source_in + c.speed.to_source(at - start);
+                if at <= start || at >= start + len || cut <= c.source_in || cut >= c.source_out {
                     return Err(Error::Invalid("the playhead is not inside that music clip"));
                 }
-                let cut = c.source_in + (at - c.start);
-                let mut right = MusicClip {
-                    start: at,
+                let mut right = AudioClip {
                     source_in: cut,
                     fade_in: Tick::ZERO,
-                    fade_out: c.fade_out.min(c.source_out - cut),
                     ..c.clone()
                 };
+                right.fade_out = c.fade_out.min(right.len(fps));
+                let right_at = shift(item.at, at - start);
                 right.id = p.alloc_id();
                 let rid = right.id;
-                let music = Arc::make_mut(&mut p.timeline.music);
-                let left = &mut music[i];
-                left.source_out = cut;
-                left.fade_out = Tick::ZERO;
-                left.fade_in = left.fade_in.min(left.duration());
-                music.insert(i + 1, right);
+                let items = items_mut(p, ti);
+                if let Body::Audio(left) = &mut items[ii].body {
+                    left.source_out = cut;
+                    left.fade_out = Tick::ZERO;
+                    left.fade_in = left.fade_in.min(left.len(fps));
+                }
+                items.insert(
+                    ii + 1,
+                    Item {
+                        at: right_at,
+                        body: Body::Audio(right),
+                    },
+                );
                 Ok(Some(rid))
             }
             Command::SetGrade {
@@ -562,18 +730,363 @@ impl Command {
                 m.apple_log = *on;
                 Ok(None)
             }
+            Command::AddTrack { kind, name, index } => {
+                let n = p.timeline.tracks.iter().filter(|t| t.kind == *kind).count() + 1;
+                let name = match name {
+                    Some(s) => track_name(s)?,
+                    None => match kind {
+                        TrackKind::Video => format!("Video {n}"),
+                        TrackKind::Audio => format!("Audio {n}"),
+                    },
+                };
+                let index = index.unwrap_or(p.timeline.tracks.len());
+                if index > p.timeline.tracks.len() {
+                    return Err(Error::Invalid("track index is past the end of the list"));
+                }
+                Ok(Some(new_track(p, *kind, name, index)))
+            }
+            Command::RemoveTrack { id } => {
+                let i = track_index(p, *id)?;
+                Arc::make_mut(&mut p.timeline.tracks).remove(i);
+                Ok(None)
+            }
+            Command::MoveTrack { id, index } => {
+                let i = track_index(p, *id)?;
+                if *index >= p.timeline.tracks.len() {
+                    return Err(Error::Invalid("track index is past the end of the list"));
+                }
+                let tracks = Arc::make_mut(&mut p.timeline.tracks);
+                let t = tracks.remove(i);
+                tracks.insert(*index, t);
+                Ok(None)
+            }
+            Command::AddItem { track, at, item } => {
+                let ti = track_index(p, *track)?;
+                let at = place(p, *at)?;
+                match item {
+                    NewItem::Media {
+                        media,
+                        source_in,
+                        source_out,
+                    } => add_media_item(p, ti, at, *media, *source_in, *source_out),
+                    NewItem::Title {
+                        duration,
+                        text,
+                        style,
+                        position,
+                    } => {
+                        if p.timeline.tracks[ti].kind != TrackKind::Video {
+                            return Err(Error::Invalid("titles go on video tracks"));
+                        }
+                        add_title(p, ti, at, *duration, text, style, position)
+                    }
+                }
+            }
+            Command::MoveItem { id, track, at, .. } => {
+                let (ti, ii) = item_loc(p, *id)?;
+                let at = place(p, *at)?;
+                let to = match track {
+                    Some(t) => track_index(p, *t)?,
+                    None => ti,
+                };
+                if p.timeline.tracks[to].kind != p.timeline.tracks[ti].kind {
+                    return Err(Error::Invalid(
+                        "items can only move between tracks of the same kind",
+                    ));
+                }
+                let mut item = items_mut(p, ti).remove(ii);
+                item.at = at;
+                if to == ti {
+                    items_mut(p, ti).insert(ii, item);
+                } else {
+                    items_mut(p, to).push(item);
+                }
+                Ok(None)
+            }
+            Command::TrimItem { id, edge, to, .. } => {
+                let (ti, ii) = item_loc(p, *id)?;
+                let mut item = p.timeline.tracks[ti].items[ii].clone();
+                let start = resolved(p, item.at)?;
+                let (to, end) = (snap(*to), start + item.len(fps));
+                let lim = match &item.body {
+                    Body::Clip(c) => Some((c.media, c.speed)),
+                    Body::Audio(a) => Some((a.media, a.speed)),
+                    Body::Title(_) => None,
+                };
+                let media_end = match lim {
+                    Some((m, _)) => source_end(media_ref(p, m)?, p),
+                    None => Tick::MAX,
+                };
+                match edge {
+                    Edge::Start => {
+                        if to > end - frame || to < Tick::ZERO {
+                            return Err(Error::Invalid("an item must stay at least one frame"));
+                        }
+                        let d = to - start;
+                        match (&mut item.body, lim) {
+                            (Body::Title(t), _) => {
+                                t.duration -= d;
+                                t.key_in += d;
+                            }
+                            (b, Some((_, speed))) => {
+                                let (si, so) = source_mut(b);
+                                let v = *si + speed.to_source(d);
+                                if v < Tick::ZERO || v >= *so {
+                                    return Err(Error::Invalid(
+                                        "there is no more footage before the in point",
+                                    ));
+                                }
+                                *si = v;
+                            }
+                            _ => {}
+                        }
+                        item.at = shift(item.at, d);
+                    }
+                    Edge::End => {
+                        if to < start + frame {
+                            return Err(Error::Invalid("an item must stay at least one frame"));
+                        }
+                        let l = to - start;
+                        match (&mut item.body, lim) {
+                            (Body::Title(t), _) => t.duration = l,
+                            (b, Some((_, speed))) => {
+                                let (si, so) = source_mut(b);
+                                *so = (*si + speed.to_source(l)).min(media_end);
+                            }
+                            _ => {}
+                        }
+                    }
+                }
+                if let Body::Audio(a) = &mut item.body {
+                    fit_fades(a, fps);
+                }
+                *item_mut(p, ti, ii) = item;
+                Ok(None)
+            }
+            Command::RemoveItem { id } => {
+                let (ti, ii) = item_loc(p, *id)?;
+                items_mut(p, ti).remove(ii);
+                Ok(None)
+            }
+            Command::AnchorItem { id, clip } => {
+                let (ti, ii) = item_loc(p, *id)?;
+                let now = resolved(p, p.timeline.tracks[ti].items[ii].at)?;
+                let cs = p.start_of(*clip).ok_or(Error::NotFound(*clip))?;
+                item_mut(p, ti, ii).at = Place::Anchor {
+                    clip: *clip,
+                    offset: now - cs,
+                };
+                Ok(None)
+            }
+            Command::UnanchorItem { id } => {
+                let (ti, ii) = item_loc(p, *id)?;
+                let now = resolved(p, p.timeline.tracks[ti].items[ii].at)?;
+                item_mut(p, ti, ii).at = Place::Abs(now);
+                Ok(None)
+            }
+            Command::SetParam {
+                target, prop, v, ..
+            } => {
+                prop.check(*v)?;
+                let a = anim_mut(p, *target)?;
+                if matches!(a.0.get(prop), Some(Param::Keys(_))) {
+                    return Err(Error::Invalid(
+                        "this property has keyframes; set a keyframe instead",
+                    ));
+                }
+                if *v == prop.default_value() {
+                    a.0.remove(prop);
+                } else {
+                    a.0.insert(*prop, Param::Fixed(*v));
+                }
+                Ok(None)
+            }
+            Command::SetKey {
+                target,
+                prop,
+                t,
+                v,
+                ease,
+                ..
+            } => {
+                prop.check(*v)?;
+                if let Some(e) = ease {
+                    e.validate()?;
+                }
+                let t = snap(*t);
+                let a = anim_mut(p, *target)?;
+                let param = a.0.entry(*prop).or_insert(Param::Fixed(0.0));
+                if let Param::Fixed(_) = param {
+                    *param = Param::Keys(Arc::default());
+                }
+                let Param::Keys(keys) = param else {
+                    return Err(Error::Invalid("this property can't take keyframes"));
+                };
+                let keys = Arc::make_mut(keys);
+                let i = keys.partition_point(|k| k.t < t);
+                match keys.get_mut(i) {
+                    Some(k) if k.t == t => {
+                        k.v = *v;
+                        if let Some(e) = ease {
+                            k.ease = *e;
+                        }
+                    }
+                    _ => keys.insert(
+                        i,
+                        Key {
+                            t,
+                            v: *v,
+                            ease: ease.unwrap_or_default(),
+                        },
+                    ),
+                }
+                Ok(None)
+            }
+            Command::RemoveKey { target, prop, t } => {
+                let t = snap(*t);
+                let a = anim_mut(p, *target)?;
+                let Some(Param::Keys(keys)) = a.0.get_mut(prop) else {
+                    return Err(Error::Invalid("there is no keyframe there"));
+                };
+                let i = keys
+                    .iter()
+                    .position(|k| k.t == t)
+                    .ok_or(Error::Invalid("there is no keyframe there"))?;
+                let k = Arc::make_mut(keys).remove(i);
+                if keys.is_empty() {
+                    if k.v == prop.default_value() {
+                        a.0.remove(prop);
+                    } else {
+                        a.0.insert(*prop, Param::Fixed(k.v));
+                    }
+                }
+                Ok(None)
+            }
+            Command::SetEase {
+                target,
+                prop,
+                t,
+                ease,
+            } => {
+                ease.validate()?;
+                let t = snap(*t);
+                let a = anim_mut(p, *target)?;
+                let Some(Param::Keys(keys)) = a.0.get_mut(prop) else {
+                    return Err(Error::Invalid("there is no keyframe there"));
+                };
+                let i = keys
+                    .iter()
+                    .position(|k| k.t == t)
+                    .ok_or(Error::Invalid("there is no keyframe there"))?;
+                Arc::make_mut(keys)[i].ease = *ease;
+                Ok(None)
+            }
+            Command::SetTransition {
+                clip, transition, ..
+            } => {
+                let i = main_index(p, *clip)?;
+                let tr = match transition {
+                    Some(tr) => {
+                        let tr = Transition {
+                            duration: snap(tr.duration),
+                            ..*tr
+                        };
+                        check_transition(p, i, &tr)?;
+                        Some(tr)
+                    }
+                    None => None,
+                };
+                Arc::make_mut(&mut p.timeline.main)[i].out = tr;
+                Ok(None)
+            }
+            Command::SetSpeed {
+                id,
+                num,
+                den,
+                keep_pitch,
+            } => {
+                let ok = |v: &u32| (1..=100).contains(v);
+                if !ok(num) || !ok(den) || num * 10 < *den || *num > den * 10 {
+                    return Err(Error::Invalid("speed must be between 0.1x and 10x"));
+                }
+                let g = gcd(*num, *den);
+                let speed = Speed {
+                    num: num / g,
+                    den: den / g,
+                    keep_pitch: *keep_pitch,
+                };
+                if let Ok(i) = main_index(p, *id) {
+                    Arc::make_mut(&mut p.timeline.main)[i].speed = speed;
+                    return Ok(None);
+                }
+                let (ti, ii) = item_loc(p, *id)?;
+                match &mut item_mut(p, ti, ii).body {
+                    Body::Clip(c) => c.speed = speed,
+                    Body::Audio(a) => {
+                        a.speed = speed;
+                        fit_fades(a, fps);
+                    }
+                    Body::Title(_) => return Err(Error::Invalid("titles have no speed")),
+                }
+                Ok(None)
+            }
+            Command::SetTrackMix { track, mix, .. } => {
+                if !GAIN_DB_RANGE.contains(&mix.gain_db) || !(-1.0..=1.0).contains(&mix.pan) {
+                    return Err(Error::Invalid(
+                        "gain must be -96 to +24 dB and pan -1 (left) to 1 (right)",
+                    ));
+                }
+                match track {
+                    Some(id) => {
+                        let i = track_index(p, *id)?;
+                        Arc::make_mut(&mut p.timeline.tracks)[i].mix = *mix;
+                    }
+                    None => p.timeline.main_mix = *mix,
+                }
+                Ok(None)
+            }
+            Command::SetMasterGain { gain_db, .. } => {
+                if !GAIN_DB_RANGE.contains(gain_db) {
+                    return Err(Error::Invalid("gain must be between -96 dB and +24 dB"));
+                }
+                p.timeline.master_gain_db = *gain_db;
+                Ok(None)
+            }
         }
     }
+}
+
+/// Source in/out of a clip or sound (a title's key time and length).
+fn source_mut(b: &mut Body) -> (&mut Tick, &mut Tick) {
+    match b {
+        Body::Clip(c) => (&mut c.source_in, &mut c.source_out),
+        Body::Audio(a) => (&mut a.source_in, &mut a.source_out),
+        Body::Title(t) => (&mut t.key_in, &mut t.duration),
+    }
+}
+
+fn gcd(a: u32, b: u32) -> u32 {
+    if b == 0 { a } else { gcd(b, a % b) }
 }
 
 fn media_ref(p: &Project, id: Id) -> Result<&MediaRef, Error> {
     p.media(id).ok_or(Error::NotFound(id))
 }
 
-fn music_media(p: &Project, id: Id) -> Result<&MediaRef, Error> {
+fn audio_media(p: &Project, id: Id) -> Result<&MediaRef, Error> {
     let m = media_ref(p, id)?;
     if m.meta.kind == MediaKind::Image || !m.meta.has_audio {
         return Err(Error::Invalid("this media has no audio"));
+    }
+    Ok(m)
+}
+
+fn video_media(p: &Project, id: Id) -> Result<&MediaRef, Error> {
+    let m = media_ref(p, id)?;
+    if m.meta.kind == MediaKind::Audio {
+        return Err(Error::Invalid(
+            "audio-only media can't go on the video track",
+        ));
     }
     Ok(m)
 }
@@ -586,12 +1099,287 @@ fn main_index(p: &Project, id: Id) -> Result<usize, Error> {
         .ok_or(Error::NotFound(id))
 }
 
-fn music_index(p: &Project, id: Id) -> Result<usize, Error> {
+fn track_index(p: &Project, id: Id) -> Result<usize, Error> {
     p.timeline
-        .music
+        .tracks
         .iter()
-        .position(|c| c.id == id)
+        .position(|t| t.id == id)
         .ok_or(Error::NotFound(id))
+}
+
+fn item_loc(p: &Project, id: Id) -> Result<(usize, usize), Error> {
+    p.find_item(id).ok_or(Error::NotFound(id))
+}
+
+fn title_loc(p: &Project, id: Id) -> Result<(usize, usize), Error> {
+    let (ti, ii) = item_loc(p, id)?;
+    match p.timeline.tracks[ti].items[ii].body {
+        Body::Title(_) => Ok((ti, ii)),
+        _ => Err(Error::NotFound(id)),
+    }
+}
+
+fn audio_loc(p: &Project, id: Id) -> Result<(usize, usize), Error> {
+    let (ti, ii) = item_loc(p, id)?;
+    match p.timeline.tracks[ti].items[ii].body {
+        Body::Audio(_) => Ok((ti, ii)),
+        _ => Err(Error::NotFound(id)),
+    }
+}
+
+fn items_mut(p: &mut Project, ti: usize) -> &mut Vec<Item> {
+    Arc::make_mut(&mut Arc::make_mut(&mut p.timeline.tracks)[ti].items)
+}
+
+fn item_mut(p: &mut Project, ti: usize, ii: usize) -> &mut Item {
+    &mut items_mut(p, ti)[ii]
+}
+
+fn anim_mut(p: &mut Project, id: Id) -> Result<&mut Anim, Error> {
+    if let Ok(i) = main_index(p, id) {
+        return Ok(&mut Arc::make_mut(&mut p.timeline.main)[i].anim);
+    }
+    let (ti, ii) = item_loc(p, id)?;
+    Ok(item_mut(p, ti, ii).anim_mut())
+}
+
+fn resolved(p: &Project, at: Place) -> Result<Tick, Error> {
+    p.resolve(at)
+        .ok_or(Error::Invalid("the clip this item follows is gone"))
+}
+
+/// Snap a placement to the frame grid, never before 0, anchored only to an existing main clip.
+fn place(p: &Project, at: Place) -> Result<Place, Error> {
+    let snap = |t: Tick| p.settings.fps.snap_nearest(t);
+    Ok(match at {
+        Place::Abs(t) => Place::Abs(snap(t).max(Tick::ZERO)),
+        Place::Anchor { clip, offset } => {
+            let s = p.start_of(clip).ok_or(Error::NotFound(clip))?;
+            Place::Anchor {
+                clip,
+                offset: snap(offset).max(-s),
+            }
+        }
+    })
+}
+
+fn shift(at: Place, d: Tick) -> Place {
+    match at {
+        Place::Abs(t) => Place::Abs(t + d),
+        Place::Anchor { clip, offset } => Place::Anchor {
+            clip,
+            offset: offset + d,
+        },
+    }
+}
+
+/// `at` moved so it resolves to `start`, keeping its kind (anchored items stay anchored).
+fn move_start(p: &Project, at: Place, start: Tick) -> Result<Place, Error> {
+    Ok(shift(at, start - resolved(p, at)?))
+}
+
+/// Rewrite every item anchored to main clip `clip`: `f(offset)` gives the new anchor, or `None`
+/// to delete the item. Tracks without such items are not copied.
+fn reanchor(p: &mut Project, clip: Id, f: impl Fn(Tick) -> Option<(Id, Tick)>) {
+    let hit = |i: &Item| matches!(i.at, Place::Anchor { clip: c, .. } if c == clip);
+    for ti in 0..p.timeline.tracks.len() {
+        if !p.timeline.tracks[ti].items.iter().any(hit) {
+            continue;
+        }
+        items_mut(p, ti).retain_mut(|i| match i.at {
+            Place::Anchor { clip: c, offset } if c == clip => match f(offset) {
+                Some((clip, offset)) => {
+                    i.at = Place::Anchor { clip, offset };
+                    true
+                }
+                None => false,
+            },
+            _ => true,
+        });
+    }
+}
+
+fn new_track(p: &mut Project, kind: TrackKind, name: String, index: usize) -> Id {
+    let id = p.alloc_id();
+    Arc::make_mut(&mut p.timeline.tracks).insert(
+        index,
+        Track {
+            id,
+            kind,
+            name,
+            items: Arc::default(),
+            mix: Strip::default(),
+        },
+    );
+    id
+}
+
+fn track_name(s: &str) -> Result<String, Error> {
+    let s = s.trim();
+    if s.is_empty() || s.chars().count() > 60 {
+        return Err(Error::Invalid("a track name must be 1 to 60 characters"));
+    }
+    Ok(s.to_owned())
+}
+
+/// The topmost video track holding titles (or named "Titles"); made on top when there is none.
+fn title_track(p: &mut Project) -> usize {
+    let found = p.timeline.tracks.iter().rposition(|t| {
+        t.kind == TrackKind::Video
+            && (t.name == "Titles" || t.items.iter().any(|i| matches!(i.body, Body::Title(_))))
+    });
+    found.unwrap_or_else(|| {
+        let i = p.timeline.tracks.len();
+        new_track(p, TrackKind::Video, "Titles".into(), i);
+        i
+    })
+}
+
+/// The first audio track; made at the end when there is none.
+fn music_track(p: &mut Project) -> usize {
+    let found = p
+        .timeline
+        .tracks
+        .iter()
+        .position(|t| t.kind == TrackKind::Audio);
+    found.unwrap_or_else(|| {
+        let i = p.timeline.tracks.len();
+        new_track(p, TrackKind::Audio, "Music".into(), i);
+        i
+    })
+}
+
+fn add_title(
+    p: &mut Project,
+    ti: usize,
+    at: Place,
+    duration: Tick,
+    text: &str,
+    style: &Option<TitleStyle>,
+    position: &Option<[f32; 2]>,
+) -> Result<Option<Id>, Error> {
+    let mut t = Title {
+        id: 0,
+        duration: title_len(duration, p)?,
+        text: text.to_owned(),
+        style: style.clone().unwrap_or_default(),
+        position: position.unwrap_or([0.5, 0.5]),
+        key_in: Tick::ZERO,
+        anim: Anim::default(),
+    };
+    check_title_look(&t)?;
+    t.id = p.alloc_id();
+    let id = t.id;
+    items_mut(p, ti).push(Item {
+        at,
+        body: Body::Title(t),
+    });
+    Ok(Some(id))
+}
+
+fn add_media_item(
+    p: &mut Project,
+    ti: usize,
+    at: Place,
+    media: Id,
+    source_in: Tick,
+    source_out: Tick,
+) -> Result<Option<Id>, Error> {
+    let video = p.timeline.tracks[ti].kind == TrackKind::Video;
+    let m = if video {
+        video_media(p, media)?
+    } else {
+        audio_media(p, media)?
+    };
+    let (source_in, source_out) = source_range(source_in, source_out, m, p)?;
+    let id = p.alloc_id();
+    let body = if video {
+        Body::Clip(Clip::new(id, media, source_in, source_out))
+    } else {
+        Body::Audio(AudioClip {
+            id,
+            media,
+            source_in,
+            source_out,
+            gain_db: 0.0,
+            fade_in: Tick::ZERO,
+            fade_out: Tick::ZERO,
+            speed: Speed::default(),
+            anim: Anim::default(),
+        })
+    };
+    items_mut(p, ti).push(Item { at, body });
+    Ok(Some(id))
+}
+
+/// Keep the fades inside the (maybe shorter) clip.
+fn fit_fades(c: &mut AudioClip, fps: craft_time::FrameRate) {
+    let len = c.len(fps);
+    c.fade_in = c.fade_in.min(len);
+    c.fade_out = c.fade_out.min(len - c.fade_in);
+}
+
+/// Clear the transition out of main clip `i` (if any).
+fn drop_out(main: &mut [Clip], i: Option<usize>) {
+    if let Some(c) = i.and_then(|i| main.get_mut(i)) {
+        c.out = None;
+    }
+}
+
+/// Whether transition `tr` fits on the cut after main clip `i`: whole frames, at most half of
+/// either clip, and enough source handle on both sides (A runs on past its out point, B starts
+/// before its in point).
+fn check_transition(p: &Project, i: usize, tr: &Transition) -> Result<(), Error> {
+    tr.ease.validate()?;
+    let fps = p.settings.fps;
+    let f = fps.frame_duration();
+    let main = &p.timeline.main;
+    let (a, b) = match (main.get(i), main.get(i + 1)) {
+        (Some(a), Some(b)) => (a, b),
+        _ => {
+            return Err(Error::Invalid("a transition needs a clip after the cut"));
+        }
+    };
+    let n = fps.frame_at(tr.duration);
+    if n < 1 || fps.tick_of(n) != tr.duration {
+        return Err(Error::Invalid("a transition is at least one frame long"));
+    }
+    let (fa, fb) = (fps.frame_at(a.len(fps)), fps.frame_at(b.len(fps)));
+    if n > fa / 2 || n > fb / 2 {
+        return Err(Error::Invalid(
+            "a transition can be at most half as long as either clip",
+        ));
+    }
+    let (before, after) = (n / 2, n - n / 2);
+    let a_end = a.source_in + a.speed.to_source(a.len(fps) + f * after);
+    if a_end > source_end(media_ref(p, a.media)?, p) {
+        return Err(Error::Invalid(
+            "not enough footage after the cut for that transition",
+        ));
+    }
+    if b.source_in + b.speed.to_source(-(f * before)) < Tick::ZERO {
+        return Err(Error::Invalid(
+            "not enough footage before the cut for that transition",
+        ));
+    }
+    Ok(())
+}
+
+/// Drop transitions that no longer fit (a trim ate the handle, a speed change shortened a clip).
+fn prune_transitions(p: &mut Project) {
+    let bad: Vec<usize> = (0..p.timeline.main.len())
+        .filter(|&i| {
+            p.timeline.main[i]
+                .out
+                .is_some_and(|tr| check_transition(p, i, &tr).is_err())
+        })
+        .collect();
+    if !bad.is_empty() {
+        let main = Arc::make_mut(&mut p.timeline.main);
+        for i in bad {
+            main[i].out = None;
+        }
+    }
 }
 
 /// Last frame-grid point inside the media.
@@ -622,22 +1410,16 @@ fn source_range(
     Ok((source_in, source_out))
 }
 
-fn set_title_times(
-    t: &mut TitleClip,
-    start: Tick,
-    duration: Tick,
-    p: &Project,
-) -> Result<(), Error> {
+fn title_len(duration: Tick, p: &Project) -> Result<Tick, Error> {
     let fps = p.settings.fps;
-    t.start = fps.snap_nearest(start).max(Tick::ZERO);
-    t.duration = fps.snap_nearest(duration);
-    if t.duration < fps.frame_duration() {
+    let d = fps.snap_nearest(duration);
+    if d < fps.frame_duration() {
         return Err(Error::Invalid("a title must be at least one frame long"));
     }
-    Ok(())
+    Ok(d)
 }
 
-fn check_title_look(t: &TitleClip) -> Result<(), Error> {
+fn check_title_look(t: &Title) -> Result<(), Error> {
     let size_ok = t.style.size.is_finite() && t.style.size > 0.0;
     if !size_ok || !t.position.iter().all(|v| v.is_finite()) {
         return Err(Error::Invalid(

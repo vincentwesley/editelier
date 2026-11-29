@@ -288,7 +288,7 @@ fn render_loop(
         let titles: Vec<&TitleClip> = layers
             .iter()
             .filter_map(|l| match l {
-                Layer::Title(t) => Some(*t),
+                Layer::Title { title, .. } => Some(title),
                 _ => None,
             })
             .collect();

@@ -131,7 +131,7 @@ impl Engine {
     fn has_audio(&self, p: &Project) -> bool {
         let lib = self.lib.read().unwrap();
         let with_audio = |m: &Id| lib.get(m).is_some_and(|e| e.audio.is_some());
-        !p.timeline.music.is_empty() || p.timeline.main.iter().any(|c| with_audio(&c.media))
+        !p.music().is_empty() || p.timeline.main.iter().any(|c| with_audio(&c.media))
     }
 
     fn pos(&self, t: &Transport) -> Tick {

@@ -60,7 +60,7 @@ pub fn mix(p: &Project, lib: &HashMap<Id, Arc<MediaEntry>>, at: i64, out: &mut [
             add(out, at, a, sample_of(c.source_in), (s0, s1), |_| 1.0);
         }
     }
-    for m in p.timeline.music.iter() {
+    for m in p.music().iter() {
         let (s0, s1) = (sample_of(m.start), sample_of(m.start + m.duration()));
         if s1 <= at || s0 >= end {
             continue;

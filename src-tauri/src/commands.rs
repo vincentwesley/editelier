@@ -561,7 +561,7 @@ impl Core {
         })?;
         let tools = self.tools()?.clone();
         let project = self.with_doc(|d| Ok(d.session.project().clone()))?;
-        if project.timeline.main.is_empty() && project.timeline.titles.is_empty() {
+        if project.timeline.main.is_empty() && project.titles().is_empty() {
             return Err(ApiError::new(
                 "empty_timeline",
                 "Add a clip to the timeline before exporting.",

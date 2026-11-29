@@ -1,0 +1,16 @@
+{
+  "version": 1,
+  "info": { "name": "M1 cut", "aspect": "16:9", "export_preset": "youtube-1080", "keymap": "editelier" },
+  "settings": { "width": 1920, "height": 1080, "fps": { "num": 30, "den": 1 }, "sample_rate": 48000 },
+  "media": [
+    { "id": 1, "path": "a.mp4", "meta": { "kind": "video", "duration": 7620480000000, "fps": { "num": 30, "den": 1 }, "is_vfr": false, "has_audio": true } }
+  ],
+  "timeline": {
+    "main": [{ "id": 2, "media": 1, "source_in": 0, "source_out": 254016000000 }],
+    "titles": [],
+    "music": [
+      { "id": 3, "media": 1, "start": 127008000000, "source_in": 0, "source_out": 254016000000, "gain_db": 0.0, "fade_in": 0, "fade_out": 0 }
+    ]
+  },
+  "next_id": 4
+}
