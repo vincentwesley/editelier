@@ -1,4 +1,4 @@
-//! `cargo xtask <task>`: check, layers, fetch-media, package [--dev-cert|--portable], accept <id>|--milestone m1|m2.
+//! `cargo xtask <task>`: check, layers, fetch-media, package [--dev-cert|--portable], accept <id>|--milestone m1|m2|m3.
 //! Plain std + serde_json; shells out to cargo, npm, PowerShell and Microsoft's winapp CLI.
 
 use std::collections::{HashMap, HashSet};
@@ -23,7 +23,7 @@ fn main() -> ExitCode {
         }
         Some("package") => package(flag("--dev-cert")).map(|p| println!("MSIX: {}", p.display())),
         Some("accept") => accept(&args[1..]),
-        _ => Err("usage: cargo xtask check | layers | fetch-media | package [--dev-cert|--portable] | accept <id>... | accept --milestone m1|m2".into()),
+        _ => Err("usage: cargo xtask check | layers | fetch-media | package [--dev-cert|--portable] | accept <id>... | accept --milestone m1|m2|m3".into()),
     };
     match res {
         Ok(()) => ExitCode::SUCCESS,
@@ -659,6 +659,29 @@ fn plan(id: &str) -> Option<(Vec<Act>, &'static str)> {
             ],
             "partial: audio only (count, pitch at 2x/0.5x both modes, A/V at 1.5x)",
         ),
+        "A-CUT-08" => (
+            vec![
+                core(&[
+                    "test",
+                    "-p",
+                    "editelier-core",
+                    "--test",
+                    "multitrack",
+                    "anchored_items_follow_ripple_edits_and_absolute_items_never_move",
+                ]),
+                core(&[
+                    "test",
+                    "-p",
+                    "editelier-core",
+                    "--test",
+                    "multitrack",
+                    "transitions_sit_on_cuts_use_handles_and_keep_length",
+                ]),
+                gpu("pip_golden_frame"),
+                gpu("transitions_match_cpu_reference"),
+            ],
+            "partial: model ripple/anchor shifts + transition placement; PiP golden and transition frames vs CPU reference on synthetic frames; no framemd5 of a full multi-track export",
+        ),
         "A-QUAL-07" => (
             vec![core(&[
                 "test",
@@ -694,6 +717,10 @@ fn plan(id: &str) -> Option<(Vec<Act>, &'static str)> {
         "A-PERF-02" => (
             vec![Measure60],
             "partial: 4K60 via proxy, 60 s >= 30 fps; no HEVC source",
+        ),
+        "A-PERF-10" => (
+            vec![Measure60],
+            "partial: --measure phase 3 (dissolve on every cut + PiP layer) for 60 s, uploaded fps >= 29.5; no PresentMon drop count",
         ),
         "A-IMPORT-01" => (
             vec![core(&[
@@ -732,6 +759,10 @@ fn plan(id: &str) -> Option<(Vec<Act>, &'static str)> {
             "partial: WebView2 axe on welcome/editor (both themes), shortcuts, export, About (dark); no settings dialog in M1",
         ),
         "A-UI-06" => (vec![E2e], "full"),
+        "A-UI-07" => (
+            vec![E2e],
+            "full: recovery.spec, 10 kills (EDITELIER_E2E_KILLS=10); torn line in journal unit tests",
+        ),
         "A-MSIX-01" => (vec![ManifestLint], "full except 'version bumped'"),
         "A-MSIX-02" | "A-MSIX-04" => (vec![Msix], "full"),
         "A-MSIX-03" => (
@@ -775,6 +806,13 @@ fn m2_ids() -> Vec<String> {
     v
 }
 
+/// PLAN.md M3 exit: the M2 ids plus the multi-track ids (A-QUAL-06 is already in M1's range).
+fn m3_ids() -> Vec<String> {
+    let mut v = m2_ids();
+    v.extend(["A-CUT-08", "A-CUT-09", "A-PERF-10", "A-UI-07"].map(String::from));
+    v
+}
+
 /// First line a GPU test printed to say it skipped (no adapter, no timestamps, ...).
 fn skipped(log: &str) -> Option<&str> {
     log.lines().map(str::trim).find(|l| l.starts_with("SKIP"))
@@ -784,10 +822,11 @@ fn accept(args: &[String]) -> R {
     let ids = match args {
         [f, m] if f == "--milestone" && m == "m1" => m1_ids(),
         [f, m] if f == "--milestone" && m == "m2" => m2_ids(),
+        [f, m] if f == "--milestone" && m == "m3" => m3_ids(),
         [f, ..] if f == "--milestone" => {
-            return Err("only --milestone m1 and m2 are defined".into());
+            return Err("only --milestone m1, m2 and m3 are defined".into());
         }
-        [] => return Err("accept <id>... | --milestone m1|m2".into()),
+        [] => return Err("accept <id>... | --milestone m1|m2|m3".into()),
         ids => ids.to_vec(),
     };
     let dir = root().join("qa-output/accept");
@@ -903,7 +942,13 @@ fn e2e() -> R<String> {
     let dir = root.join("e2e-app");
     npm_ci(&dir)?;
     let before = e2e_pids();
-    let log = capture(npm().current_dir(&dir).arg("test"));
+    // A-UI-07 milestone count (recovery.spec defaults to 3 kills).
+    let log = capture(
+        npm()
+            .current_dir(&dir)
+            .arg("test")
+            .env("EDITELIER_E2E_KILLS", "10"),
+    );
     // tauri-driver / msedgedriver (and a stuck app) can outlive the run: stop only the new PIDs.
     for pid in e2e_pids().difference(&before) {
         let _ = Command::new("taskkill")
@@ -928,6 +973,7 @@ fn verdict(id: &str, a: Act, log: &str) -> R {
         Act::Measure60 => {
             let (row, min) = match id {
                 "A-PERF-01" => ("1080p30 original", 29.5),
+                "A-PERF-10" => ("1080p30 2 layers", 29.5),
                 _ => ("4K60 via proxy", 30.0),
             };
             // Columns after the phase name: secs, video fps, ...

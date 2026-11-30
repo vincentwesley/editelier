@@ -39,7 +39,7 @@ describe("A-UI-07 crash recovery", () => {
   let seed = 7;
   const rnd = (n) => ((seed = (seed * 48271) % 2147483647), seed % n);
 
-  it("starts a project with media", async () => {
+  it("A-UI-07: starts a project with media", async () => {
     agent = await connect();
     await $("#new-project button[type=submit]").click();
     await expect($("#editor")).toBeDisplayed();
@@ -48,7 +48,7 @@ describe("A-UI-07 crash recovery", () => {
   });
 
   for (let k = 0; k < KILLS; k++)
-    it(`kill ${k + 1}/${KILLS}: reopens with the banner and the same timeline`, async () => {
+    it(`A-UI-07 kill ${k + 1}/${KILLS}: reopens with the banner and the same timeline`, async () => {
       const media = (await agent.call("snapshot")).project.media.map((m) => m.id);
       for (let i = 0, n = 2 + rnd(6); i < n; i++) {
         const op = rnd(4);
