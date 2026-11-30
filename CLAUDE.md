@@ -23,6 +23,13 @@ Layering: `core` and `media` are platform-free (no Windows, UI or GPU crates); c
 - Rust (planned): `cargo xtask check` (fmt --check + clippy -D warnings + test), `cargo xtask layers`, `cargo xtask accept <id>` / `--milestone mN` (see `docs/ACCEPTANCE.md`), `cargo xtask fetch-media`, `cargo xtask package` (MSIX via winapp).
 - Verification tiers: root `CLAUDE.md` §4. Per change = only the checks the change touches. Perf, VMAF, E2E (WebView2 can't run headless) and MSIX ids run at milestones only.
 
+## Safety (owner, 2026-11-30: hard rule, the app must never get the owner in trouble or get users hacked)
+- Every file we open is hostile until proven otherwise (video, photo, LUT, project, journal, look files): size/dimension caps before allocation, checked maths, no panics, plain-language errors, fuzz/malformed-corpus tests for each parser.
+- No network by default; the app never phones home. External links open in the browser via the allow-list. The automation channel is debug + feature-gated only and must be absent from release builds (checked each release).
+- Only allow-listed IPC; every IPC input is validated in Rust. No `innerHTML`/`eval`; strict CSP. Exports never overwrite and only write to allowed folders. The FFmpeg helper runs with `-protocol_whitelist file,pipe` and argument lists (no shell).
+- Dependencies: pinned, licence-checked, RustSec/npm advisories clean at each release (`cargo audit`, `cargo deny`, `npm audit`).
+- Every builder brief for file input, IPC, export paths, process spawning or the webview says "treat input as hostile". The milestone test round includes a whole-app security review (not just the diff).
+
 ## Clean-room and legal (hard rules)
 - Never copy proprietary assets, icons, layouts or trade dress. Never put Premiere, DaVinci, Resolve or CapCut in the name, icon, Store listing or marketing; factual comparisons in docs and descriptive keymap names only (D19).
 - GPL/AGPL projects (LosslessCut, Kdenlive, Shotcut, Palmier, OpenTake, OpenChatCut) are study-only: no code, shaders or text.
