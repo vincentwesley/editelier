@@ -1,29 +1,74 @@
 // In-memory stand-in for the Rust core, used when the page is not running inside Tauri.
 // Same command names, snapshot shape and events as the real core; media is faked from file names.
-import { ASPECTS, clipLength, frameTicks, mainIndexAt, mainStarts, PRESETS, quantize } from "../model";
+import { ASPECTS, frameTicks, hasKeys, mainIndexAt, mainStarts, PRESETS, quantize, transitionMax } from "../model";
 import type { Backend } from "./commands";
 import {
   TICKS_PER_SECOND as S,
+  type Anim,
   type ApiError,
   type AspectId,
+  type Clip,
   type CommandMap,
   type CommandName,
   type EventMap,
   type Grade,
+  type Item,
   type KeymapId,
   type LookInfo,
   type MediaRef,
   type PresetId,
   type Project,
+  type Prop,
   type RecentProject,
   type Snapshot,
+  type Speed,
   type Ticks,
+  type TitleStyle,
+  type Track,
   NEUTRAL_GRADE,
 } from "./types";
 
 const fail = (code: string, message: string): never => {
   throw { code, message } satisfies ApiError;
 };
+
+/** A free-track item plus what the mock keeps beside it: anchor offset, title style, sound gain and fades. */
+type MItem = Item & { offset: Ticks; style?: TitleStyle; gain_db: number; fade_in: Ticks; fade_out: Ticks };
+
+/** The core's property ranges (crates/editelier-core/src/anim.rs Prop::range). */
+const RANGES: Record<Prop, [number, number]> = { opacity: [0, 1], x: [-10, 10], y: [-10, 10], scale: [0, 20], rotation: [-3600, 3600], volume: [-96, 24] };
+const PROP_DEFAULT: Record<Prop, number> = { opacity: 1, x: 0, y: 0, scale: 1, rotation: 0, volume: 0 };
+const gcd = (a: number, b: number): number => (b ? gcd(b, a % b) : a);
+
+/** Timeline length of a source span at `speed`, rounded up to a frame (as the core). */
+function timelineLen(span: Ticks, speed: Speed, f: Ticks): Ticks {
+  if (speed.num === speed.den) return span;
+  return Math.ceil((span * speed.den) / speed.num / f - 1e-9) * f;
+}
+
+/** Recomputes what the core derives: lengths, anchored starts, dropped transitions, and the titles/music views. */
+function settle(p: Project): void {
+  const tl = p.timeline;
+  const f = frameTicks(p.canvas.frame_rate);
+  for (const c of tl.main) c.duration = timelineLen(c.source_out - c.source_in, c.speed, f);
+  const starts = mainStarts(tl.main);
+  const startOf = new Map(tl.main.map((c, i) => [c.id, starts[i]!]));
+  for (const tr of tl.tracks) {
+    tr.items = tr.items.filter((i) => !i.anchor || startOf.has(i.anchor));
+    for (const i of tr.items as MItem[]) {
+      if (i.anchor) i.start = startOf.get(i.anchor)! + i.offset;
+      i.duration = i.kind === "title" ? i.source_out : timelineLen(i.source_out - i.source_in, i.speed, f);
+    }
+  }
+  tl.main.forEach((c, i) => {
+    if (c.out && Math.round(c.out.duration / f) > transitionMax(p, i)) c.out = null;
+  });
+  const all = tl.tracks.flatMap((t) => t.items as MItem[]);
+  tl.titles = all.filter((i) => i.kind === "title").map((i) => ({ id: i.id, start: i.start, duration: i.duration, text: i.text ?? "", style: structuredClone(i.style!) }));
+  tl.music = all
+    .filter((i) => i.kind === "audio")
+    .map((i) => ({ id: i.id, media_id: i.media_id!, start: i.start, source_in: i.source_in, source_out: i.source_out, gain_db: i.gain_db, fade_in: i.fade_in, fade_out: i.fade_out }));
+}
 
 function hash(s: string): number {
   let h = 2166136261;
@@ -123,6 +168,7 @@ export function createMock({ tick = 120 }: MockOptions = {}): Backend {
   const jobs = new Map<string, ReturnType<typeof setInterval>>();
   let playTimer: ReturnType<typeof setInterval> | undefined;
   let playhead: Ticks = 0;
+  let playing = false;
   let lastDrag: number | undefined;
 
   const emit = <K extends keyof EventMap>(event: K, payload: EventMap[K]) =>
@@ -141,6 +187,74 @@ export function createMock({ tick = 120 }: MockOptions = {}): Backend {
     const fr = p.canvas.frame_rate;
     const minLen = frameTicks(fr);
     const floorFrame = (t: Ticks) => Math.floor(t / minLen) * minLen;
+    const startOf = (cid: string) => {
+      const i = tl.main.findIndex((c) => c.id === cid);
+      return i < 0 ? fail("not_found", "That clip is gone.") : mainStarts(tl.main)[i]!;
+    };
+    const setStart = (i: MItem, s: Ticks) => {
+      s = quantize(Math.max(0, s), fr);
+      if (i.anchor) i.offset = s - startOf(i.anchor);
+      else i.start = s;
+    };
+    const loc = (iid: string) => {
+      for (const tr of tl.tracks) {
+        const j = tr.items.findIndex((i) => i.id === iid);
+        if (j >= 0) return { tr, j, item: tr.items[j] as MItem };
+      }
+      return fail("not_found", "That item is no longer in the project.");
+    };
+    const kindOf = (iid: string, kind: Item["kind"]) => {
+      for (const tr of tl.tracks) for (const i of tr.items) if (i.id === iid && i.kind === kind) return i as MItem;
+      return null;
+    };
+    const track = (tid: string) => tl.tracks.find((t) => t.id === tid) ?? fail("not_found", "That track is gone.");
+    const newTrack = (kind: Track["kind"], name: string, index = tl.tracks.length): Track => {
+      const t: Track = { id: id("tr"), kind, name, mix: { gain_db: 0, pan: 0, mute: false, solo: false }, items: [] };
+      tl.tracks.splice(index, 0, t);
+      return t;
+    };
+    const anim = (target: string): Anim => (tl.main.find((c) => c.id === target) ?? loc(target).item).anim;
+    const mediaEnd = (mid: string) => {
+      const m = media(p, mid);
+      return m.kind === "image" ? Infinity : floorFrame(m.probe.duration);
+    };
+    const mediaItem = (tr: Track, mid: string, start: Ticks, anchorIt: boolean): MItem => {
+      const m = media(p, mid);
+      if (tr.kind === "video" ? m.kind === "audio" : !m.probe.has_audio || m.kind === "image") fail("invalid", tr.kind === "video" ? "Sounds go on audio tracks." : "this media has no audio");
+      const s = quantize(Math.max(0, start), fr);
+      const under = mainIndexAt(tl.main, mainStarts(tl.main), s);
+      const anchor = anchorIt && under >= 0 ? tl.main[under]!.id : null;
+      const out = m.kind === "image" ? 5 * S : floorFrame(m.probe.duration);
+      return {
+        id: id(tr.kind === "video" ? "v" : "a"),
+        kind: tr.kind === "video" ? "clip" : "audio",
+        start: s,
+        duration: out,
+        anchor,
+        offset: anchor ? s - mainStarts(tl.main)[under]! : 0,
+        media_id: mid,
+        source_in: 0,
+        source_out: out,
+        speed: { num: 1, den: 1, keep_pitch: true },
+        key_base: 0,
+        anim: {},
+        text: null,
+        gain_db: 0,
+        fade_in: 0,
+        fade_out: 0,
+      };
+    };
+    const checkProp = (prop: Prop, v: number) => {
+      const [lo, hi] = RANGES[prop] ?? fail("invalid", "unknown property");
+      if (typeof v !== "number" || !(v >= lo && v <= hi)) fail("invalid", "that value is out of range for the property");
+    };
+    const checkEase = (e: unknown) => {
+      if (!(typeof e === "string" ? ["hold", "linear", "in", "out", "in_out"].includes(e) : Array.isArray((e as { bezier?: unknown })?.bezier))) fail("invalid", "unknown easing");
+    };
+    const keysOf = (target: string, prop: Prop) => {
+      const pr = anim(target)[prop];
+      return pr && "keys" in pr ? pr.keys : fail("invalid", "there is no keyframe there");
+    };
     switch (name) {
       case "project.rename": {
         const n = (a as CommandMap["project.rename"]).name.trim();
@@ -158,29 +272,35 @@ export function createMock({ tick = 120 }: MockOptions = {}): Backend {
         const { media_id, index } = a as CommandMap["timeline.insert"];
         const m = media(p, media_id);
         if (m.kind === "audio") {
-          tl.music.push({ id: id("a"), media_id, start: 0, source_in: 0, source_out: m.probe.duration, gain_db: 0, fade_in: 0, fade_out: 0 });
+          const tr = tl.tracks.find((t) => t.kind === "audio") ?? newTrack("audio", "Music");
+          tr.items.push(mediaItem(tr, media_id, 0, false));
           return "Add music";
         }
-        const clip = { id: id("c"), media_id, source_in: 0, source_out: floorFrame(m.probe.duration), grade: structuredClone(NEUTRAL_GRADE) };
-        tl.main.splice(name === "timeline.append" ? tl.main.length : Math.max(0, Math.min(index, tl.main.length)), 0, clip);
+        const clip: Clip = { id: id("c"), media_id, source_in: 0, source_out: floorFrame(m.probe.duration), grade: structuredClone(NEUTRAL_GRADE), duration: 0, speed: { num: 1, den: 1, keep_pitch: true }, anim: {}, out: null };
+        const at = name === "timeline.append" ? tl.main.length : Math.max(0, Math.min(index, tl.main.length));
+        tl.main.splice(at, 0, clip);
+        if (at > 0) tl.main[at - 1]!.out = null;
         return "Add clip";
       }
       case "clip.split": {
         const { at, clip_id } = a as CommandMap["clip.split"];
         const t = quantize(at, fr);
-        const title = tl.titles.find((c) => c.id === clip_id);
+        const title = clip_id ? kindOf(clip_id, "title") : null;
         if (title) {
           if (t <= title.start || t >= title.start + title.duration) fail("invalid", "Move the playhead over the title to split it.");
-          tl.titles.push({ ...structuredClone(title), id: id("t"), start: t, duration: title.start + title.duration - t });
-          title.duration = t - title.start;
+          const d = t - title.start;
+          const tr = loc(title.id).tr;
+          tr.items.push({ ...structuredClone(title), id: id("t"), start: t, offset: title.offset + d, source_out: title.duration - d, key_base: title.key_base + d } as MItem);
+          title.source_out = d;
           return "Split title";
         }
-        const music = tl.music.find((c) => c.id === clip_id);
+        const music = clip_id ? kindOf(clip_id, "audio") : null;
         if (music) {
           const off = t - music.start;
-          if (off <= 0 || off >= clipLength(music)) fail("invalid", "Move the playhead over the music to split it.");
-          tl.music.push({ ...structuredClone(music), id: id("a"), start: t, source_in: music.source_in + off, fade_in: 0 });
-          music.source_out = music.source_in + off;
+          if (off <= 0 || off >= music.duration) fail("invalid", "Move the playhead over the music to split it.");
+          const cut = music.source_in + Math.floor((off * music.speed.num) / music.speed.den);
+          loc(music.id).tr.items.push({ ...structuredClone(music), id: id("a"), start: t, offset: music.offset + off, source_in: cut, key_base: cut, fade_in: 0 } as MItem);
+          music.source_out = cut;
           music.fade_out = 0;
           return "Split music";
         }
@@ -188,9 +308,18 @@ export function createMock({ tick = 120 }: MockOptions = {}): Backend {
         const i = mainIndexAt(tl.main, starts, t);
         const c = tl.main[i];
         if (!c || t === starts[i]) return fail("invalid", "Move the playhead inside a clip to split it.");
-        const cut = c.source_in + (t - starts[i]!);
-        tl.main.splice(i + 1, 0, { ...c, id: id("c"), source_in: cut });
+        const d = t - starts[i]!;
+        const cut = c.source_in + Math.floor((d * c.speed.num) / c.speed.den);
+        const right = { ...structuredClone(c), id: id("c"), source_in: cut };
+        tl.main.splice(i + 1, 0, right);
         c.source_out = cut;
+        c.out = null;
+        for (const tr of tl.tracks)
+          for (const it of tr.items as MItem[])
+            if (it.anchor === c.id && it.offset >= d) {
+              it.anchor = right.id;
+              it.offset -= d;
+            }
         return "Split clip";
       }
       case "clip.ripple_trim": {
@@ -207,79 +336,100 @@ export function createMock({ tick = 120 }: MockOptions = {}): Backend {
       case "clip.trim": {
         const { clip_id, edge, delta } = a as CommandMap["clip.trim"];
         const d = quantize(delta, fr);
-        const music = tl.music.find((x) => x.id === clip_id);
+        const music = kindOf(clip_id, "audio");
         const c = tl.main.find((x) => x.id === clip_id) ?? music;
         if (c) {
-          const dur = media(p, c.media_id).probe.duration;
+          const dur = media(p, c.media_id!).probe.duration;
           if (edge === "in") {
             // Music keeps its place on the timeline, so its start moves with the in point (never before zero).
             const v = Math.max(music ? Math.max(0, music.source_in - music.start) : 0, Math.min(c.source_out - minLen, c.source_in + d));
-            if (music) music.start += v - music.source_in;
+            if (music) setStart(music, music.start + v - music.source_in);
             c.source_in = v;
           } else c.source_out = Math.min(floorFrame(dur), Math.max(c.source_in + minLen, c.source_out + d));
           return "Trim";
         }
-        const tc = tl.titles.find((x) => x.id === clip_id) ?? fail("not_found", "That clip is gone.");
+        const tc = kindOf(clip_id, "title") ?? fail("not_found", "That clip is gone.");
         if (edge === "in") {
           const v = Math.max(-tc.start, Math.min(tc.duration - minLen, d));
-          tc.start += v;
-          tc.duration -= v;
-        } else tc.duration = Math.max(minLen, tc.duration + d);
+          setStart(tc, tc.start + v);
+          tc.source_out -= v;
+          tc.key_base += v;
+        } else tc.source_out = Math.max(minLen, tc.duration + d);
         return "Trim";
       }
       case "clip.delete": {
         const cid = (a as CommandMap["clip.delete"]).clip_id;
-        for (const k of ["main", "titles", "music"] as const) {
-          const i = tl[k].findIndex((c) => c.id === cid);
-          if (i >= 0) {
-            tl[k].splice(i, 1);
-            return "Delete";
-          }
+        const i = tl.main.findIndex((c) => c.id === cid);
+        if (i >= 0) {
+          tl.main.splice(i, 1);
+          if (i > 0) tl.main[i - 1]!.out = null;
+          return "Delete";
         }
-        return fail("not_found", "That clip is gone.");
+        const { tr, j } = loc(cid);
+        tr.items.splice(j, 1);
+        return "Delete";
       }
       case "clip.move": {
         const { clip_id, index } = a as CommandMap["clip.move"];
         const i = tl.main.findIndex((c) => c.id === clip_id);
         if (i < 0) fail("not_found", "That clip is gone.");
+        if (i > 0) tl.main[i - 1]!.out = null;
         const [c] = tl.main.splice(i, 1);
-        tl.main.splice(Math.max(0, Math.min(index > i ? index - 1 : index, tl.main.length)), 0, c!);
+        c!.out = null;
+        const to = Math.max(0, Math.min(index > i ? index - 1 : index, tl.main.length));
+        tl.main.splice(to, 0, c!);
+        if (to > 0) tl.main[to - 1]!.out = null;
         return "Move clip";
       }
       case "title.add": {
         const { start, duration, text } = a as CommandMap["title.add"];
-        tl.titles.push({
+        const tr = [...tl.tracks].reverse().find((t) => t.kind === "video" && (t.name === "Titles" || t.items.some((i) => i.kind === "title"))) ?? newTrack("video", "Titles");
+        const len = Math.max(minLen, quantize(duration, fr));
+        tr.items.push({
           id: id("t"),
+          kind: "title",
           start: quantize(Math.max(0, start), fr),
-          duration: Math.max(minLen, quantize(duration, fr)),
+          duration: len,
+          anchor: null,
+          offset: 0,
+          media_id: null,
+          source_in: 0,
+          source_out: len,
+          speed: { num: 1, den: 1, keep_pitch: true },
+          key_base: 0,
+          anim: {},
           text: text.slice(0, 500),
           style: { font: "Space Grotesk", size: 72, color: "#ffffff", position: "lower-third" },
-        });
+          gain_db: 0,
+          fade_in: 0,
+          fade_out: 0,
+        } as MItem);
         return "Add title";
       }
       case "title.update": {
         const u = a as CommandMap["title.update"];
-        const c = tl.titles.find((x) => x.id === u.id) ?? fail("not_found", "That title is gone.");
-        if (u.start !== undefined) c.start = quantize(Math.max(0, u.start), fr);
+        const c = kindOf(u.id, "title") ?? fail("not_found", "That title is gone.");
+        if (u.start !== undefined) setStart(c, u.start);
         if (u.text !== undefined) c.text = u.text.slice(0, 500);
-        if (u.style) Object.assign(c.style, u.style);
-        return u.start !== undefined ? "Move title" : "Edit title";
+        if (u.style) Object.assign(c.style!, u.style);
+        return "Edit title";
       }
       case "music.add": {
         const { media_id, start } = a as CommandMap["music.add"];
         const m = media(p, media_id);
         if (!m.probe.has_audio) fail("no_audio", "That file has no sound to use as music.");
-        tl.music.push({ id: id("a"), media_id, start: quantize(Math.max(0, start), fr), source_in: 0, source_out: m.probe.duration, gain_db: 0, fade_in: 0, fade_out: 0 });
+        const tr = tl.tracks.find((t) => t.kind === "audio") ?? newTrack("audio", "Music");
+        tr.items.push(mediaItem(tr, media_id, start, false));
         return "Add music";
       }
       case "music.update": {
         const u = a as CommandMap["music.update"];
-        const c = tl.music.find((x) => x.id === u.id) ?? fail("not_found", "That music is gone.");
-        const len = clipLength(c);
-        if (u.start !== undefined) c.start = quantize(Math.max(0, u.start), fr);
+        const c = kindOf(u.id, "audio") ?? fail("not_found", "That music is gone.");
+        const len = c.duration;
+        if (u.start !== undefined) setStart(c, u.start);
         if (u.gain_db !== undefined) c.gain_db = Math.max(-60, Math.min(12, u.gain_db));
         if (u.fade_in !== undefined) c.fade_in = Math.max(0, Math.min(len, u.fade_in));
-        if (u.fade_out !== undefined) c.fade_out = Math.max(0, Math.min(len, u.fade_out));
+        if (u.fade_out !== undefined) c.fade_out = Math.max(0, Math.min(len - c.fade_in, u.fade_out));
         return u.start !== undefined ? "Move music" : "Music volume and fades";
       }
       case "grade.set": {
@@ -314,6 +464,176 @@ export function createMock({ tick = 120 }: MockOptions = {}): Backend {
         m.apple_log = on;
         return "Source is Apple Log";
       }
+      case "track.add": {
+        const { kind, index, name: n } = a as CommandMap["track.add"];
+        if (kind !== "video" && kind !== "audio") fail("invalid", "kind is video or audio");
+        if (index !== undefined && !(index >= 0 && index <= tl.tracks.length)) fail("invalid", "track index is past the end of the list");
+        const count = tl.tracks.filter((t) => t.kind === kind).length + 1;
+        newTrack(kind, n?.trim().slice(0, 60) || `${kind === "video" ? "Video" : "Audio"} ${count}`, index);
+        return "Add track";
+      }
+      case "track.remove": {
+        const tr = track((a as CommandMap["track.remove"]).track_id);
+        tl.tracks.splice(tl.tracks.indexOf(tr), 1);
+        return "Remove track";
+      }
+      case "track.move": {
+        const { track_id, index } = a as CommandMap["track.move"];
+        const tr = track(track_id);
+        if (!(index >= 0 && index < tl.tracks.length)) fail("invalid", "track index is past the end of the list");
+        tl.tracks.splice(tl.tracks.indexOf(tr), 1);
+        tl.tracks.splice(index, 0, tr);
+        return "Move track";
+      }
+      case "item.add": {
+        const { track_id, media_id, start, anchor = true } = a as CommandMap["item.add"];
+        const tr = track(track_id);
+        tr.items.push(mediaItem(tr, media_id, start, anchor));
+        return "Add clip";
+      }
+      case "item.move": {
+        const { item_id, start, track_id } = a as CommandMap["item.move"];
+        const { tr, j, item } = loc(item_id);
+        const to = track_id ? track(track_id) : tr;
+        if (to.kind !== tr.kind) fail("invalid", "items can only move between tracks of the same kind");
+        setStart(item, start);
+        if (to !== tr) {
+          tr.items.splice(j, 1);
+          to.items.push(item);
+        }
+        return "Move clip";
+      }
+      case "item.trim": {
+        const { item_id, edge, to } = a as CommandMap["item.trim"];
+        const { item } = loc(item_id);
+        const t = quantize(to, fr);
+        const end = item.start + item.duration;
+        if (edge === "start") {
+          if (t > end - minLen || t < 0) fail("invalid", "an item must stay at least one frame");
+          const d = t - item.start;
+          if (item.kind === "title") {
+            item.source_out -= d;
+            item.key_base += d;
+          } else {
+            const v = item.source_in + Math.floor((d * item.speed.num) / item.speed.den);
+            if (v < 0 || v >= item.source_out) fail("invalid", "there is no more footage before the in point");
+            item.source_in = item.key_base = v;
+          }
+          setStart(item, t);
+        } else {
+          if (t < item.start + minLen) fail("invalid", "an item must stay at least one frame");
+          const l = t - item.start;
+          if (item.kind === "title") item.source_out = l;
+          else item.source_out = Math.min(item.source_in + Math.floor((l * item.speed.num) / item.speed.den), mediaEnd(item.media_id!));
+        }
+        return "Trim";
+      }
+      case "item.remove": {
+        const { tr, j } = loc((a as CommandMap["item.remove"]).item_id);
+        tr.items.splice(j, 1);
+        return "Delete";
+      }
+      case "item.anchor": {
+        const { item_id, clip_id } = a as CommandMap["item.anchor"];
+        const { item } = loc(item_id);
+        const under = tl.main[mainIndexAt(tl.main, mainStarts(tl.main), item.start)];
+        const cid = clip_id ?? under?.id ?? fail("invalid", "There is no main clip under this item to link it to.");
+        item.offset = item.start - startOf(cid);
+        item.anchor = cid;
+        return "Link to main clip";
+      }
+      case "item.unanchor": {
+        const { item } = loc((a as CommandMap["item.unanchor"]).item_id);
+        item.anchor = null;
+        return "Unlink from main clip";
+      }
+      case "param.set": {
+        const { target, prop, v } = a as CommandMap["param.set"];
+        checkProp(prop, v);
+        const an = anim(target);
+        if (hasKeys(an, prop)) fail("invalid", "this property has keyframes; set a keyframe instead");
+        if (v === PROP_DEFAULT[prop]) delete an[prop];
+        else an[prop] = { fixed: v };
+        return "Transform";
+      }
+      case "key.set": {
+        const { target, prop, t, v, ease } = a as CommandMap["key.set"];
+        checkProp(prop, v);
+        if (ease !== undefined) checkEase(ease);
+        const an = anim(target);
+        const at = quantize(t, fr);
+        const pr = an[prop];
+        const keys = pr && "keys" in pr ? pr.keys : [];
+        an[prop] = { keys };
+        const old = keys.find((k) => k.t === at);
+        if (old) {
+          old.v = v;
+          if (ease !== undefined) old.ease = ease;
+        } else {
+          keys.push({ t: at, v, ease: ease ?? "linear" });
+          keys.sort((x, y) => x.t - y.t);
+        }
+        return "Keyframe";
+      }
+      case "key.remove": {
+        const { target, prop, t } = a as CommandMap["key.remove"];
+        const keys = keysOf(target, prop);
+        const i = keys.findIndex((k) => k.t === quantize(t, fr));
+        if (i < 0) fail("invalid", "there is no keyframe there");
+        const [k] = keys.splice(i, 1);
+        const an = anim(target);
+        if (!keys.length) {
+          if (k!.v === PROP_DEFAULT[prop]) delete an[prop];
+          else an[prop] = { fixed: k!.v };
+        }
+        return "Remove keyframe";
+      }
+      case "key.ease": {
+        const { target, prop, t, ease } = a as CommandMap["key.ease"];
+        checkEase(ease);
+        const k = keysOf(target, prop).find((x) => x.t === quantize(t, fr)) ?? fail("invalid", "there is no keyframe there");
+        k.ease = ease;
+        return "Keyframe easing";
+      }
+      case "transition.set": {
+        const { clip_id, transition } = a as CommandMap["transition.set"];
+        const i = tl.main.findIndex((c) => c.id === clip_id);
+        if (i < 0) fail("not_found", "That clip is gone.");
+        if (transition) {
+          if (!["dissolve", "dip_black", "dip_white", "wipe_left", "wipe_right"].includes(transition.kind)) fail("invalid", "That transition isn't valid.");
+          const n = Math.round(transition.duration / minLen);
+          if (n < 1) fail("invalid", "a transition is at least one frame long");
+          settle(p);
+          if (n > transitionMax(p, i)) fail("invalid", "not enough footage around the cut for that transition");
+          tl.main[i]!.out = { kind: transition.kind, duration: n * minLen, ease: transition.ease ?? "linear" };
+        } else tl.main[i]!.out = null;
+        return "Transition";
+      }
+      case "speed.set": {
+        const { id: target, num, den, keep_pitch } = a as CommandMap["speed.set"];
+        const ok = (v: number) => Number.isInteger(v) && v >= 1 && v <= 100;
+        if (!ok(num) || !ok(den) || num * 10 < den || num > den * 10) fail("invalid", "speed must be between 0.1x and 10x");
+        if (typeof keep_pitch !== "boolean") fail("invalid", "keep_pitch is true or false");
+        const g = gcd(num, den);
+        const c = tl.main.find((x) => x.id === target) ?? loc(target).item;
+        if ("kind" in c && c.kind === "title") fail("invalid", "titles have no speed");
+        c.speed = { num: num / g, den: den / g, keep_pitch };
+        return "Speed";
+      }
+      case "mix.set": {
+        const { track_id, mix } = a as CommandMap["mix.set"];
+        if (!(mix.gain_db >= -96 && mix.gain_db <= 24) || !(mix.pan >= -1 && mix.pan <= 1)) fail("invalid", "gain must be -96 to +24 dB and pan -1 (left) to 1 (right)");
+        const m = { gain_db: mix.gain_db, pan: mix.pan, mute: !!mix.mute, solo: !!mix.solo };
+        if (track_id === null) tl.main_mix = m;
+        else track(track_id).mix = m;
+        return "Mixer";
+      }
+      case "mix.master": {
+        const { gain_db } = a as CommandMap["mix.master"];
+        if (!(gain_db >= -96 && gain_db <= 24)) fail("invalid", "gain must be between -96 dB and +24 dB");
+        tl.master_gain_db = gain_db;
+        return "Master volume";
+      }
       default:
         return fail("unknown_command", `Unknown command ${String(name)}.`);
     }
@@ -331,6 +651,7 @@ export function createMock({ tick = 120 }: MockOptions = {}): Backend {
     }
     const next = structuredClone(p);
     const label = apply(next, name, args as never);
+    settle(next);
     // Same drag number as the last edit = one gesture, one undo step (as the core coalesces).
     const drag = typeof args.drag === "number" ? args.drag : undefined;
     if (drag === undefined || drag !== lastDrag || !undoStack.length) undoStack.push({ label, project: p });
@@ -365,7 +686,7 @@ export function createMock({ tick = 120 }: MockOptions = {}): Backend {
         export_preset: preset,
         keymap: (a.keymap as KeymapId) ?? "editelier",
         media: [],
-        timeline: { main: [], titles: [], music: [], project_grade: null },
+        timeline: { main: [], titles: [], music: [], tracks: [], main_mix: { gain_db: 0, pan: 0, mute: false, solo: false }, master_gain_db: 0, project_grade: null },
       };
       undoStack = [];
       redoStack = [];
@@ -464,9 +785,20 @@ export function createMock({ tick = 120 }: MockOptions = {}): Backend {
     transport_seek(a) {
       playhead = Math.max(0, Number(a.ticks) || 0);
     },
+    mixer_meters() {
+      // A steady fake programme while playing (strip gain and mute applied), silence when stopped.
+      const tl = need().timeline;
+      const silent = { momentary: -120, short_term: -120, true_peak: -120 };
+      const level = (g: number, on: boolean) => (playing && on ? { momentary: -18 + g, short_term: -19 + g, true_peak: -6 + g } : silent);
+      const solo = tl.main_mix.solo || tl.tracks.some((t) => t.mix.solo);
+      const live = (m: { mute: boolean; solo: boolean }) => !m.mute && (!solo || m.solo);
+      const strips = [{ track: null, level: level(tl.main_mix.gain_db, live(tl.main_mix) && tl.main.length > 0) }, ...tl.tracks.map((t) => ({ track: t.id, level: level(t.mix.gain_db, live(t.mix) && t.items.length > 0) }))];
+      return { master: level(tl.master_gain_db, strips.some((s) => s.level.momentary > -120)), strips };
+    },
     transport_play(a) {
       clearInterval(playTimer);
       const rate = Number(a.rate) || 0;
+      playing = rate !== 0;
       if (!rate) return emit("playhead", { ticks: playhead, playing: false });
       const step = 1000 / 30;
       playTimer = setInterval(() => {

@@ -83,7 +83,7 @@ describe("mock backend", () => {
     snap = await run("music.add", { media_id: song.id, start: 0 });
     const m = snap.project.timeline.music[0]!;
     snap = await run("music.update", { id: m.id, gain_db: -6, fade_in: 2 * S, fade_out: 9999 * S });
-    expect(snap.project.timeline.music[0]).toMatchObject({ gain_db: -6, fade_in: 2 * S, fade_out: clipLength(m) });
+    expect(snap.project.timeline.music[0]).toMatchObject({ gain_db: -6, fade_in: 2 * S, fade_out: clipLength(m) - 2 * S }); // fades fit inside the clip together, as the core
     expect(snap.undo_label).toBe("Music volume and fades");
   });
 

@@ -11,6 +11,7 @@ import type {
   EventMap,
   KeymapId,
   LookInfo,
+  Meters,
   PresetId,
   RecentProject,
   Recovered,
@@ -85,6 +86,9 @@ export const gradeAutoFix = (clip: string, at: Ticks | null = null) => backend.i
 /** Preview-only skin-protect overlay ("Show protected area"). */
 export const previewShowSkinMask = (on: boolean) => backend.invoke<void>("preview_show_skin_mask", { on });
 export const previewBeforeAfter = (b: BeforeAfter) => backend.invoke<void>("preview_before_after", { mode: b.mode, x: b.mode === "split" ? (b.x ?? null) : null });
+
+/** Live mixer meters (master + strips), ~15 updates a second while playing. */
+export const mixerMeters = () => backend.invoke<Meters>("mixer_meters");
 
 export const transportPlay =(rate: number) => backend.invoke<void>("transport_play", { rate });
 export const transportSeek = (ticks: Ticks) => backend.invoke<void>("transport_seek", { ticks });

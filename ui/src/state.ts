@@ -53,7 +53,7 @@ export function setKeymap(id: KeymapId): void {
 /** Applies a snapshot from the core, dropping a selection that no longer exists. */
 export function applySnap(snap: Snapshot): void {
   const tl = snap.project.timeline;
-  const alive = (id: string | null) => !!id && [...tl.main, ...tl.titles, ...tl.music].some((c) => c.id === id);
+  const alive = (id: string | null) => !!id && (tl.main.some((c) => c.id === id) || tl.tracks.some((t) => t.items.some((i) => i.id === id)));
   const selection = alive(state.selection) ? state.selection : null;
   update({ snap, selection, picked: selection ? state.picked.filter((id) => tl.main.some((c) => c.id === id)) : [] });
 }
