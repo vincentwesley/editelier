@@ -32,6 +32,12 @@ Goal: anyone can easily make really good cinematic colour on video **and photos*
 - **Distribution:** the Store needs the owner's Partner Center steps (NEEDS-VIN 4–5); until then testers face SmartScreen on unsigned builds.
 - **Cost/limits:** Opus usage limits and 16 GB RAM are the bottleneck. Run at most 2 builders, give each a whole step, skip duplicate verification, and run e2e per spec file.
 
+## In flight (2026-11-30 afternoon; usage limit hit, resets 14:30 SGT)
+- Merged on main since v0.3.0 (unpushed): looks retuned on real CC BY footage (`cargo xtask fetch-media --real`, research 09), fused graded export (non-film looks ≈ 1.0–1.26× neutral), HLG/PQ/Apple Log proxies keep source colour, D27 (M4 photo stack).
+- Builder `drt-white` (worktree under `.claude/worktrees/`, target `target`): A-COL-05 regression (Sunlit Film 100 % p95 4.4–7.2 ms after the retune, budget 5) + hue-preserving highlight path-to-white in `drt()` (sunlit HDR neon at 150 %). Resume with SendMessage, or re-dispatch from its branch.
+- Builder `m4-photos-core` (worktree, target `target-m4`): M4 wave 1 backend (still import image/WIC/EXIF/ICC, stills as clips + crop/straighten/pan-zoom, still export, A-IMPORT-04). Stopped by the usage limit; resume it.
+- After both: merge, security review (file input + new IPC), M4 wave 2 (UI, carousel mode, A-QUAL-08, A-UI-08), then push.
+
 ## Next (in order)
 1. **Colour-quality pass** (see Direction check; footage + photo stack research in `docs/research/08-footage-and-photos.md`): fetch CC BY segments (Tears of Steel PNG frames, Netflix Open Content from Netflix's own S3 only, EBU HLG), tune the 12 looks on contact sheets, fuse non-film looks into the input pass (graded export speed), fix HLG/PQ proxies, re-shoot site screenshots from real footage, redeploy.
 2. M4 photos (stack in research 08: `image`, WIC for HEIC/RAW, kamadak-exif, moxcms), decisions D27+.
