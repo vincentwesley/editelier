@@ -403,8 +403,9 @@ fn byte(v: f32) -> u32 {
 }
 
 //#grade
-// Per-clip grade, one fused pass (D20, D24): scene-linear -> Fix -> Look -> Film -> DRT -> output
-// code-value ops -> display-linear, premultiplied. Built from a core `ResolvedGrade` (grade.rs).
+// Per-clip grade, one fused pass (D20, D24, D28): scene-linear -> Fix -> wheels -> Look -> Film ->
+// DRT -> (creative LUT) -> RGB/luma curves -> output code-value ops -> display-linear,
+// premultiplied. Built from a core `ResolvedGrade` (grade.rs).
 struct GradeU {
     // Fix: 2^EV x white balance (CAT02 von Kries), rows.
     m0: vec4<f32>,
@@ -426,8 +427,15 @@ struct GradeU {
     film: vec4<f32>,
     // vignette, matte aspect, -, before/after split (display x; left of it is the source).
     film2: vec4<f32>,
-    // per band: hue shift (deg), sat, lum, centre hue (deg).
-    bands: array<vec4<f32>, 8>,
+    // Wheels (D28): ASC CDL slope, offset, power on u = (ACEScct - CCT_BLACK) / CCT_SPAN, then
+    // the log wheels' ACEScct offsets (shadow, mid, high). .w: the same for luminance (each
+    // wheel's ring, its Rec.709-weighted mean), which the result's luma is held to.
+    w_slope: vec4<f32>,
+    w_offset: vec4<f32>,
+    w_power: vec4<f32>,
+    w_shadow: vec4<f32>,
+    w_mid: vec4<f32>,
+    w_high: vec4<f32>,
     // flag bits, frame index, inverse orientation code, -.
     flags: vec4<u32>,
 };
@@ -441,12 +449,20 @@ const F_GRAIN: u32 = 32u;
 const F_MATTE: u32 = 64u;
 const F_MONO: u32 = 128u;
 const F_SKIN_VIEW: u32 = 256u;
+const F_WHEELS: u32 = 512u;
+const F_TONE: u32 = 1024u;
+const F_HUE: u32 = 2048u;
 
 @group(0) @binding(0) var g_src: texture_2d<f32>;
 @group(0) @binding(1) var g_samp: sampler;
 @group(0) @binding(2) var<uniform> gu: GradeU;
 @group(0) @binding(3) var g_glow: texture_2d<f32>;
 @group(0) @binding(4) var g_grain: texture_2d<f32>;
+// Baked curves (curves.rs), Rgba16Float, CURVE_W wide: row 0 = tone r, g, b, luma (x = output
+// code value), row 1 = lum-vs-sat in .x (x = Oklab L), row 2 = hue vs hue/sat/lum in .xyz over
+// the first 360 texels (one per degree, wraps).
+@group(0) @binding(5) var g_curves: texture_2d<f32>;
+const CURVE_W: f32 = 1024.0;
 
 fn fix(c: vec3<f32>) -> vec3<f32> {
     return vec3<f32>(dot(gu.m0.xyz, c), dot(gu.m1.xyz, c), dot(gu.m2.xyz, c));
@@ -483,26 +499,27 @@ fn skin_mask(l: f32, c: f32, h: f32) -> f32 {
     return wh * wc * wl;
 }
 
-// The 8 hue bands, smoothly interpolated between neighbouring centres (periodic).
-fn band_at(h: f32) -> vec3<f32> {
-    var i = 7u;
-    for (var k = 0u; k < 8u; k++) {
-        if (h >= gu.bands[k].w) {
-            i = k;
-        }
-    }
-    let j = (i + 1u) % 8u;
-    let h0 = gu.bands[i].w;
-    var h1 = gu.bands[j].w;
-    if (j == 0u) {
-        h1 += 360.0;
-    }
-    var hh = h;
-    if (hh < h0) {
-        hh += 360.0;
-    }
-    let t = smoothstep(0.0, 1.0, (hh - h0) / (h1 - h0));
-    return mix(gu.bands[i].xyz, gu.bands[j].xyz, t);
+// A 0..1 curve row at x, hardware-filtered (texel i holds x = i / (CURVE_W - 1)).
+fn curve_at(x: f32, row: f32) -> vec4<f32> {
+    let u = (clamp(x, 0.0, 1.0) * (CURVE_W - 1.0) + 0.5) / CURVE_W;
+    return textureSampleLevel(g_curves, g_samp, vec2<f32>(u, (row + 0.5) / 3.0), 0.0);
+}
+
+// Hue vs hue shift (deg), sat (x), lum at hue h (deg), lerped between whole degrees with wrap.
+fn hue_curves(h: f32) -> vec3<f32> {
+    let i = floor(h);
+    let k = u32(max(i, 0.0)) % 360u;
+    let a = textureLoad(g_curves, vec2<u32>(k, 2u), 0).xyz;
+    let b = textureLoad(g_curves, vec2<u32>((k + 1u) % 360u, 2u), 0).xyz;
+    return mix(a, b, h - i);
+}
+
+// RGB then luma curves on output code values (display-referred, after the DRT); luma moves all
+// three channels by the same amount (Rec.709 Y').
+fn tone_curves(code: vec3<f32>) -> vec3<f32> {
+    let c = vec3<f32>(curve_at(code.r, 0.0).x, curve_at(code.g, 0.0).y, curve_at(code.b, 0.0).z);
+    let y = luma709(c);
+    return c + (curve_at(y, 0.0).w - y);
 }
 
 // Tone in ACEScct: contrast around the pivot, then toe (below) / shoulder (above) as
@@ -531,6 +548,29 @@ fn skin_of(lin: vec3<f32>) -> f32 {
     return skin_mask(lab.x, length(lab.yz), h);
 }
 
+// ACEScct of scene black (linear 0) and the span up to the DRT's scene white (W = 8): the CDL
+// works on u = 0 at black, 1 at white, so lift holds white and gain holds black (core `Wheels`).
+const CCT_BLACK: f32 = 0.0729055341958355;
+const CCT_SPAN: f32 = 0.6531219;
+// Log wheel range masks: below the tone stage's pivot (toe side) shadows, above (shoulder side)
+// highlights, each fading to the mids over this much ACEScct (about 3.5 stops).
+const LOG_RANGE: f32 = 0.2;
+
+// Colour wheels (D28) in ACEScct, never skin-protected. The rgb result is rescaled to the luma
+// the rings alone give (.w), so a puck moves colour, not Rec.709 luma.
+fn wheels(lin: vec3<f32>) -> vec3<f32> {
+    var c = lin_to_cct(vec4<f32>(lin, luma709(lin)));
+    let u = max((c - CCT_BLACK) / CCT_SPAN * gu.w_slope + gu.w_offset, vec4<f32>(0.0));
+    c = pow(u, gu.w_power) * CCT_SPAN + CCT_BLACK;
+    let d = c.w - gu.tone.y;
+    let wh = smoothstep(0.0, LOG_RANGE, d);
+    let ws = smoothstep(0.0, LOG_RANGE, -d);
+    c += gu.w_shadow * ws + gu.w_mid * (1.0 - ws - wh) + gu.w_high * wh;
+    let t = cct_to_lin(max(c, vec4<f32>(CCT_BLACK)));
+    let y = luma709(t.rgb);
+    return select(t.rgb, t.rgb * (t.w / y), y > 1e-6);
+}
+
 fn look(lin_in: vec3<f32>) -> vec3<f32> {
     let lin = toned(lin_in);
 
@@ -542,7 +582,12 @@ fn look(lin_in: vec3<f32>) -> vec3<f32> {
     h = select(h, h + 360.0, h < 0.0);
     let skin = skin_mask(l, c, h);
     let keep = 1.0 - skin * gu.col.z;
-    let band = band_at(h);
+    // Hue vs hue shift / sat / lum, and lum-vs-sat folded into the sat multiplier.
+    var band = vec3<f32>(0.0, 1.0, 0.0);
+    if ((gu.flags.x & F_HUE) != 0u) {
+        band = hue_curves(h);
+        band.y *= curve_at(l, 1.0).x;
+    }
     l *= 1.0 + band.z * 0.6 * smoothstep(0.0, 0.15, c);
     h += band.x * keep;
     var gain = 1.0 + (gu.col.x * band.y - 1.0) * keep;
@@ -635,6 +680,10 @@ fn grade_px(src: vec4<f32>, glow: vec4<f32>, uv: vec2<f32>, pos: vec2<f32>) -> v
         lin = fix(lin);
     }
     let fixed = lin;
+    if ((f & F_WHEELS) != 0u) {
+        lin = wheels(lin);
+    }
+    let look_in = lin;
     if ((f & F_LOOK) != 0u) {
         lin = look(lin);
     }
@@ -653,8 +702,12 @@ fn grade_px(src: vec4<f32>, glow: vec4<f32>, uv: vec2<f32>, pos: vec2<f32>) -> v
         lin *= exp2(-gu.film2.x * 2.5 * r2 * r2);
     }
     var out = drt(lin, gu.split2.z);
-    if ((f & (F_LIFT | F_GRAIN)) != 0u) {
+    if ((f & (F_LIFT | F_GRAIN | F_TONE)) != 0u) {
         var code = to_code(out);
+        // M5 R2 CREATIVE LUT HOOK (no-op until then): code = creative_lut(code); add its flag above.
+        if ((f & F_TONE) != 0u) {
+            code = tone_curves(code);
+        }
         if ((f & F_LIFT) != 0u) {
             code = gu.lift.xyz + code * (gu.lift.w - gu.lift.xyz);
         }
@@ -677,9 +730,9 @@ fn grade_px(src: vec4<f32>, glow: vec4<f32>, uv: vec2<f32>, pos: vec2<f32>) -> v
     }
     if ((f & F_SKIN_VIEW) != 0u && gu.col.z > 0.0) {
         // "Show protected area" (preview only): lavender zebra over the masked pixels.
-        var t = fixed;
+        var t = look_in;
         if ((f & F_LOOK) != 0u) {
-            t = toned(fixed);
+            t = toned(look_in);
         }
         let m = skin_of(t);
         let stripe = select(0.0, 1.0, ((u32(pos.x + pos.y) / 4u) & 1u) == 0u);

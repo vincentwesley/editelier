@@ -12,6 +12,7 @@
 
 mod auto;
 mod crop;
+mod curves;
 mod grade;
 #[cfg(windows)]
 mod interop;
@@ -222,11 +223,26 @@ fn shader(device: &wgpu::Device, name: &str) -> wgpu::ShaderModule {
 }
 
 fn module(device: &wgpu::Device, label: &str, body: &str) -> wgpu::ShaderModule {
-    let common = SHADERS.split("\n//#").next().unwrap_or_default();
     device.create_shader_module(wgpu::ShaderModuleDescriptor {
         label: Some(label),
-        source: wgpu::ShaderSource::Wgsl(format!("{common}\n{body}").into()),
+        source: wgpu::ShaderSource::Wgsl(wgsl(body).into()),
     })
+}
+
+/// The common part of shaders.wgsl plus `body`.
+fn wgsl(body: &str) -> String {
+    let common = SHADERS.split("\n//#").next().unwrap_or_default();
+    format!("{common}\n{body}")
+}
+
+/// The input pass with the grade fused in: clip + grade (bindings moved to group 1) + clipgrade.
+fn clip_grade_body() -> String {
+    format!(
+        "//{}\n//{}\n//{}",
+        section("clip"),
+        section("grade").replace("@group(0)", "@group(1)"),
+        section("clipgrade")
+    )
 }
 
 fn texture(
@@ -501,6 +517,8 @@ pub struct Renderer {
     /// Glow pyramids and grain cell textures, by size and format.
     targets: Vec<((u32, u32), wgpu::TextureFormat, Vec<wgpu::Texture>)>,
     timer: Option<GradeTimer>,
+    /// Baked curve textures by [`curves::key`], most recent last (clip slots + look thumbnails).
+    curve_cache: Vec<(u64, wgpu::Texture)>,
     quad_pipe: wgpu::RenderPipeline,
     out_pipes: Vec<(wgpu::TextureFormat, wgpu::RenderPipeline)>,
     nv12_pipe: wgpu::ComputePipeline,
@@ -518,16 +536,7 @@ impl Renderer {
     pub fn new(gpu: &Gpu, fonts: Fonts) -> Self {
         let device = &gpu.device;
         let clip_mod = shader(device, "clip");
-        let clip_grade_mod = module(
-            device,
-            "clipgrade",
-            &format!(
-                "//{}\n//{}\n//{}",
-                section("clip"),
-                section("grade").replace("@group(0)", "@group(1)"),
-                section("clipgrade")
-            ),
-        );
+        let clip_grade_mod = module(device, "clipgrade", &clip_grade_body());
         let grade_mod = shader(device, "grade");
         let quad_module = shader(device, "quad");
         let nv_mod = shader(device, "nv12");
@@ -675,6 +684,7 @@ impl Renderer {
             skin_view: false,
             targets: Vec::new(),
             timer: None,
+            curve_cache: Vec::new(),
             quad_pipe,
             out_pipes: Vec::new(),
             nv12_pipe,
@@ -921,7 +931,7 @@ impl Renderer {
             } else {
                 Self::view(&self.dummy)
             };
-            (gbuf, grain)
+            (gbuf, grain, self.curve_view(&g))
         });
         let pipe = if neutral {
             &self.clip_neutral_pipe
@@ -952,7 +962,7 @@ impl Renderer {
                 },
             ],
         });
-        let gbind = graded.as_ref().map(|(gbuf, grain)| {
+        let gbind = graded.as_ref().map(|(gbuf, grain, curves)| {
             device.create_bind_group(&wgpu::BindGroupDescriptor {
                 label: Some("clip-grade"),
                 layout: &pipe.get_bind_group_layout(1),
@@ -968,6 +978,10 @@ impl Renderer {
                     wgpu::BindGroupEntry {
                         binding: 4,
                         resource: wgpu::BindingResource::TextureView(grain),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 5,
+                        resource: wgpu::BindingResource::TextureView(curves),
                     },
                 ],
             })
@@ -1195,6 +1209,7 @@ impl Renderer {
             grain = self.encode_grain(enc, g, &ubuf, size, stamp(true, false));
             first = false;
         }
+        let curves = self.curve_view(g);
         let samp = wgpu::BindingResource::Sampler(&self.linear);
         if let Some(levels) = levels {
             let views: Vec<_> = levels.iter().map(Self::view).collect();
@@ -1266,6 +1281,7 @@ impl Renderer {
                 ubuf.as_entire_binding(),
                 wgpu::BindingResource::TextureView(&glow),
                 wgpu::BindingResource::TextureView(&grain),
+                wgpu::BindingResource::TextureView(&curves),
             ],
         );
         let ts = stamp(first, true);
@@ -1273,6 +1289,46 @@ impl Renderer {
         pass.set_pipeline(&self.grade_pipes.grade);
         pass.set_bind_group(0, &bind, &[]);
         pass.draw(0..3, 0..1);
+    }
+
+    /// The baked curves of `g` (D28), uploaded once per distinct curve set and cached; the dummy
+    /// texture when `g` has none (the shader then never reads it).
+    fn curve_view(&mut self, g: &ResolvedGrade) -> wgpu::TextureView {
+        if curves::active(g) == (false, false) {
+            return Self::view(&self.dummy);
+        }
+        let key = curves::key(g);
+        if let Some((_, t)) = self.curve_cache.iter().find(|(k, _)| *k == key) {
+            return Self::view(t);
+        }
+        let size = (curves::WIDTH, curves::ROWS);
+        let t = texture(
+            &self.gpu.device,
+            "curves",
+            size,
+            wgpu::TextureFormat::Rgba16Float,
+            wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+        );
+        self.gpu.queue.write_texture(
+            t.as_image_copy(),
+            &curves::bake(g),
+            wgpu::TexelCopyBufferLayout {
+                offset: 0,
+                bytes_per_row: Some(size.0 * 8),
+                rows_per_image: None,
+            },
+            wgpu::Extent3d {
+                width: size.0,
+                height: size.1,
+                depth_or_array_layers: 1,
+            },
+        );
+        // Four clip slots plus the twelve look thumbnails.
+        if self.curve_cache.len() >= 16 {
+            self.curve_cache.remove(0);
+        }
+        self.curve_cache.push((key, t.clone()));
+        Self::view(&t)
     }
 
     /// Hashes the grain cells of `g` for a `size` target into a cached texture, one texel per
@@ -1963,6 +2019,29 @@ fn begin_timed<'e>(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Every shader module the renderer builds parses and validates (naga, no GPU): WGSL errors
+    /// otherwise only show at runtime.
+    #[test]
+    fn shader_validates() {
+        let bodies = ["clip", "quad", "nv12", "grade", "transition"]
+            .map(|n| (n.to_string(), format!("//{}", section(n))));
+        for (name, body) in bodies
+            .into_iter()
+            .chain([("clipgrade".into(), clip_grade_body())])
+        {
+            let m = naga::front::wgsl::parse_str(&wgsl(&body))
+                .unwrap_or_else(|e| panic!("{name}: {}", e.emit_to_string(&wgsl(&body))));
+            naga::valid::Validator::new(
+                naga::valid::ValidationFlags::all(),
+                // pack2x16float/unpack2x16float (f16_round); wgpu grants it on DX12.
+                naga::valid::Capabilities::default()
+                    | naga::valid::Capabilities::SHADER_FLOAT16_IN_FLOAT32,
+            )
+            .validate(&m)
+            .unwrap_or_else(|e| panic!("{name}: {e:?}"));
+        }
+    }
 
     #[test]
     fn fit_letterbox_and_pillarbox() {
