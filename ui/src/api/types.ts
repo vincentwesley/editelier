@@ -83,8 +83,59 @@ export interface Grade {
   film: Film | null;
   /** 0..1, default 0.7 (some looks raise their own floor). */
   skin_protect: number;
+  /** Absent = neutral (D28). */
+  wheels?: Wheels;
+  curves?: Curves;
+  /** Creative LUT after the tone curve; absent/null = none. */
+  lut?: GradeLut | null;
 }
-export type GradeParts = "all" | "fix" | "look" | "film";
+export type GradeParts = "all" | "fix" | "look" | "film" | "wheels" | "curves" | "lut";
+
+export type Rgb = [number, number, number];
+
+/** Colour wheels as [r, g, b] deltas, all zero = neutral. lift/gamma/offset/shadow/mid/high -1..1, gain -2..2. Absent fields = zero. */
+export interface Wheels {
+  lift?: Rgb;
+  gamma?: Rgb;
+  gain?: Rgb;
+  offset?: Rgb;
+  shadow?: Rgb;
+  mid?: Rgb;
+  high?: Rgb;
+}
+
+/**
+ * Control points [x, y], x strictly increasing (gap >= 1/1000 of the domain), at most 32; empty = neutral.
+ * Tone (r/g/b/luma): x, y 0..1. Hue curves: x degrees 0..<360 (periodic); hue_hue y -180..180 degrees,
+ * hue_sat y 0..2, hue_lum y -1..1. lum_sat: x 0..1, y 0..2. `flat` = zero slope at every point.
+ */
+export interface Curve {
+  points?: [number, number][];
+  flat?: boolean;
+}
+
+export interface Curves {
+  r?: Curve;
+  g?: Curve;
+  b?: Curve;
+  luma?: Curve;
+  hue_hue?: Curve;
+  hue_sat?: Curve;
+  hue_lum?: Curve;
+  lum_sat?: Curve;
+}
+
+/** An imported LUT by content: lowercase hex SHA-256 + display name (never a path). */
+export interface LutRef {
+  hash: string;
+  name: string;
+}
+
+/** strength 0..1.5, default 1. */
+export interface GradeLut {
+  file: LutRef;
+  strength?: number;
+}
 
 export const NEUTRAL_GRADE: Grade = { fix: { exposure: 0, temp: 0, tint: 0 }, look: null, strength: 1, film: null, skin_protect: 0.7 };
 

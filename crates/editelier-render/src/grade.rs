@@ -2,7 +2,7 @@
 //! the white-balance matrix worked out here on the CPU. Only enabled ops get a flag bit, so a
 //! neutral grade runs exactly the M1 maths (A-COL-01).
 
-use editelier_core::{Fix, LookParams, ResolvedGrade};
+use editelier_core::{BAND_HUES, CurveKind, Fix, LookParams, ResolvedGrade};
 
 /// Before/after view of the grade (D24): `Full` shows the source, `SplitAt(x)` shows the source
 /// left of display x (0..1) and the grade right of it.
@@ -23,9 +23,6 @@ pub(crate) const F_GRAIN: u32 = 32;
 const F_MATTE: u32 = 64;
 const F_MONO: u32 = 128;
 const F_SKIN_VIEW: u32 = 256;
-
-/// Band centres, OKLCh degrees (core `Band` docs).
-const BAND_HUE: [f32; 8] = [30.0, 60.0, 100.0, 140.0, 200.0, 260.0, 300.0, 330.0];
 
 /// Oklab chroma of a split-tone amount of 1.
 const SPLIT_CHROMA: f32 = 0.1;
@@ -140,7 +137,7 @@ pub(crate) fn uniform(g: &ResolvedGrade, t: &Target) -> (Vec<u8>, u32) {
         tint: 0.0,
         black_lift: [0.0; 3],
         white_cap: 255.0,
-        ..*look
+        ..look.clone()
     };
     if tone_and_colour != LookParams::default() {
         flags |= F_LOOK;
@@ -199,8 +196,16 @@ pub(crate) fn uniform(g: &ResolvedGrade, t: &Target) -> (Vec<u8>, u32) {
     f.extend([lift[0], lift[1], lift[2], look.white_cap / 255.0]);
     f.extend([film.halation, film.bloom, film.grain, film.grain_size]);
     f.extend([film.vignette, film.matte.unwrap_or(0.0), 0.0, split]);
-    for (b, hue) in look.bands.iter().zip(BAND_HUE) {
-        f.extend([b.hue_shift, b.sat, b.lum, hue]);
+    // The look's hue curves sampled at the M2 band centres: exact for looks migrated from bands
+    // (flat points there); baked curve LUTs replace this in M5 R1.
+    let c = &look.curves;
+    for hue in BAND_HUES {
+        f.extend([
+            c.hue_hue.eval(CurveKind::HueShift, hue),
+            c.hue_sat.eval(CurveKind::HueSat, hue),
+            c.hue_lum.eval(CurveKind::HueLum, hue),
+            hue,
+        ]);
     }
     let mut bytes = super::floats(&f);
     bytes.extend(super::words(&[flags, t.frame as u32, t.orient_inv, 0]));

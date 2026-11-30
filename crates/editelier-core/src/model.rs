@@ -5,7 +5,7 @@
 //! lengths); free `tracks` hold items placed at an absolute time or anchored to a main clip, so a
 //! ripple edit on main moves anchored items without rewriting anything.
 
-use crate::{Anim, Ease, Framing, Grade, Prop, Xf};
+use crate::{Anim, Ease, Framing, Grade, LutRef, Prop, Xf};
 use craft_time::{FrameRate, Tick};
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
@@ -65,6 +65,9 @@ pub struct MediaRef {
     /// Log curve and BT.2020 primaries into scene-linear. Absent = false.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub apple_log: bool,
+    /// Input LUT (camera log to Rec.709, D28), applied before the SDR inverse. Absent = none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub input_lut: Option<LutRef>,
 }
 
 impl MediaRef {

@@ -1942,6 +1942,7 @@ mod tests {
                 has_audio: false,
             },
             apple_log: false,
+            input_lut: None,
         }]);
         let file = std::env::temp_dir()
             .join("editelier-commands-test")

@@ -375,6 +375,7 @@ impl Command {
                     path: path.clone(),
                     meta: meta.clone(),
                     apple_log: false,
+                    input_lut: None,
                 });
                 Ok(Some(id))
             }
@@ -711,6 +712,9 @@ impl Command {
                             (g.strength, g.skin_protect) = (grade.strength, grade.skin_protect);
                         }
                         GradeParts::Film => g.film = grade.film,
+                        GradeParts::Wheels => g.wheels.clone_from(&grade.wheels),
+                        GradeParts::Curves => g.curves.clone_from(&grade.curves),
+                        GradeParts::Lut => g.lut.clone_from(&grade.lut),
                     }
                 }
                 Ok(None)

@@ -476,6 +476,9 @@ pub fn neutral_grade() -> ResolvedGrade {
         look: LookParams::default(),
         film: Film::default(),
         skin_protect: 0.7,
+        wheels: Default::default(),
+        curves: Default::default(),
+        lut: None,
     }
 }
 
