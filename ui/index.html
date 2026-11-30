@@ -219,9 +219,11 @@
       <div class="panel-head side-tabs" role="tablist" aria-label="Side panel">
         <button type="button" role="tab" id="tab-inspector" aria-controls="inspector" aria-selected="true">Inspector</button>
         <button type="button" role="tab" id="tab-looks" aria-controls="looks" aria-selected="false" tabindex="-1">Looks</button>
+        <button type="button" role="tab" id="tab-mixer" aria-controls="mixer" aria-selected="false" tabindex="-1">Mixer</button>
       </div>
       <div class="inspector__body" id="inspector" role="tabpanel" aria-labelledby="tab-inspector"></div>
       <div class="looks" id="looks" role="tabpanel" aria-labelledby="tab-looks" hidden></div>
+      <div class="inspector__body mixer" id="mixer" role="tabpanel" aria-labelledby="tab-mixer" hidden></div>
     </aside>
 
     <section class="timeline" aria-labelledby="h-timeline">
@@ -240,12 +242,7 @@
         <button type="button" class="tbtn" data-action="zoomFit">Fit</button>
       </div>
       <div class="tl">
-        <div class="tl__labels" aria-hidden="true">
-          <span class="tl__label tl__label--ruler"></span>
-          <span class="tl__label tl__label--titles">Titles</span>
-          <span class="tl__label tl__label--main">Video</span>
-          <span class="tl__label tl__label--music">Music</span>
-        </div>
+        <div class="tl__labels" id="tl-labels"></div>
         <div class="tl__scroll" id="tl-scroll" role="group" tabindex="0" aria-label="Timeline. Click to place the playhead, drag clips to reorder, drag clip edges to trim." aria-describedby="tl-clips">
           <div class="tl__spacer" id="tl-spacer"></div>
           <canvas id="tl-canvas"></canvas>
@@ -292,6 +289,24 @@
         <button type="button" class="hs-btn hs-btn--secondary" id="export-cancel" hidden>Cancel export</button>
         <button type="button" class="hs-btn hs-btn--secondary" id="export-reveal" hidden>Show in folder</button>
         <button type="submit" class="hs-btn" id="export-go" value="go">Export</button>
+      </div>
+    </form>
+  </dialog>
+
+  <dialog id="speed-dialog" class="hs-dialog dlg" aria-labelledby="h-speed">
+    <div class="dlg__head">
+      <h1 id="h-speed">Speed</h1>
+      <button type="button" class="dlg__close" data-close aria-label="Close"><span class="hs-icon i-close" aria-hidden="true"></span></button>
+    </div>
+    <form id="speed-form" method="dialog">
+      <fieldset class="speed__presets">
+        <legend>Presets</legend>
+        <div class="row" id="speed-presets"></div>
+      </fieldset>
+      <label class="field"><span>Custom (0.1 to 10 times)</span><input class="hs-input" id="speed-custom" type="number" min="0.1" max="10" step="0.05" required inputmode="decimal"></label>
+      <label class="field field--check"><input type="checkbox" class="hs-check" id="speed-pitch"><span>Keep the voice pitch (no chipmunk or slow-motion voice)</span></label>
+      <div class="dlg__actions">
+        <button type="submit" class="hs-btn" id="speed-go" value="go">Apply</button>
       </div>
     </form>
   </dialog>

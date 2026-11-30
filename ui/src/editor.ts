@@ -1,16 +1,17 @@
 // The editor screen: actions (shared by keys, buttons and the All actions menu), top bar, media bin, viewer
 // transport and inspector. The timeline canvas lives in timeline.ts, dialogs in dialogs.ts.
 import * as api from "./api/commands";
-import { TICKS_PER_SECOND as S, type MediaRef, type Project, type Snapshot, type Ticks, type TitleFont } from "./api/types";
-import { openExport, openShortcuts } from "./dialogs";
+import { TICKS_PER_SECOND as S, type Anim, type Ease, type Item, type MediaRef, type Project, type Prop, type Snapshot, type Speed, type Ticks, type TitleFont, type TransitionKind } from "./api/types";
+import { openExport, openShortcuts, openSpeed } from "./dialogs";
 import { $, announce, h } from "./dom";
 import { ACTIONS, chordOf, displayChord, KEYMAPS, type Action } from "./keymap";
-import { ASPECTS, clipLength, editPoints, frameTicks, mainIndexAt, mainStarts, quantize, timelineEnd } from "./model";
+import { ASPECTS, clipLength, cutNear, EASES, editPoints, frameTicks, hasKeys, keyAt, mainIndexAt, mainStarts, mediaTime, paramAt, PROPS, quantize, timelineEnd, transitionMax, TRANSITIONS } from "./model";
 import { copyGrade, initLooks, pasteGrade, toggleBefore } from "./looks";
 import { mountPreview } from "./preview";
 import { applySnap, edit, setKeymap, state, subscribe, update } from "./state";
 import { formatTimecode } from "./timecode";
-import { initTimeline, setDropMedia, setZoom, zoomFit } from "./timeline";
+import { initMixer } from "./mixer";
+import { addTrack, initTimeline, isLocked, setDropMedia, setZoom, stackAt, zoomFit } from "./timeline";
 import { showError, toast } from "./toast";
 
 const project = () => state.snap?.project ?? null;
@@ -144,7 +145,77 @@ export async function run(action: Action): Promise<void> {
       return pasteGrade();
     case "holdBefore": // keys hold it (looks.ts); a click toggles
       return toggleBefore();
+    case "addVideoTrack":
+    case "addAudioTrack":
+      return void addTrack(action === "addVideoTrack" ? "video" : "audio");
+    case "selectUp":
+    case "selectDown": {
+      const stack = stackAt(p, state.playhead);
+      if (!stack.length) return void toast("Nothing under the playhead to select.");
+      const i = stack.indexOf(state.selection ?? "");
+      const j = action === "selectUp" ? (i < 0 ? stack.length - 1 : Math.max(0, i - 1)) : i < 0 ? 0 : Math.min(stack.length - 1, i + 1);
+      return update({ selection: stack[j]!, picked: [] });
+    }
+    case "nudgeLeft":
+    case "nudgeRight": {
+      const it = selectedItem(p);
+      if (!it) return void toast("Select a clip on a video or audio track to move it. Main track clips stay packed: drag them to reorder.");
+      if (isLocked(it.track.id)) return void toast(`${it.track.name} is locked.`);
+      return void edit("item.move", { item_id: it.item.id, start: Math.max(0, it.item.start + (action === "nudgeLeft" ? -frame : frame)) });
+    }
+    case "linkItem": {
+      const it = selectedItem(p);
+      if (!it) return void toast("Select a clip on a video or audio track to link it to the main clip under it.");
+      return void edit(it.item.anchor ? "item.unanchor" : "item.anchor", { item_id: it.item.id });
+    }
+    case "addKeyframe": {
+      const tg = selectedTarget(p);
+      if (!tg) return void toast("Select a clip first.");
+      if (state.playhead < tg.start || state.playhead >= tg.start + tg.duration) return void toast("Move the playhead over the selected clip first.");
+      const t = mediaTime(tg.base, tg.speed, tg.start, state.playhead);
+      const props: Prop[] = tg.sound ? ["volume"] : visualProps;
+      const drag = ++gesture; // one undo step for the whole set
+      for (const prop of props) if (!(await edit("key.set", { target: tg.id, prop, t, v: paramAt(tg.anim, prop, t), drag }))) return;
+      return;
+    }
+    case "addTransition": {
+      const sel = p.timeline.main.findIndex((c) => c.id === state.selection);
+      const i = sel >= 0 && sel + 1 < p.timeline.main.length ? sel : cutNear(p.timeline.main, state.playhead);
+      if (i < 0) return void toast("Transitions go on a cut: add a second clip to the main track first.");
+      const max = transitionMax(p, i);
+      if (max < 1) return void toast("Not enough spare footage around that cut. Trim the clips a little first.");
+      const n = Math.max(1, Math.min(max, Math.round(p.canvas.frame_rate.num / p.canvas.frame_rate.den / 2)));
+      if (await edit("transition.set", { clip_id: p.timeline.main[i]!.id, transition: { kind: "dissolve", duration: n * frame } })) update({ selection: p.timeline.main[i]!.id, picked: [] });
+      return;
+    }
+    case "speed": {
+      const tg = selectedTarget(p);
+      if (!tg || tg.kind === "title") return void toast("Select a video or sound clip to change its speed.");
+      return openSpeed(tg.id, tg.speed);
+    }
+    case "showMixer":
+      return $("#tab-mixer").click();
   }
+}
+
+let gesture = Date.now();
+
+function selectedItem(p: Project) {
+  for (const track of p.timeline.tracks) for (const item of track.items) if (item.id === state.selection) return { track, item };
+  return null;
+}
+
+/** The selected main clip or item as a keyframe target (`sound`: an audio item, keyframed by volume only). */
+function selectedTarget(p: Project): (Target & { kind: "clip" | "title" | "audio"; sound: boolean }) | null {
+  const i = p.timeline.main.findIndex((c) => c.id === state.selection);
+  if (i >= 0) {
+    const c = p.timeline.main[i]!;
+    return { id: c.id, anim: c.anim, base: c.source_in, speed: c.speed, start: mainStarts(p.timeline.main)[i]!, duration: clipLength(c), kind: "clip", sound: false };
+  }
+  const it = selectedItem(p)?.item;
+  if (!it) return null;
+  const m = p.media.find((x) => x.id === it.media_id);
+  return { id: it.id, anim: it.anim, base: it.key_base, speed: it.speed, start: it.start, duration: it.duration, kind: it.kind, sound: it.kind === "audio" || m?.kind === "audio" };
 }
 
 // ---- keyboard ----
@@ -222,6 +293,154 @@ function renderBin(p: Project): void {
 // ---- inspector ----
 const field = (label: string, control: HTMLElement, out?: HTMLElement) => h("label", { class: "field" }, h("span", {}, label, out ?? null), control);
 
+/** What the keyframe controls edit: a main clip or a free-track item, with its media-time mapping. */
+interface Target {
+  id: string;
+  anim: Anim;
+  base: Ticks;
+  speed: Speed;
+  start: Ticks;
+  duration: Ticks;
+}
+
+const speedText = (sp: Speed) => `${+(sp.num / sp.den).toFixed(2)}×${sp.keep_pitch ? ", pitch kept" : ""}`;
+
+/** Value controls for `props`, each with a keyframe toggle (diamond) and, on a keyframe, its easing. */
+function animSection(p: Project, tg: Target, title: string, props: Prop[]): HTMLElement {
+  const inside = state.playhead >= tg.start && state.playhead < tg.start + tg.duration;
+  const t = mediaTime(tg.base, tg.speed, tg.start, Math.min(Math.max(state.playhead, tg.start), tg.start + tg.duration - 1));
+  const half = frameTicks(p.canvas.frame_rate) / 2;
+  const rows = props.map((prop) => {
+    const d = PROPS[prop];
+    const id = `in-${prop}`;
+    const key = keyAt(tg.anim, prop, t, half);
+    const keyed = hasKeys(tg.anim, prop);
+    const fmt = (v: number) => `${+v.toFixed(1)}${d.unit}`;
+    const shown = paramAt(tg.anim, prop, t) * d.scale;
+    const set = (v: number) => {
+      if (!keyed) return void edit("param.set", { target: tg.id, prop, v });
+      if (!inside) return void toast("Move the playhead over the clip to change a keyframed value.");
+      void edit("key.set", { target: tg.id, prop, t: key?.t ?? t, v });
+    };
+    return h(
+      "div",
+      { class: "field" },
+      h("span", {}, h("label", { for: id }, d.label), h("output", { id: `${id}-out`, for: id, class: "mono" }, fmt(shown))),
+      h(
+        "div",
+        { class: "kf-row" },
+        h(
+          "button",
+          {
+            type: "button",
+            class: "kf",
+            id: `${id}-key`,
+            "aria-pressed": String(!!key),
+            "aria-label": `${key ? "Remove the" : "Add a"} ${d.label} keyframe at the playhead`,
+            title: inside ? (key ? "Remove keyframe" : "Add keyframe") : "Move the playhead over the clip to add keyframes",
+            disabled: !inside,
+            onclick: () => void (key ? edit("key.remove", { target: tg.id, prop, t: key.t }) : edit("key.set", { target: tg.id, prop, t, v: shown / d.scale })),
+          },
+          h("span", { class: "kf__diamond", "aria-hidden": "true" }),
+        ),
+        h("input", {
+          id,
+          type: "range",
+          class: "range",
+          min: d.min,
+          max: d.max,
+          step: d.step,
+          value: Math.min(d.max, Math.max(d.min, shown)),
+          oninput: (e: Event) => ($(`#${id}-out`).textContent = fmt(Number((e.target as HTMLInputElement).value))),
+          onchange: (e: Event) => set(Number((e.target as HTMLInputElement).value) / d.scale),
+        }),
+      ),
+      key
+        ? h(
+            "label",
+            { class: "field kf-ease" },
+            h("span", {}, "Easing to the next keyframe"),
+            h(
+              "select",
+              { id: `${id}-ease`, class: "hs-select", onchange: (e: Event) => void edit("key.ease", { target: tg.id, prop, t: key.t, ease: (e.target as HTMLSelectElement).value as Ease }) },
+              ...EASES.map((x) => h("option", { value: x.id, selected: x.id === key.ease }, x.label)),
+              typeof key.ease === "object" ? h("option", { value: "", selected: true, disabled: true }, "Custom curve") : null,
+            ),
+          )
+        : null,
+    );
+  });
+  return h("section", { class: "insp-sec", "aria-label": title }, h("h4", {}, title), inside ? null : h("p", { class: "muted" }, "Move the playhead over this clip to add keyframes."), ...rows);
+}
+
+const visualProps: Prop[] = ["x", "y", "scale", "rotation", "opacity"];
+/** Transform for pictures, Volume for sound (main clips and video items with sound get both). */
+function animSections(p: Project, tg: Target, m: MediaRef | undefined, kind: "clip" | "title" | "audio"): HTMLElement[] {
+  const out: HTMLElement[] = [];
+  if (kind !== "audio" && m?.kind !== "audio") out.push(animSection(p, tg, "Transform", visualProps));
+  if (kind !== "title" && m?.kind !== "image" && (kind === "audio" || m?.probe.has_audio)) out.push(animSection(p, tg, "Volume", ["volume"]));
+  return out;
+}
+
+function speedRow(sp: Speed): HTMLElement {
+  return h("div", { class: "field-row" }, h("p", {}, "Speed ", h("span", { class: "mono" }, speedText(sp))), h("button", { type: "button", class: "tbtn", "data-action": "speed" }, "Change speed…"));
+}
+
+/** Transition picker for the cut after main clip `i`: kind and a duration handle in frames. */
+function transitionSection(p: Project, i: number): HTMLElement | null {
+  const c = p.timeline.main[i]!;
+  if (i + 1 >= p.timeline.main.length) return null;
+  const f = frameTicks(p.canvas.frame_rate);
+  const max = transitionMax(p, i);
+  const n = c.out ? Math.round(c.out.duration / f) : 0;
+  const fps = p.canvas.frame_rate.num / p.canvas.frame_rate.den;
+  const fmt = (k: number) => `${k} ${k === 1 ? "frame" : "frames"} (${(k / fps).toFixed(2)} s)`;
+  const kids: HTMLElement[] = [h("h4", {}, "Transition into the next clip")];
+  if (max < 1 && !c.out) kids.push(h("p", { class: "muted" }, "Not enough spare footage around this cut. Trim the end of this clip or the start of the next one a little first."));
+  else {
+    kids.push(
+      field(
+        "Kind",
+        h(
+          "select",
+          {
+            id: "in-tr-kind",
+            class: "hs-select",
+            onchange: (e: Event) => {
+              const kind = (e.target as HTMLSelectElement).value as TransitionKind | "";
+              const k = n || Math.max(1, Math.min(max, Math.round(fps / 2)));
+              void edit("transition.set", { clip_id: c.id, transition: kind ? { kind, duration: k * f } : null });
+            },
+          },
+          h("option", { value: "", selected: !c.out }, "None (cut)"),
+          ...TRANSITIONS.map((x) => h("option", { value: x.id, selected: c.out?.kind === x.id }, x.label)),
+        ),
+      ),
+    );
+    if (c.out) {
+      const out = c.out;
+      kids.push(
+        field(
+          "Length",
+          h("input", {
+            id: "in-tr-dur",
+            type: "range",
+            class: "range",
+            min: 1,
+            max: Math.max(max, n),
+            step: 1,
+            value: n,
+            oninput: (e: Event) => ($("#in-tr-dur-out").textContent = fmt(Number((e.target as HTMLInputElement).value))),
+            onchange: (e: Event) => void edit("transition.set", { clip_id: c.id, transition: { ...out, duration: Number((e.target as HTMLInputElement).value) * f } }),
+          }),
+          h("output", { id: "in-tr-dur-out", for: "in-tr-dur", class: "mono" }, fmt(n)),
+        ),
+      );
+    }
+  }
+  return h("section", { class: "insp-sec", "aria-label": "Transition" }, ...kids);
+}
+
 function renderInspector(p: Project): void {
   const box = $("#inspector");
   const focused = document.activeElement?.id;
@@ -230,6 +449,8 @@ function renderInspector(p: Project): void {
   const title = tl.titles.find((c) => c.id === sel);
   const music = tl.music.find((c) => c.id === sel);
   const clipI = tl.main.findIndex((c) => c.id === sel);
+  const item = tl.tracks.flatMap((t) => t.items).find((i) => i.id === sel);
+  const itemTarget = (i: Item): Target => ({ id: i.id, anim: i.anim, base: i.key_base, speed: i.speed, start: i.start, duration: i.duration });
   const media = (id: string) => p.media.find((m) => m.id === id);
   const del = (id: string) => h("button", { type: "button", class: "tbtn", onclick: () => void edit("clip.delete", { clip_id: id }) }, "Delete");
   let kids: (HTMLElement | null)[];
@@ -257,6 +478,7 @@ function renderInspector(p: Project): void {
       ),
       h("p", { class: "muted mono" }, `${tc(title.start)} for ${tc(title.duration)}`),
       del(title.id),
+      ...(item ? animSections(p, itemTarget(item), undefined, "title") : []),
     ];
   } else if (music) {
     const out = (id: string, v: string) => h("output", { id: id + "-out", for: id, class: "mono" }, v);
@@ -282,10 +504,28 @@ function renderInspector(p: Project): void {
       field("Fade out", range("in-fout", 0, maxFade, 0.1, music.fade_out / S, sec, (v) => void edit("music.update", { id: music.id, fade_out: v * S })), out("in-fout", sec(music.fade_out / S))),
       h("p", { class: "muted mono" }, `${tc(music.start)} for ${tc(clipLength(music))}`),
       del(music.id),
+      ...(item ? [speedRow(item.speed), ...animSections(p, itemTarget(item), media(music.media_id), "audio")] : []),
+    ];
+  } else if (item) {
+    const m = media(item.media_id ?? "");
+    const tr = tl.tracks.find((t) => t.items.includes(item))!;
+    kids = [
+      h("h3", {}, m?.name ?? "Missing media"),
+      h("p", { class: "muted" }, `${tr.name}${item.anchor ? ", linked to a main clip" : ""}`),
+      h("p", { class: "muted mono" }, `${tc(item.start)} for ${tc(item.duration)}`),
+      h(
+        "div",
+        { class: "row" },
+        h("button", { type: "button", class: "tbtn", "data-action": "linkItem", "aria-pressed": String(!!item.anchor) }, item.anchor ? "Unlink from main clip" : "Link to main clip"),
+        h("button", { type: "button", class: "tbtn", onclick: () => void edit("item.remove", { item_id: item.id }) }, "Delete"),
+      ),
+      m?.kind === "image" ? null : speedRow(item.speed),
+      ...animSections(p, itemTarget(item), m, item.kind),
     ];
   } else if (clipI >= 0) {
     const c = tl.main[clipI]!;
     const m = media(c.media_id);
+    const tg: Target = { id: c.id, anim: c.anim, base: c.source_in, speed: c.speed, start: mainStarts(tl.main)[clipI]!, duration: clipLength(c) };
     kids = [
       h("h3", {}, m?.name ?? "Missing media"),
       h(
@@ -312,6 +552,9 @@ function renderInspector(p: Project): void {
         : null,
       m?.probe.is_vfr ? h("p", { class: "note" }, "Phone footage with a variable frame rate. Editelier keeps every frame in sync and evens it out when you export.") : null,
       h("div", { class: "row" }, h("button", { type: "button", class: "tbtn", "data-action": "split" }, "Split at playhead"), del(c.id)),
+      m?.kind === "image" ? null : speedRow(c.speed),
+      ...animSections(p, tg, m, "clip"),
+      transitionSection(p, clipI),
     ];
   } else {
     kids = [
@@ -383,11 +626,13 @@ let lastProject: Project | null = null;
 let lastSel: string | null | undefined;
 let lastMedia: string | null | undefined;
 let lastKeymap = "";
+let lastPlayhead = -1;
 
 export function initEditor(): void {
   mountPreview($("#preview"));
   initTimeline(seek);
   initLooks();
+  initMixer();
   window.addEventListener("keydown", onKey);
   // Every [data-action] button anywhere runs its action (top bar, bin, transport, timeline bar, menu, inspector).
   document.addEventListener("click", (e) => {
@@ -483,7 +728,10 @@ export function initEditor(): void {
       if (lastProject && lastProject.id === p.id && s.snap!.undo_label) $("#save-state").textContent = "Saving…";
     }
     if (p !== lastProject || s.selectedMedia !== lastMedia) renderBin(p);
-    if (p !== lastProject || s.selection !== lastSel || keymapChanged) renderInspector(p);
+    // Keyframe toggles follow the playhead when it stops (not every frame while playing).
+    const moved = !s.rate && s.playhead !== lastPlayhead && !!s.selection;
+    if (p !== lastProject || s.selection !== lastSel || keymapChanged || moved) renderInspector(p);
+    lastPlayhead = s.playhead;
     lastProject = p;
     lastSel = s.selection;
     lastMedia = s.selectedMedia;

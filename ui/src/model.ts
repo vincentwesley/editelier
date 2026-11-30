@@ -1,5 +1,5 @@
 // Timeline maths and format data shared by the UI and the mock backend.
-import { TICKS_PER_SECOND, type Anim, type AspectId, type Canvas, type Clip, type Ease, type Key, type PresetId, type Project, type Prop, type Rational, type Speed, type Ticks, type Timeline, type Track } from "./api/types";
+import { TICKS_PER_SECOND, type Anim, type AspectId, type Canvas, type Clip, type Ease, type Key, type PresetId, type Project, type Prop, type Rational, type Speed, type Ticks, type Timeline, type Track, type TransitionKind } from "./api/types";
 
 /** Ticks per frame; exact for every common rate (that is why the tick rate is 254,016,000,000). */
 export const frameTicks = (r: Rational): Ticks => (TICKS_PER_SECOND * r.den) / r.num;
@@ -125,19 +125,25 @@ export function paramAt(anim: Anim, prop: Prop, t: Ticks): number {
   return a.v + (b.v - a.v) * ease(a.ease, (t - a.t) / (b.t - a.t));
 }
 
-export const keyAt = (anim: Anim, prop: Prop, t: Ticks): Key | null => {
+/** The key of `prop` within `tol` of media time `t` (the core snaps key times to whole frames, so pass half a frame). */
+export const keyAt = (anim: Anim, prop: Prop, t: Ticks, tol = 0): Key | null => {
   const p = anim[prop];
-  return p && "keys" in p ? (p.keys.find((k) => k.t === t) ?? null) : null;
+  return p && "keys" in p ? (p.keys.find((k) => Math.abs(k.t - t) <= tol) ?? null) : null;
 };
 export const hasKeys = (anim: Anim, prop: Prop) => !!anim[prop] && "keys" in anim[prop]!;
 
 /** Media time at timeline time `t` of something starting at `start` (floored like the core). */
 export const mediaTime = (base: Ticks, speed: Speed, start: Ticks, t: Ticks): Ticks => base + Math.floor(((t - start) * speed.num) / speed.den);
 
-/** A speed factor as the core's ratio (each part 1..=100): 0.25 -> 25/100, 4 -> 100/25. */
+/** A speed factor as the closest ratio the core takes (each part 1..=100, lowest terms): 1.5 -> 3/2, 0.3 -> 3/10. */
 export function speedRatio(x: number): { num: number; den: number } {
   const v = Math.min(10, Math.max(0.1, x));
-  return v <= 1 ? { num: Math.round(v * 100), den: 100 } : { num: 100, den: Math.round(100 / v) };
+  let best = { num: 1, den: 1 };
+  for (let den = 1; den <= 100; den++) {
+    const num = Math.min(100, Math.max(1, Math.round(v * den)));
+    if (Math.abs(num / den - v) < Math.abs(best.num / best.den - v) - 1e-12) best = { num, den };
+  }
+  return best;
 }
 
 /**
@@ -157,6 +163,33 @@ export function transitionMax(p: Project, i: number): number {
   const half = (c: Clip) => Math.floor(Math.round(clipLength(c) / f) / 2);
   return Math.max(0, Math.min(half(a), half(b), 2 * tail, 2 * head + 1));
 }
+
+/** Index of the main clip whose end is the cut nearest `t` (the last clip has no cut after it), or -1. */
+export function cutNear(main: Clip[], t: Ticks): number {
+  const starts = mainStarts(main);
+  let best = -1;
+  for (let i = 0; i + 1 < main.length; i++) if (best < 0 || Math.abs(starts[i + 1]! - t) < Math.abs(starts[best + 1]! - t)) best = i;
+  return best;
+}
+
+/** Speed presets as exact ratios (the core keeps num/den, so 1/4 stays exact). */
+export const SPEEDS: { label: string; num: number; den: number }[] = [
+  { label: "0.25×", num: 1, den: 4 },
+  { label: "0.5×", num: 1, den: 2 },
+  { label: "0.75×", num: 3, den: 4 },
+  { label: "1×", num: 1, den: 1 },
+  { label: "1.5×", num: 3, den: 2 },
+  { label: "2×", num: 2, den: 1 },
+  { label: "4×", num: 4, den: 1 },
+];
+
+export const TRANSITIONS: { id: TransitionKind; label: string }[] = [
+  { id: "dissolve", label: "Dissolve" },
+  { id: "dip_black", label: "Dip to black" },
+  { id: "dip_white", label: "Dip to white" },
+  { id: "wipe_left", label: "Wipe left" },
+  { id: "wipe_right", label: "Wipe right" },
+];
 
 export const NTSC: Rational ={ num: 30000, den: 1001 };
 

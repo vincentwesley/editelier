@@ -2,8 +2,8 @@
 // scroll at display rate. Native horizontal scrolling: a wide spacer scrolls under a sticky, viewport-sized canvas.
 // Lanes (model.ts `lanes`): video tracks above the main track, audio tracks below, and a drop zone at each end that makes
 // a new track. Track headers on the left are real buttons (reorder, remove); mixing lives in the Mixer tab.
-import { TICKS_PER_SECOND as S, type Anim, type Item, type Project, type Speed, type Ticks, type Track } from "./api/types";
-import { $, h } from "./dom";
+import { TICKS_PER_SECOND as S, type Anim, type Item, type Project, type Speed, type Strip, type Ticks, type Track } from "./api/types";
+import { $, announce, h } from "./dom";
 import { clipLength, editPoints, lanes, mainIndexAt, mainStarts, quantize, timelineEnd, type Lane } from "./model";
 import { edit, state, subscribe, update } from "./state";
 import { formatTimecode } from "./timecode";
@@ -32,6 +32,7 @@ let laneCache: { project: Project | null; list: Lane[] } = { project: null, list
 const images = new Map<string, HTMLImageElement>();
 
 const project = () => state.snap?.project ?? null;
+export const isLocked = (track: string | undefined) => !!track && state.locked.includes(track);
 const laneList = () => {
   const p = project();
   if (laneCache.project !== p) laneCache = { project: p, list: lanes(p?.timeline ?? null) };
@@ -189,15 +190,16 @@ function drawItems(p: Project, lane: Lane, t0: Ticks, t1: Ticks, c: Colors) {
   const W = canvas.clientWidth;
   for (const it of tr.items) {
     let s = it.start;
-    const moving = drag?.kind === "move" && drag.moved && drag.hit.id === it.id;
-    if (moving) {
-      if (drag!.kind === "move" && drag.lane.track?.id !== tr.id) continue; // drawn on the lane it is going to
-      s = (drag as { t: Ticks }).t;
+    const mv = drag?.kind === "move" && drag.moved && drag.hit.id === it.id ? drag : null;
+    if (mv) {
+      if (mv.lane.track?.id !== tr.id) continue; // drawn on the lane it is going to
+      s = mv.t;
     }
     if (s > t1 || s + it.duration < t0) continue;
     const x0 = toX(s);
     const x1 = toX(s + it.duration);
     const sel = state.selection === it.id;
+    ctx.globalAlpha = isLocked(tr.id) ? 0.5 : 1;
     if (it.kind === "audio") {
       const m = music.get(it.id);
       // Waveform placeholder until the core sends peaks: stable pseudo-random bars, scaled by gain.
@@ -239,6 +241,7 @@ function drawItems(p: Project, lane: Lane, t0: Ticks, t1: Ticks, c: Colors) {
       ctx.fillRect(Math.round(x0) - 1, toY - 3, 6, 6);
     }
     if (sel) diamonds(it.anim, it.key_base, it.speed, s, s + it.duration, lane.y + lane.h - 3, c);
+    ctx.globalAlpha = 1;
   }
 }
 
@@ -459,13 +462,20 @@ function moveTrack(tr: Track, dir: "up" | "down"): void {
 
 function syncHeaders(p: Project | null): void {
   const box = $("#tl-labels");
+  // Header buttons are rebuilt on every edit: keep keyboard focus on the same button.
+  const focused = box.contains(document.activeElement) ? document.activeElement!.getAttribute("aria-label") : null;
   const ls = laneList();
   box.style.gridTemplateRows = ls.map((l) => `${l.h}px`).join(" ");
   box.replaceChildren(
     ...ls.map((l) => {
       const cls = `tl__label tl__label--${l.kind}`;
       if (l.kind === "ruler") return h("div", { class: cls });
-      if (l.kind === "main") return h("div", { class: cls }, h("span", { class: "tl__name" }, "Main"));
+      const toggle = (label: string, text: string, on: boolean, onclick: () => void) => h("button", { type: "button", class: "tl__btn", "aria-label": label, title: label, "aria-pressed": String(on), disabled: !p, onclick }, text);
+      const mixButtons = (name: string, id: string | null, mix: Strip) => [
+        toggle(`Mute ${name}`, "M", mix.mute, () => void edit("mix.set", { track_id: id, mix: { ...mix, mute: !mix.mute } })),
+        toggle(`Solo ${name}`, "S", mix.solo, () => void edit("mix.set", { track_id: id, mix: { ...mix, solo: !mix.solo } })),
+      ];
+      if (l.kind === "main") return h("div", { class: cls, role: "group", "aria-label": "Main track" }, h("span", { class: "tl__name" }, "Main"), ...(p ? mixButtons("Main", null, p.timeline.main_mix) : []));
       if (l.kind === "newVideo" || l.kind === "newAudio") {
         const video = l.kind === "newVideo";
         return h("div", { class: cls }, h("button", { type: "button", class: "tl__add", "data-action": video ? "addVideoTrack" : "addAudioTrack", disabled: !p }, video ? "+ Video track" : "+ Audio track"));
@@ -480,12 +490,15 @@ function syncHeaders(p: Project | null): void {
         "div",
         { class: cls, role: "group", "aria-label": `${tr.name} track` },
         h("span", { class: "tl__name", title: tr.name }, tr.name),
+        ...mixButtons(tr.name, tr.id, tr.mix),
+        toggle(`Lock ${tr.name}`, "L", isLocked(tr.id), () => update({ locked: isLocked(tr.id) ? state.locked.filter((x) => x !== tr.id) : [...state.locked, tr.id] })),
         btn(`Move ${tr.name} up`, "↑", topmost, () => moveTrack(tr, "up")),
         btn(`Move ${tr.name} down`, "↓", lowest, () => moveTrack(tr, "down")),
         btn(`Remove ${tr.name}${tr.items.length ? ` and its ${tr.items.length} ${tr.items.length === 1 ? "clip" : "clips"}` : ""}`, "×", false, () => void edit("track.remove", { track_id: tr.id })),
       );
     }),
   );
+  if (focused) box.querySelector<HTMLElement>(`[aria-label="${CSS.escape(focused)}"]`)?.focus();
 }
 
 function syncList(p: Project | null): void {
@@ -534,8 +547,13 @@ export function initTimeline(seek: (t: Ticks) => void): void {
   let lastProject: Project | null = null;
   let lastPx = 0;
   let lastHeight = height();
+  let lastLocked = state.locked;
   subscribe((s) => {
     const p = s.snap?.project ?? null;
+    if (s.locked !== lastLocked) {
+      lastLocked = s.locked;
+      syncHeaders(p);
+    }
     if (p !== lastProject || s.pxPerSec !== lastPx) {
       if (p !== lastProject) {
         syncList(p);
@@ -594,7 +612,8 @@ export function initTimeline(seek: (t: Ticks) => void): void {
     if (!hit) {
       drag = { kind: "scrub" };
       seek(snap(toT(x), e.altKey, true));
-    } else if (hit.edge) drag = { kind: "trim", hit, x0: x, t: hit.edge === "in" ? hit.start : hit.end };
+    } else if (isLocked(hit.lane.track?.id)) announce(`${hit.lane.track!.name} is locked`);
+    else if (hit.edge) drag = { kind: "trim", hit, x0: x, t: hit.edge === "in" ? hit.start : hit.end };
     else drag = { kind: "move", hit, x0: x, moved: false, t: hit.start, index: hit.index, lane: hit.lane };
   });
 
@@ -616,7 +635,7 @@ export function initTimeline(seek: (t: Ticks) => void): void {
       else {
         drag.t = snap(Math.max(0, raw), e.altKey);
         const over = laneAt(localY(e));
-        if (over?.track && over.track.kind === drag.hit.lane.track!.kind) drag.lane = over;
+        if (over?.track && over.track.kind === drag.hit.lane.track!.kind && !isLocked(over.track.id)) drag.lane = over;
       }
     }
     redraw();
@@ -657,7 +676,7 @@ export function initTimeline(seek: (t: Ticks) => void): void {
     const p = project();
     const m = p?.media.find((x) => x.id === dropMedia);
     const lane = laneAt(localY(e));
-    if (!m || !lane || lane.kind === "ruler") return null;
+    if (!m || !lane || lane.kind === "ruler" || isLocked(lane.track?.id)) return null;
     const t = toT(localX(e));
     const sound = m.kind === "audio";
     if (lane.kind === "main") return sound ? { lane, t: snap(t, e.altKey), index: 0 } : { lane, ...insertIndex(t) };

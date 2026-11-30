@@ -17,6 +17,8 @@ export const state = {
   markIn: null as Ticks | null,
   markOut: null as Ticks | null,
   snapping: true,
+  /** Locked free tracks (view state, not saved): their clips can be selected but not moved, trimmed or dropped on. */
+  locked: [] as string[],
   /** Timeline zoom in CSS pixels per second. */
   pxPerSec: 60,
   keymap: "editelier" as KeymapId,
