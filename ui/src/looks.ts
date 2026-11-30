@@ -1,11 +1,13 @@
 // The Looks panel (D24, R06 §6.3): a strip of live look thumbnails, strength, skin protect, Light & colour,
 // scope, copy/paste grade and before/after. Built once; render() only syncs values so drags never lose focus.
 import * as api from "./api/commands";
-import { NEUTRAL_GRADE, type BeforeAfter, type Clip, type Grade, type GradeParts, type LookInfo, type Project } from "./api/types";
+import { NEUTRAL_GRADE, type BeforeAfter, type Clip, type Grade, type GradeParts, type LookInfo, type LutRef, type Project } from "./api/types";
+
 import { $, announce, h } from "./dom";
 import { detent, editedGrade, fmt, followsProject, gradeEdit, gridMove, isNeutralFix, partsOf, scopeIds, skinOn, targetClip, type Scope } from "./grade";
 import { chordOf } from "./keymap";
 import { clipLength, mainStarts } from "./model";
+import { importLut, initLuts, luts, lutSelect, onLutsChange } from "./luts";
 import { edit, state, subscribe } from "./state";
 import { showError, toast } from "./toast";
 
@@ -221,6 +223,27 @@ const fixSliders = [
   { s: slider({ id: "looks-temp", label: "Warmth", min: -100, max: 100, step: 1, show: (v) => fmt.amount(v / 100), patch: (v) => ({ fix: { ...cur().fix, temp: v / 100 } }) }), get: (g: Grade) => g.fix.temp, k: 100 },
   { s: slider({ id: "looks-tint", label: "Tint", min: -100, max: 100, step: 1, show: (v) => fmt.amount(v / 100), patch: (v) => ({ fix: { ...cur().fix, tint: v / 100 } }) }), get: (g: Grade) => g.fix.tint, k: 100 },
 ];
+// Creative LUT (D28): after the look, strength mixed in log.
+const lutStrength = slider({
+  id: "looks-lut-strength",
+  label: "LUT strength",
+  min: 0,
+  max: 150,
+  step: 1,
+  show: fmt.strength,
+  snap: detent,
+  patch: (v) => {
+    const l = cur().lut;
+    return { lut: l ? { ...l, strength: v / 100 } : null };
+  },
+});
+let lutKey = "";
+const pickLut = (file: LutRef | null) => apply({ lut: file ? { file, strength: cur().lut?.strength ?? 1 } : null });
+async function importCreative(): Promise<void> {
+  const r = await importLut();
+  if (r) pickLut(r);
+}
+
 function cur(): Grade {
   const p = project();
   return p ? editedGrade(p, scope, target(p)) : structuredClone(NEUTRAL_GRADE);
@@ -310,6 +333,18 @@ function build(): HTMLElement[] {
       h("button", { type: "button", id: "looks-auto", class: "tbtn", title: "Set light and white balance from this frame", onclick: () => { const p = project(); if (p) autoFix(scopeIds(p, scope, target(p), state.picked)); } }, "Auto"),
       ...fixSliders.map((f) => f.s.el),
     ),
+    h(
+      "details",
+      { class: "looks__more" },
+      h("summary", {}, "LUT"),
+      h(
+        "div",
+        { class: "looks__paste" },
+        h("span", { id: "looks-lut-slot", class: "looks__lut" }),
+        h("button", { type: "button", id: "looks-lut-import", class: "tbtn", title: "Add a .cube LUT file to your LUTs", onclick: () => void importCreative() }, "Import"),
+      ),
+      lutStrength.el,
+    ),
   ];
 }
 
@@ -385,6 +420,15 @@ function render(force = false): void {
   view.disabled = off || g.skin_protect <= 0;
   if (view.disabled && skinView) setSkinView(false);
   $<HTMLButtonElement>("#looks-auto").disabled = off || scope === "project";
+  const lk = [luts().map((l) => l.hash).join(), g.lut?.file.hash ?? "", off].join("|");
+  if (lk !== lutKey) {
+    lutKey = lk;
+    $("#looks-lut-slot").replaceChildren(lutSelect({ id: "looks-lut", label: "LUT", current: g.lut?.file ?? null, disabled: off, onpick: pickLut }));
+  }
+  if (drag?.input !== lutStrength.input) lutStrength.input.value = String(Math.round((g.lut?.strength ?? 1) * 100));
+  lutStrength.out.textContent = fmt.strength(Number(lutStrength.input.value));
+  lutStrength.input.disabled = off || !g.lut;
+  $<HTMLButtonElement>("#looks-lut-import").disabled = off;
   $<HTMLButtonElement>("#looks-all").disabled = scope === "project" || !t || p.timeline.main.length < 2;
   $<HTMLButtonElement>("#looks-paste").disabled = !clipboard || off;
   const key2 = [...state.keys].find(([, a]) => a === "holdBefore")?.[0];
@@ -418,6 +462,8 @@ export function initLooks(): void {
     });
   }
 
+  initLuts();
+  onLutsChange(() => render(true));
   void api.looksList().then((l) => {
     looks = l;
     $("#looks").replaceChildren(...build());

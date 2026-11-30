@@ -75,6 +75,8 @@ pub struct Core {
     pub tools: Option<Tools>,
     pub dirs: Dirs,
     pub gpu: Option<Gpu>,
+    /// Imported `.cube` LUTs (D28), `<data>/luts`.
+    pub luts: crate::luts::LutStore,
     jobs: Mutex<HashMap<String, CancelToken>>,
     /// Look-strip renderer, built on first use.
     thumbs: Mutex<Option<Renderer>>,
@@ -158,6 +160,7 @@ impl Core {
             engine,
             lib,
             tools: Tools::locate().map_err(|e| eprintln!("{e}")).ok(),
+            luts: crate::luts::LutStore::new(dirs.data.join("luts")),
             dirs,
             gpu,
             jobs: Mutex::new(HashMap::new()),
@@ -200,7 +203,7 @@ impl Core {
     /// After an edit: playback sees the new project, autosave picks it up.
     fn changed(&self, d: &mut Doc) {
         d.dirty = true;
-        library::sync_apple_log(&self.lib, d.session.project());
+        library::sync_media_color(&self.lib, d.session.project());
         self.engine.set_project(d.session.project().clone());
     }
 
@@ -210,6 +213,9 @@ impl Core {
 
     /// Make `session` the open project with a fresh journal; the old one closes cleanly.
     fn install(&self, session: Session, path: Option<PathBuf>, dirty: bool) -> Snapshot {
+        // Stored LUTs are registered before the first frame renders; missing ones are reported
+        // in the snapshot and render without.
+        self.luts.ensure();
         self.generation.fetch_add(1, Ordering::Relaxed);
         let mut d = Doc {
             id: self.counter.fetch_add(1, Ordering::Relaxed),
@@ -220,7 +226,7 @@ impl Core {
         };
         self.close_journal();
         d.restart_journal(&self.dirs.data, dirty);
-        library::sync_apple_log(&self.lib, d.session.project());
+        library::sync_media_color(&self.lib, d.session.project());
         self.engine.set_project(d.session.project().clone());
         self.engine.seek(Tick::ZERO);
         let s = self.snap(&d);
@@ -1328,6 +1334,46 @@ pub async fn dialog_open_media(app: AppHandle) -> Res<Option<Vec<String>>> {
             .add_filter("Video, audio and photos", library::MEDIA_EXTS)
             .blocking_pick_files();
         Ok(files.map(|v| v.iter().map(|f| f.to_string()).collect()))
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn dialog_open_lut(app: AppHandle) -> Res<Option<String>> {
+    blocking(move || {
+        let file = dialog(&app)
+            .add_filter("LUT (.cube)", &["cube"])
+            .blocking_pick_file();
+        Ok(file.map(|f| f.to_string()))
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn lut_import(
+    state: State<'_, crate::AppState>,
+    path: String,
+) -> Res<crate::luts::LutInfo> {
+    let c = core(&state);
+    blocking(move || c.luts.import(&path)).await
+}
+
+#[tauri::command]
+pub async fn lut_list(state: State<'_, crate::AppState>) -> Res<Vec<crate::luts::LutInfo>> {
+    let c = core(&state);
+    blocking(move || Ok(c.luts.list())).await
+}
+
+/// Removes a LUT from the store. Projects using it keep the reference and report it missing;
+/// returns the open project's snapshot, if one is open.
+#[tauri::command]
+pub async fn lut_remove(state: State<'_, crate::AppState>, hash: String) -> Res<Option<Snapshot>> {
+    let c = core(&state);
+    blocking(move || {
+        c.luts.remove(&hash)?;
+        // The open project (if any) re-renders without it: cached frames re-upload.
+        c.engine.invalidate();
+        Ok(c.with_doc(|d| Ok(c.snap(d))).ok())
     })
     .await
 }

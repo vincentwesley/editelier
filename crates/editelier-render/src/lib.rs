@@ -16,6 +16,7 @@ mod curves;
 mod grade;
 #[cfg(windows)]
 mod interop;
+mod lut;
 mod orient;
 mod quality;
 mod text;
@@ -24,6 +25,7 @@ pub use auto::auto_fix;
 pub use grade::BeforeAfter;
 #[cfg(windows)]
 pub use interop::{GpuImage, Interop, Nv12Frame};
+pub use lut::{LutId, register_lut, registered_lut, unregister_lut};
 pub use orient::Orient;
 pub use quality::ssim;
 pub use text::Fonts;
@@ -129,6 +131,9 @@ pub struct SourceColor {
     pub matrix: Matrix,
     pub full_range: bool,
     pub transfer: Transfer,
+    /// The media's input LUT (D28): applied to the code values first, its output read as SDR.
+    /// Not registered (missing from the store) = none.
+    pub input_lut: Option<LutId>,
 }
 
 impl SourceColor {
@@ -145,6 +150,7 @@ impl SourceColor {
             matrix,
             full_range: matches!(range, Some("pc" | "full" | "jpeg")),
             transfer: Transfer::Sdr,
+            input_lut: None,
         }
     }
 
@@ -209,6 +215,8 @@ pub enum Fit {
 }
 
 const SHADERS: &str = include_str!("shaders.wgsl");
+/// Tetrahedral LUT sampling, appended to the common part (functions only, no bindings).
+const LUT_WGSL: &str = include_str!("lut.wgsl");
 const CANVAS_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
 
 fn section(name: &str) -> &'static str {
@@ -229,10 +237,10 @@ fn module(device: &wgpu::Device, label: &str, body: &str) -> wgpu::ShaderModule 
     })
 }
 
-/// The common part of shaders.wgsl plus `body`.
+/// The common part of shaders.wgsl, lut.wgsl, then `body`.
 fn wgsl(body: &str) -> String {
     let common = SHADERS.split("\n//#").next().unwrap_or_default();
-    format!("{common}\n{body}")
+    format!("{common}\n{LUT_WGSL}\n{body}")
 }
 
 /// The input pass with the grade fused in: clip + grade (bindings moved to group 1) + clipgrade.
@@ -266,6 +274,32 @@ fn texture(
         usage,
         view_formats: &[],
     })
+}
+
+/// An `n`³ `Rgba32Float` 3D texture for a LUT cube (lut.wgsl).
+fn lut_cube(device: &wgpu::Device, n: u32) -> wgpu::Texture {
+    device.create_texture(&wgpu::TextureDescriptor {
+        label: Some("lut-cube"),
+        size: wgpu::Extent3d {
+            width: n,
+            height: n,
+            depth_or_array_layers: n,
+        },
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D3,
+        format: wgpu::TextureFormat::Rgba32Float,
+        usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+        view_formats: &[],
+    })
+}
+
+/// The creative LUT a grade draws with: none at 0 % or without a valid hash.
+fn creative_lut_id(g: &ResolvedGrade) -> Option<LutId> {
+    g.lut
+        .as_ref()
+        .filter(|l| l.strength > 0.0)
+        .and_then(|l| LutId::from_hex(&l.file.hash))
 }
 
 fn uniform(device: &wgpu::Device, bytes: &[u8]) -> wgpu::Buffer {
@@ -519,6 +553,10 @@ pub struct Renderer {
     timer: Option<GradeTimer>,
     /// Baked curve textures by [`curves::key`], most recent last (clip slots + look thumbnails).
     curve_cache: Vec<(u64, wgpu::Texture)>,
+    /// Uploaded LUTs (cube, info) by id, most recent last (D28).
+    lut_cache: Vec<(LutId, wgpu::Texture, wgpu::Texture)>,
+    /// Bound in place of a LUT when there is none (`Rgba32Float`, 3D and 2D; never read).
+    dummy_lut: (wgpu::Texture, wgpu::Texture),
     quad_pipe: wgpu::RenderPipeline,
     out_pipes: Vec<(wgpu::TextureFormat, wgpu::RenderPipeline)>,
     nv12_pipe: wgpu::ComputePipeline,
@@ -672,6 +710,16 @@ impl Renderer {
             wgpu::TextureFormat::Rgba8Unorm,
             wgpu::TextureUsages::TEXTURE_BINDING,
         );
+        let dummy_lut = (
+            lut_cube(device, 1),
+            texture(
+                device,
+                "dummy-lut-info",
+                (1, 1),
+                wgpu::TextureFormat::Rgba32Float,
+                wgpu::TextureUsages::TEXTURE_BINDING,
+            ),
+        );
         Renderer {
             gpu: gpu.clone(),
             clip_pipe,
@@ -685,6 +733,8 @@ impl Renderer {
             targets: Vec::new(),
             timer: None,
             curve_cache: Vec::new(),
+            lut_cache: Vec::new(),
+            dummy_lut,
             quad_pipe,
             out_pipes: Vec::new(),
             nv12_pipe,
@@ -825,7 +875,10 @@ impl Renderer {
         {
             return Err(RenderError("frame buffer is smaller than its size".into()));
         }
-        self.slot_mut(slot);
+        // LUTs that aren't registered (missing from the store) render without.
+        let input = self.lut_views(f.color.input_lut);
+        let creative_id = creative_lut_id(&self.slot_mut(slot).grade);
+        let creative = self.lut_views(creative_id);
         let device = &self.gpu.device;
         let s = &mut self.slots[slot];
         if !s
@@ -863,7 +916,8 @@ impl Renderer {
         }
         let clip = s.clip.as_mut().expect("clip set above");
         let linear = matches!(f.pixels, Pixels::RgbaF16 { linear: true, .. });
-        clip.hdr = linear || (f.color.transfer != Transfer::Sdr && !rgba);
+        // An input LUT's output is SDR display, whatever the source was.
+        clip.hdr = input.is_none() && (linear || (f.color.transfer != Transfer::Sdr && !rgba));
         s.orient = f.orient;
         let s = &self.slots[slot];
         let clip = s.clip.as_ref().expect("clip set above");
@@ -897,6 +951,7 @@ impl Renderer {
         let (kr, kb) = f.color.matrix.kr_kb();
         let mut u = floats(&[kr, kb, code_scale, f.color.full_range as u32 as f32]);
         let transfer = match f.color.transfer {
+            _ if input.is_some() => 0,
             _ if linear => 4,
             _ if rgba => 0,
             Transfer::Sdr => 0,
@@ -904,7 +959,7 @@ impl Renderer {
             Transfer::Pq => 2,
             Transfer::AppleLog => 3,
         };
-        u.extend(words(&[rgba as u32, transfer, 0, 0]));
+        u.extend(words(&[rgba as u32, transfer, input.is_some() as u32, 0]));
         let ubuf = uniform(device, &u);
         let (a_view, b_view) = match f.pixels {
             #[cfg(windows)]
@@ -916,8 +971,13 @@ impl Renderer {
         // into the input pass, the neutral one without a grade uniform; timing wants the real pass.
         let (gbytes, gflags) = grade::uniform(
             &s.grade,
-            &Self::grade_target(s, clip, self.bypass, self.skin_view),
+            &grade::Target {
+                lut: creative.is_some(),
+                ..Self::grade_target(s, clip, self.bypass, self.skin_view)
+            },
         );
+        let (in_cube, in_info) = self.lut_or_dummy(input);
+        let (g_cube, g_info) = self.lut_or_dummy(creative);
         let fused = self.timer.is_none() && gflags & grade::F_GLOW == 0;
         let neutral = fused && gflags == 0;
         let views = [Self::view(&clip.scene), Self::view(&clip.out)];
@@ -960,6 +1020,14 @@ impl Renderer {
                     binding: 3,
                     resource: ubuf.as_entire_binding(),
                 },
+                wgpu::BindGroupEntry {
+                    binding: 4,
+                    resource: wgpu::BindingResource::TextureView(&in_cube),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 5,
+                    resource: wgpu::BindingResource::TextureView(&in_info),
+                },
             ],
         });
         let gbind = graded.as_ref().map(|(gbuf, grain, curves)| {
@@ -982,6 +1050,14 @@ impl Renderer {
                     wgpu::BindGroupEntry {
                         binding: 5,
                         resource: wgpu::BindingResource::TextureView(curves),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 6,
+                        resource: wgpu::BindingResource::TextureView(&g_cube),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 7,
+                        resource: wgpu::BindingResource::TextureView(&g_info),
                     },
                 ],
             })
@@ -1086,6 +1162,7 @@ impl Renderer {
             aspect: w as f32 / h as f32,
             split,
             skin_view,
+            lut: false,
         }
     }
 
@@ -1198,6 +1275,12 @@ impl Renderer {
         };
         let size = (dst.width(), dst.height());
         let dst = &Self::view(dst);
+        let lut = self.lut_views(creative_lut_id(g));
+        let t = &grade::Target {
+            lut: lut.is_some(),
+            ..*t
+        };
+        let (lut_cube, lut_info) = self.lut_or_dummy(lut);
         let (bytes, flags) = grade::uniform(g, t);
         let ubuf = uniform(&self.gpu.device, &bytes);
         let levels =
@@ -1282,6 +1365,8 @@ impl Renderer {
                 wgpu::BindingResource::TextureView(&glow),
                 wgpu::BindingResource::TextureView(&grain),
                 wgpu::BindingResource::TextureView(&curves),
+                wgpu::BindingResource::TextureView(&lut_cube),
+                wgpu::BindingResource::TextureView(&lut_info),
             ],
         );
         let ts = stamp(first, true);
@@ -1329,6 +1414,170 @@ impl Renderer {
         }
         self.curve_cache.push((key, t.clone()));
         Self::view(&t)
+    }
+
+    /// The cube and info views of registered LUT `id`, uploaded once per renderer and cached;
+    /// `None` without an id or when it isn't registered (removed or missing from the store).
+    fn lut_views(&mut self, id: Option<LutId>) -> Option<(wgpu::TextureView, wgpu::TextureView)> {
+        let id = id?;
+        let Some(lut) = registered_lut(id) else {
+            self.lut_cache.retain(|(k, ..)| *k != id);
+            return None;
+        };
+        if let Some((_, c, i)) = self.lut_cache.iter().find(|(k, ..)| *k == id) {
+            return Some((Self::view(c), Self::view(i)));
+        }
+        let t = lut::texels(&lut);
+        let (device, queue) = (&self.gpu.device, &self.gpu.queue);
+        let cube = lut_cube(device, t.n);
+        queue.write_texture(
+            cube.as_image_copy(),
+            &floats(&t.cube),
+            wgpu::TexelCopyBufferLayout {
+                offset: 0,
+                bytes_per_row: Some(t.n * 16),
+                rows_per_image: Some(t.n),
+            },
+            cube.size(),
+        );
+        let info = texture(
+            device,
+            "lut-info",
+            (lut::INFO_W, t.info_rows),
+            wgpu::TextureFormat::Rgba32Float,
+            wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+        );
+        queue.write_texture(
+            info.as_image_copy(),
+            &floats(&t.info),
+            wgpu::TexelCopyBufferLayout {
+                offset: 0,
+                bytes_per_row: Some(lut::INFO_W * 16),
+                rows_per_image: None,
+            },
+            info.size(),
+        );
+        // Input + creative LUTs of a few clips; a 129³ cube is 34 MB.
+        if self.lut_cache.len() >= 4 {
+            self.lut_cache.remove(0);
+        }
+        self.lut_cache.push((id, cube.clone(), info.clone()));
+        Some((Self::view(&cube), Self::view(&info)))
+    }
+
+    /// `lut`'s views, or the dummies the shaders never read without one.
+    fn lut_or_dummy(
+        &self,
+        lut: Option<(wgpu::TextureView, wgpu::TextureView)>,
+    ) -> (wgpu::TextureView, wgpu::TextureView) {
+        lut.unwrap_or_else(|| (Self::view(&self.dummy_lut.0), Self::view(&self.dummy_lut.1)))
+    }
+
+    /// lut.wgsl's `lut_apply` of registered LUT `id` on each of `inputs`, nothing else
+    /// (A-COL-06 GPU tests against the CPU reference).
+    #[doc(hidden)]
+    pub fn lut_probe(&mut self, id: LutId, inputs: &[[f32; 3]]) -> Result<Vec<[f32; 3]>> {
+        let (cube, info) = self
+            .lut_views(Some(id))
+            .ok_or_else(|| RenderError("that LUT isn't registered".into()))?;
+        const W: u32 = 256;
+        let h = inputs.len().max(1).div_ceil(W as usize) as u32;
+        let mut px = vec![0.0f32; (W * h * 4) as usize];
+        for (o, v) in px.as_chunks_mut::<4>().0.iter_mut().zip(inputs) {
+            o[..3].copy_from_slice(v);
+        }
+        let device = self.gpu.device.clone();
+        let f32x4 = wgpu::TextureFormat::Rgba32Float;
+        let input = texture(
+            &device,
+            "lut-probe-in",
+            (W, h),
+            f32x4,
+            wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+        );
+        self.gpu.queue.write_texture(
+            input.as_image_copy(),
+            &floats(&px),
+            wgpu::TexelCopyBufferLayout {
+                offset: 0,
+                bytes_per_row: Some(W * 16),
+                rows_per_image: None,
+            },
+            input.size(),
+        );
+        let out = texture(
+            &device,
+            "lut-probe-out",
+            (W, h),
+            f32x4,
+            wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
+        );
+        let m = shader(&device, "lutprobe");
+        let pipe = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("lut-probe"),
+            layout: None,
+            vertex: wgpu::VertexState {
+                module: &m,
+                entry_point: Some("vs_full"),
+                compilation_options: Default::default(),
+                buffers: &[],
+            },
+            fragment: Some(wgpu::FragmentState {
+                module: &m,
+                entry_point: Some("fs_lut_probe"),
+                compilation_options: Default::default(),
+                targets: &[Some(f32x4.into())],
+            }),
+            primitive: Default::default(),
+            depth_stencil: None,
+            multisample: Default::default(),
+            multiview_mask: None,
+            cache: None,
+        });
+        let in_view = Self::view(&input);
+        let bind = self.bind(
+            &pipe,
+            &[
+                wgpu::BindingResource::TextureView(&in_view),
+                wgpu::BindingResource::TextureView(&cube),
+                wgpu::BindingResource::TextureView(&info),
+            ],
+        );
+        let buf = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("lut-probe"),
+            size: (W * 16 * h) as u64,
+            usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+            mapped_at_creation: false,
+        });
+        let mut enc = device.create_command_encoder(&Default::default());
+        {
+            let mut pass = begin(&mut enc, &Self::view(&out), None);
+            pass.set_pipeline(&pipe);
+            pass.set_bind_group(0, &bind, &[]);
+            pass.draw(0..3, 0..1);
+        }
+        enc.copy_texture_to_buffer(
+            out.as_image_copy(),
+            wgpu::TexelCopyBufferInfo {
+                buffer: &buf,
+                layout: wgpu::TexelCopyBufferLayout {
+                    offset: 0,
+                    bytes_per_row: Some(W * 16),
+                    rows_per_image: None,
+                },
+            },
+            out.size(),
+        );
+        self.gpu.queue.submit([enc.finish()]);
+        let bytes = self.map(&buf)?;
+        let f = |b: &[u8]| f32::from_le_bytes([b[0], b[1], b[2], b[3]]);
+        Ok(bytes
+            .as_chunks::<16>()
+            .0
+            .iter()
+            .take(inputs.len())
+            .map(|p| [f(&p[0..4]), f(&p[4..8]), f(&p[8..12])])
+            .collect())
     }
 
     /// Hashes the grain cells of `g` for a `size` target into a cached texture, one texel per
@@ -2024,7 +2273,7 @@ mod tests {
     /// otherwise only show at runtime.
     #[test]
     fn shader_validates() {
-        let bodies = ["clip", "quad", "nv12", "grade", "transition"]
+        let bodies = ["clip", "quad", "nv12", "grade", "transition", "lutprobe"]
             .map(|n| (n.to_string(), format!("//{}", section(n))));
         for (name, body) in bodies
             .into_iter()

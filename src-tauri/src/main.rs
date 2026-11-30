@@ -11,6 +11,7 @@ mod export;
 mod export_ffmpeg;
 mod journal;
 mod library;
+mod luts;
 mod measure;
 mod mix;
 mod preview;
@@ -116,6 +117,10 @@ fn main() {
             commands::import_media,
             commands::dialog_open_media,
             commands::dialog_open_project,
+            commands::dialog_open_lut,
+            commands::lut_import,
+            commands::lut_list,
+            commands::lut_remove,
             commands::dialog_pick_folder,
             commands::export_encoder,
             commands::export_start,

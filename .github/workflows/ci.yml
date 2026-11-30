@@ -88,3 +88,8 @@ jobs:
           --skip wheel_puck_keeps_rec709_luma
           --skip tone_curve_matches_cpu_and_stays_monotone
           --skip fused_wheels_and_curves_match_the_grade_pass
+          --skip lut_identity_33_and_65_within_1_over_1023
+          --skip lut_gpu_matches_cpu_tetrahedral
+          --skip lut_shaper_and_3d_match_cpu
+          --skip creative_lut_strength_zero_is_no_change
+          --skip input_lut_identity_keeps_sdr

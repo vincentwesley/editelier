@@ -8,7 +8,9 @@ use editelier_media::{
     AudioBuffer, Frame, FrameData, Index, PixelFormat, ProbeInfo, Rational, Tools, VideoStream,
     cache, ffmpeg, win,
 };
-use editelier_render::{GpuImage, Interop, Orient, Pixels, SourceColor, SourceFrame, Transfer};
+use editelier_render::{
+    GpuImage, Interop, LutId, Orient, Pixels, SourceColor, SourceFrame, Transfer,
+};
 use std::collections::HashMap;
 use std::path::{Component, Path, PathBuf, Prefix};
 use std::sync::{Arc, RwLock};
@@ -119,6 +121,19 @@ pub fn check_project_media_path(raw: &str) -> ApiResult<PathBuf> {
 
 /// String-only check (no filesystem access): `C:\...` with a media extension.
 fn local_shape(raw: &str) -> ApiResult<()> {
+    local_disk(raw)?;
+    if !MEDIA_EXTS.contains(&ext(Path::new(raw)).as_str()) {
+        return Err(ApiError::new(
+            "unsupported_codec",
+            format!("{raw}: Editelier can't open this kind of file."),
+        ));
+    }
+    Ok(())
+}
+
+/// String-only check (no filesystem access): an absolute `C:\...` path, never `\\host\...`
+/// (merely touching a share sends the user's NTLM hash to it).
+pub fn local_disk(raw: &str) -> ApiResult<()> {
     let p = Path::new(raw);
     let disk = matches!(p.components().next(), Some(Component::Prefix(x))
         if matches!(x.kind(), Prefix::Disk(_)));
@@ -130,12 +145,6 @@ fn local_shape(raw: &str) -> ApiResult<()> {
         || !disk
     {
         return Err(not_local(raw));
-    }
-    if !MEDIA_EXTS.contains(&ext(p).as_str()) {
-        return Err(ApiError::new(
-            "unsupported_codec",
-            format!("{raw}: Editelier can't open this kind of file."),
-        ));
     }
     Ok(())
 }
@@ -208,26 +217,29 @@ pub fn looks_apple_log(p: &ProbeInfo) -> bool {
     })
 }
 
-/// Media entries decode with the project's per-media Apple Log flag (call before handing the
-/// project to the engine, so no frame is cached with the old transfer).
-pub fn sync_apple_log(lib: &Library, p: &editelier_core::Project) {
+/// Media entries decode with the project's per-media Apple Log flag and input LUT (call before
+/// handing the project to the engine, so no frame is cached with the old transfer).
+pub fn sync_media_color(lib: &Library, p: &editelier_core::Project) {
     for m in p.media.iter() {
+        let want = |e: &MediaEntry| {
+            let c = color_of(&e.probe);
+            SourceColor {
+                transfer: if m.apple_log {
+                    Transfer::AppleLog
+                } else {
+                    c.transfer
+                },
+                input_lut: m.input_lut.as_ref().and_then(|l| LutId::from_hex(&l.hash)),
+                ..c
+            }
+        };
         let stale = lib
             .read()
             .unwrap()
             .get(&m.id)
-            .is_some_and(|e| (e.color.transfer == Transfer::AppleLog) != m.apple_log);
+            .is_some_and(|e| e.color != want(e));
         if stale {
-            update(lib, m.id, |e| {
-                e.color = if m.apple_log {
-                    SourceColor {
-                        transfer: Transfer::AppleLog,
-                        ..color_of(&e.probe)
-                    }
-                } else {
-                    color_of(&e.probe)
-                };
-            });
+            update(lib, m.id, |e| e.color = want(e));
         }
     }
 }
@@ -751,12 +763,15 @@ impl Decoders {
 /// Proxies are untagged 8-bit H.264 from Media Foundation, which copies the source's code values
 /// (no tone mapping or matrix conversion; `hlg_proxy_previews_like_the_original`). HLG, PQ and
 /// Apple Log proxies keep the source's matrix, range and transfer so they take the same HDR/log
-/// input transform; SDR proxies read as BT.709 limited.
+/// input transform; SDR proxies read as BT.709 limited. Both keep the media's input LUT.
 fn proxy_color(e: &MediaEntry, height: u32) -> SourceColor {
     if e.color.transfer != Transfer::Sdr {
         return e.color;
     }
-    SourceColor::from_tags(Some("bt709"), Some("tv"), height)
+    SourceColor {
+        input_lut: e.color.input_lut,
+        ..SourceColor::from_tags(Some("bt709"), Some("tv"), height)
+    }
 }
 
 /// A still at most [`editelier_media::still::UPLOAD_SIDE`] a side: JPEG/PNG/WebP/TIFF through the

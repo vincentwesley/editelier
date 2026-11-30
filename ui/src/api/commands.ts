@@ -13,6 +13,7 @@ import type {
   EventMap,
   KeymapId,
   LookInfo,
+  LutInfo,
   Meters,
   PresetId,
   RecentProject,
@@ -72,6 +73,14 @@ export const importMedia = (paths: string[]) => backend.invoke<Snapshot>("import
 export const pickMedia = () => backend.invoke<string[] | null>("dialog_open_media");
 export const pickProject = () => backend.invoke<string | null>("dialog_open_project");
 export const pickFolder = () => backend.invoke<string | null>("dialog_pick_folder");
+export const pickLut = () => backend.invoke<string | null>("dialog_open_lut");
+
+// LUT store (D28): imported .cube files, referenced by hash. Creative LUTs go through grade.set (parts "lut"),
+// camera LUTs through runCommand("media.set_input_lut").
+export const lutImport = (path: string) => backend.invoke<LutInfo>("lut_import", { path });
+export const lutList = () => backend.invoke<LutInfo[]>("lut_list");
+/** Resolves the open project's snapshot (null when none is open). */
+export const lutRemove = (hash: string) => backend.invoke<Snapshot | null>("lut_remove", { hash });
 
 export const exportEncoder = () => backend.invoke<Encoder>("export_encoder");
 export const exportStart = (preset: PresetId, path: string, range: { start: Ticks; end: Ticks } | null = null) =>

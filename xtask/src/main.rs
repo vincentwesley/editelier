@@ -714,8 +714,15 @@ fn plan(id: &str) -> Option<(Vec<Act>, &'static str)> {
             "partial: synthetic 1080p frame, Sunlit Film 100 % incl. film, p95 <= 5 ms",
         ),
         "A-COL-06" => (
-            vec![core(&["test", "-p", "editelier-core", "--lib", "cube::"])],
-            "partial: CPU parser + tetrahedral reference, malformed corpus, 10k-mutation mini fuzz; no GPU sampling or cargo-fuzz run yet",
+            vec![
+                core(&["test", "-p", "editelier-core", "--lib", "cube::"]),
+                gpu("lut_identity_33_and_65_within_1_over_1023"),
+                gpu("lut_gpu_matches_cpu_tetrahedral"),
+                gpu("lut_shaper_and_3d_match_cpu"),
+                gpu("creative_lut_strength_zero_is_no_change"),
+                gpu("input_lut_identity_keeps_sdr"),
+            ],
+            "partial: CPU parser + tetrahedral reference, malformed corpus, 10k-mutation mini fuzz, GPU tetrahedral vs CPU; no cargo-fuzz run yet",
         ),
         "A-COL-07" => (
             vec![

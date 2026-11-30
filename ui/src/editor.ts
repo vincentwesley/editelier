@@ -7,6 +7,7 @@ import { $, announce, h } from "./dom";
 import { ACTIONS, chordOf, displayChord, KEYMAPS, type Action } from "./keymap";
 import { ASPECTS, clipLength, cutNear, EASES, editPoints, frameTicks, hasKeys, keyAt, mainIndexAt, mainStarts, mediaTime, paramAt, PROPS, quantize, timelineEnd, transitionMax, TRANSITIONS } from "./model";
 import { copyGrade, initLooks, pasteGrade, toggleBefore } from "./looks";
+import { importLut, lutSelect } from "./luts";
 import { framingSection, initCropEditor, syncCropEditor } from "./photo";
 import { NO_FRAMING } from "./framing";
 import { mountPreview } from "./preview";
@@ -555,6 +556,19 @@ function renderInspector(p: Project): void {
             { class: "field field--check", title: "iPhone ProRes Log footage: decode it with the Apple Log curve" },
             h("input", { type: "checkbox", id: "in-apple-log", class: "hs-check", checked: !!m.apple_log, onchange: (e: Event) => void edit("media.set_apple_log", { media_id: m.id, on: (e.target as HTMLInputElement).checked }) }),
             h("span", {}, "Source is Apple Log"),
+          )
+        : null,
+      m && m.kind !== "audio"
+        ? h(
+            "div",
+            { class: "field", title: "Camera log footage: the .cube from your camera maker turns it into normal colour before the grade" },
+            h("span", {}, "Camera LUT (input)"),
+            h(
+              "div",
+              { class: "row" },
+              lutSelect({ id: "in-input-lut", label: "Camera LUT (input)", current: m.input_lut ?? null, input: true, onpick: (lut) => void edit("media.set_input_lut", { media_id: m.id, lut }) }),
+              h("button", { type: "button", class: "tbtn", title: "Add a .cube LUT file to your LUTs", onclick: () => void importLut().then((lut) => lut && edit("media.set_input_lut", { media_id: m.id, lut })) }, "Import"),
+            ),
           )
         : null,
       m?.probe.is_vfr ? h("p", { class: "note" }, "Phone footage with a variable frame rate. Editelier keeps every frame in sync and evens it out when you export.") : null,

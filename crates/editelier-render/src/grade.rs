@@ -26,6 +26,7 @@ const F_SKIN_VIEW: u32 = 256;
 const F_WHEELS: u32 = 512;
 const F_TONE: u32 = 1024;
 const F_HUE: u32 = 2048;
+pub(crate) const F_LUT: u32 = 4096;
 
 /// ACEScct span from scene black to the DRT's scene white (W = 8): `CCT_SPAN` in shaders.wgsl.
 const CCT_SPAN: f32 = 0.653_121_9;
@@ -111,6 +112,7 @@ pub(crate) fn white_balance(temp: f32, tint: f32) -> M3 {
 }
 
 /// Where the grade is drawn: per-draw values that are not part of the grade itself.
+#[derive(Clone, Copy)]
 pub(crate) struct Target {
     pub frame: u64,
     pub hdr: bool,
@@ -121,6 +123,8 @@ pub(crate) struct Target {
     pub split: BeforeAfter,
     /// Overlay the skin-protect mask (preview only).
     pub skin_view: bool,
+    /// The grade's creative LUT is loaded (bound); a missing one renders without it.
+    pub lut: bool,
 }
 
 /// The packed `GradeU` bytes and its flag bits.
@@ -147,6 +151,7 @@ pub(crate) fn uniform(g: &ResolvedGrade, t: &Target) -> (Vec<u8>, u32) {
         ..look.clone()
     };
     let (tone_curves, hue_curves) = crate::curves::active(g);
+    let lut_strength = g.lut.as_ref().map_or(0.0, |l| l.strength);
     if tone_and_colour != LookParams::default() || hue_curves {
         flags |= F_LOOK;
     }
@@ -170,6 +175,7 @@ pub(crate) fn uniform(g: &ResolvedGrade, t: &Target) -> (Vec<u8>, u32) {
         (!g.wheels.is_neutral(), F_WHEELS),
         (tone_curves, F_TONE),
         (hue_curves, F_HUE),
+        (t.lut && lut_strength > 0.0, F_LUT),
     ] {
         if on {
             flags |= bit;
@@ -206,7 +212,12 @@ pub(crate) fn uniform(g: &ResolvedGrade, t: &Target) -> (Vec<u8>, u32) {
     let lift = look.black_lift.map(|v| v / 255.0);
     f.extend([lift[0], lift[1], lift[2], look.white_cap / 255.0]);
     f.extend([film.halation, film.bloom, film.grain, film.grain_size]);
-    f.extend([film.vignette, film.matte.unwrap_or(0.0), 0.0, split]);
+    f.extend([
+        film.vignette,
+        film.matte.unwrap_or(0.0),
+        lut_strength,
+        split,
+    ]);
     f.extend(wheel_rows(&g.wheels));
     let mut bytes = super::floats(&f);
     bytes.extend(super::words(&[flags, t.frame as u32, t.orient_inv, 0]));
@@ -281,6 +292,7 @@ mod tests {
             aspect: 1.0,
             split: BeforeAfter::Off,
             skin_view: false,
+            lut: false,
         };
         let (bytes, flags) = uniform(&g, &t);
         assert_eq!((bytes.len(), flags), (288, 0));
@@ -299,5 +311,20 @@ mod tests {
         c.curves.luma.points.clear();
         c.curves.hue_sat.points = vec![[30.0, 1.2]];
         assert_eq!(uniform(&c, &t).1, F_HUE | F_LOOK);
+
+        // A creative LUT runs only when loaded and above 0 %.
+        let mut l = g.clone();
+        l.lut = Some(editelier_core::GradeLut {
+            file: editelier_core::LutRef {
+                hash: "a".repeat(64),
+                name: "Film".into(),
+            },
+            strength: 0.0,
+        });
+        let loaded = Target { lut: true, ..t };
+        assert_eq!(uniform(&l, &loaded).1, 0, "0 % is no LUT");
+        l.lut.as_mut().unwrap().strength = 0.5;
+        assert_eq!(uniform(&l, &t).1, 0, "a missing LUT is skipped");
+        assert_eq!(uniform(&l, &loaded).1, F_LUT);
     }
 }
