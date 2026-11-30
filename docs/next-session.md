@@ -32,10 +32,13 @@ Goal: anyone can easily make really good cinematic colour on video **and photos*
 - **Distribution:** the Store needs the owner's Partner Center steps (NEEDS-VIN 4–5); until then testers face SmartScreen on unsigned builds.
 - **Cost/limits:** Opus usage limits and 16 GB RAM are the bottleneck. Run at most 2 builders, give each a whole step, skip duplicate verification, and run e2e per spec file.
 
-## In flight (2026-11-30 evening)
-- **Released v0.3.1** (colour pass: looks tuned on real CC BY footage, highlight path to white, fused graded export, HDR proxies keep colour, canonical cache asset scope). Site re-shot from real footage (people-free Chimera frames, credited) and live.
-- **M4 wave 1 merged on main (unpushed):** still import (`image`, WIC, EXIF, ICC), framing (crop/aspect/straighten/pan-zoom) via `framing.set`, `export_still`, format v4, A-IMPORT-04. Security review clean (low: `write_atomic`'s `<stem>.part` temp can clobber a same-named `.part` file; `framing` not re-validated on project load).
-- **Builder `m4-photos-ui`** (worktree): M4 wave 2 = photo UI, crop overlay, save photo, carousel mode + panorama split, A-QUAL-08, A-UI-08, `--milestone m4`. Then: security review, M4 exit (accept `--milestone m4` in groups, UI specs per file), bump 0.4.0, push, tag, pre-release, site text.
+## In flight (2026-11-30 evening; usage limit)
+- **Testing policy (owner, 2026-11-30):** during development, builders only compile (`cargo check`/clippy, `npm run check`) and write tests for new code; don't re-run accept groups, e2e, perf or security reviews per merge. One big test round (accept `--milestone`, e2e per spec, security review) per milestone, before tagging.
+- Released v0.3.1 (colour pass). M4 wave 1 merged on main (unpushed; security review clean; low notes: `write_atomic` `<stem>.part` temp, `framing` not re-validated on load).
+- **WIP branches (resume each with one builder: check out the branch in its worktree, read the WIP commit, finish, compile only):**
+  - `m4-photos-ui` (`.claude/worktrees/agent-af22e48da225a06a1`, target `target`): carousel slicing started (`crates/editelier-media/src/carousel.rs`, shell commands); still to do: export_still shared renderer + carousel commands, photo UI (crop overlay, aspect, straighten, pan/zoom, Save photo, carousel dialog), A-QUAL-08/A-UI-08 rows + mapping, `--milestone m4`, `photos.spec.mjs`.
+  - `m5-cube` (`.claude/worktrees/agent-a197771d303295e48`, target `target-m5`): `crates/editelier-core/src/cube.rs` started; finish per D28 (dialects, hardening, tetrahedral CPU reference, malformed + mini-fuzz tests, fuzz target, A-COL-06 mapping).
+- Then: M5 wave 1 C1 (core wheels/curves/lut model) ‖ C3 (vendor filmcraft-scopes + GPU scope compute), wave 2, wave 3 (research 10). M4 exit test round + 0.4.0 when M4 is complete.
 
 ## Next (in order)
 1. Finish M4 (see In flight).
