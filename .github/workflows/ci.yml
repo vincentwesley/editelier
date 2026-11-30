@@ -88,3 +88,7 @@ jobs:
           --skip wheel_puck_keeps_rec709_luma
           --skip tone_curve_matches_cpu_and_stays_monotone
           --skip fused_wheels_and_curves_match_the_grade_pass
+          --skip scopes_match_cpu_reference
+          --skip scopes_grey_ramp_waveform_is_a_diagonal
+          --skip scopes_pure_red_lands_in_the_red_target_box
+          --skip scopes_cost_480x270

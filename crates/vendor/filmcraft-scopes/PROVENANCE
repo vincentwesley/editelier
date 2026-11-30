@@ -1,0 +1,11 @@
+Source: https://github.com/storytold/filmcraft/blob/2d1d1b6920cf14c166e1b2bc73ba8208def150c9/crates/scopes/src/lib.rs
+        (+ `Matrix`, `rgb_to_ycbcr` from crates/color/src/lib.rs at the same commit)
+Commit: 2d1d1b6920cf14c166e1b2bc73ba8208def150c9 (FilmCraft, D2)
+Licence: MIT OR Apache-2.0 upstream (workspace `license`); taken under MIT (LICENSE-MIT, copied from the filmcraft repo root).
+Changes: kept Signal, Params, Grid, Waveform, waveform, parade, histogram, Vectorscope, vectorscope_yuv,
+angle_deg, red_angle, targets and their private helpers verbatim; inlined filmcraft-color's Matrix (without
+from_code) and rgb_to_ycbcr so the crate has no filmcraft-color dependency; removed the HLS vectorscope, the
+PQ/HDR helpers, the panel settings types (ScopeKind, ColorSpace, Scale, Brightness, Targets), compute(),
+the summary and paint modules and the unit tests; added the header comment and trimmed the module docs.
+Used only as the CPU reference in editelier-render's GPU scope tests (A-QUAL-10); not compiled into the app.
+rustfmt.toml keeps upstream's 160-column style so the code stays diffable against the source.

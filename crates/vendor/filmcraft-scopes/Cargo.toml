@@ -1,0 +1,10 @@
+[package]
+name = "filmcraft-scopes"
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+description = "Video scope maths: waveform, parade, histogram, YUV vectorscope (vendored subset of storytold/filmcraft filmcraft-scopes)"
+publish = false
+
+[dependencies]
+serde = { workspace = true }

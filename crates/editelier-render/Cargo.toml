@@ -31,3 +31,4 @@ windows-core = "0.62.2"
 naga = { version = "30.0.2", features = ["wgsl-in"] }
 png = "0.18.1"
 editelier-export = { path = "../editelier-export" }
+filmcraft-scopes = { workspace = true }

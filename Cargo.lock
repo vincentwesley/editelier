@@ -1054,6 +1054,7 @@ dependencies = [
  "cosmic-text",
  "editelier-core",
  "editelier-export",
+ "filmcraft-scopes",
  "naga",
  "png",
  "pollster",
@@ -1128,6 +1129,13 @@ checksum = "38e2275cc4e4fc009b0669731a1e5ab7ebf11f469eaede2bab9309a5b4d6057f"
 dependencies = [
  "memoffset",
  "rustc_version",
+]
+
+[[package]]
+name = "filmcraft-scopes"
+version = "0.1.0"
+dependencies = [
+ "serde",
 ]
 
 [[package]]
