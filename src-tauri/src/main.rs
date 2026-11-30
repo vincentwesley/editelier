@@ -120,6 +120,7 @@ fn main() {
             commands::export_encoder,
             commands::export_start,
             commands::export_cancel,
+            commands::export_still,
             commands::reveal_path,
             commands::looks_list,
             commands::grade_thumbnails,

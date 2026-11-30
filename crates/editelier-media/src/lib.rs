@@ -10,11 +10,13 @@ use std::path::{Path, PathBuf};
 
 pub mod cache;
 pub mod ffmpeg;
+pub mod still;
 #[cfg(windows)]
 pub mod win;
 
 pub use cache::{Thumbnail, Waveform, cache_key};
 pub use ffmpeg::Tools;
+pub use still::Camera;
 
 /// Result type for this crate.
 pub type Result<T> = std::result::Result<T, Error>;
@@ -173,12 +175,14 @@ pub struct AudioStream {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ImageInfo {
-    /// Display size (EXIF orientation applied, as [`win::wic::decode_image`] returns it).
+    /// Display size (EXIF orientation applied).
     pub width: u32,
     pub height: u32,
     /// EXIF orientation 1..=8 (1 = as stored).
     pub orientation: u16,
     pub format: String,
+    /// EXIF camera fields (empty for WIC-only formats).
+    pub camera: Camera,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -194,16 +198,20 @@ pub struct ProbeInfo {
 }
 
 const IMAGE_EXTS: &[&str] = &[
-    "jpg", "jpeg", "png", "heic", "heif", "bmp", "tif", "tiff", "gif", "webp",
+    "jpg", "jpeg", "png", "heic", "heif", "avif", "bmp", "tif", "tiff", "gif", "webp",
 ];
 
-/// Probes any supported file: stills through WIC, everything else through ffprobe.
+/// Probes any supported file: JPEG/PNG/WebP/TIFF stills in [`still`], other stills through WIC,
+/// everything else through ffprobe.
 pub fn probe(tools: &Tools, path: &Path) -> Result<ProbeInfo> {
     let ext = path
         .extension()
         .and_then(|e| e.to_str())
         .unwrap_or("")
         .to_ascii_lowercase();
+    if still::handles(path) {
+        return still::probe(path);
+    }
     if IMAGE_EXTS.contains(&ext.as_str()) {
         #[cfg(windows)]
         return win::wic::probe_image(path);
@@ -302,6 +310,10 @@ pub enum PixelFormat {
     P010,
     /// 8-bit RGBA, straight alpha.
     Rgba8,
+    /// RGBA half floats (little-endian), R'G'B' code values in 0..1: 16-bit stills.
+    RgbaF16,
+    /// RGBA half floats, scene-linear Rec.709 (may exceed 1): float stills.
+    RgbaF16Linear,
 }
 
 /// Decoded frame. `Cpu` buffers have `height` Y rows then `height / 2` UV rows (NV12/P010) or
@@ -338,7 +350,9 @@ impl Frame {
             match self.format {
                 PixelFormat::Nv12 => out.extend_from_slice(&row[..w]),
                 PixelFormat::P010 => out.extend((0..w).map(|x| row[2 * x + 1])),
-                PixelFormat::Rgba8 => return None,
+                PixelFormat::Rgba8 | PixelFormat::RgbaF16 | PixelFormat::RgbaF16Linear => {
+                    return None;
+                }
             }
         }
         Some(out)
@@ -351,6 +365,21 @@ impl Frame {
             return None;
         };
         let (w, h, s) = (self.width as usize, self.height as usize, *stride);
+        if let PixelFormat::RgbaF16 | PixelFormat::RgbaF16Linear = self.format {
+            let lin = self.format == PixelFormat::RgbaF16Linear;
+            let code = |b: &[u8]| {
+                let v = half::f16::from_le_bytes([b[0], b[1]]).to_f32();
+                let v = if lin { v.max(0.0).powf(1.0 / 2.4) } else { v };
+                (v.clamp(0.0, 1.0) * 255.0).round() as u8
+            };
+            return Some(
+                bytes
+                    .chunks(s)
+                    .take(h)
+                    .flat_map(|r| r[..w * 8].chunks(2).map(code))
+                    .collect(),
+            );
+        }
         if self.format == PixelFormat::Rgba8 {
             return Some(
                 bytes

@@ -1086,3 +1086,150 @@ fn look_contact_sheets() {
         }
     }
 }
+
+/// Little-endian half-float RGBA bytes.
+fn f16_bytes(px: &[f32]) -> Vec<u8> {
+    px.iter()
+        .flat_map(|v| {
+            // Exact for the values used here (multiples of 2^-10 well inside the f16 range).
+            let bits = if *v == 0.0 {
+                0u16
+            } else {
+                let (e, m) = (
+                    v.log2().floor() as i32,
+                    *v / 2f32.powi(v.log2().floor() as i32),
+                );
+                (((e + 15) as u16) << 10) | (((m - 1.0) * 1024.0).round() as u16)
+            };
+            bits.to_le_bytes()
+        })
+        .collect()
+}
+
+/// D27: 16-bit stills (half-float code values) take the SDR path like 8-bit ones; float stills
+/// are scene-linear and keep their headroom (no inverse DRT, no clip at 1).
+#[test]
+fn half_float_stills_enter_the_grade_path() {
+    let Some(gpu) = gpu() else { return };
+    let (w, h) = (4usize, 2usize);
+    let code = [0.25f32, 0.5, 0.75, 1.0];
+    let still = |linear: bool, px: &[f32]| {
+        let data = f16_bytes(px);
+        let mut r = Renderer::new(&gpu, Fonts::bundled());
+        r.upload(&SourceFrame {
+            width: w as u32,
+            height: h as u32,
+            pixels: Pixels::RgbaF16 {
+                data: &data,
+                stride: w * 8,
+                linear,
+            },
+            color: SourceColor::from_tags(Some("bt709"), Some("pc"), 1080),
+            orient: Orient::default(),
+        })
+        .unwrap();
+        r
+    };
+    let px: Vec<f32> = (0..w * h).flat_map(|_| code).collect();
+    let mut r = still(false, &px);
+    r.compose((w as u32, h as u32), &[], 1.0);
+    let out = r.read_rgba8().unwrap();
+    for c in 0..3 {
+        let want = (code[c] * 255.0).round() as u8;
+        assert!(
+            out[c].abs_diff(want) <= 1,
+            "16-bit code {c}: {} vs {want}",
+            out[c]
+        );
+    }
+    let lin = [4.0f32, 0.1875, 0.0, 1.0];
+    let px: Vec<f32> = (0..w * h).flat_map(|_| lin).collect();
+    let mut r = still(true, &px);
+    let scene = r.read_scene().unwrap();
+    assert_eq!(
+        &scene[..3],
+        &lin[..3],
+        "scene-linear kept, headroom above 1"
+    );
+}
+
+/// Upright test photo whose code values encode the position: R = x / w, G = y / h (+ half a
+/// pixel), B constant.
+fn position_photo(w: usize, h: usize) -> Vec<u8> {
+    let mut v = Vec::with_capacity(w * h * 4);
+    for y in 0..h {
+        for x in 0..w {
+            let r = ((x as f32 + 0.5) / w as f32 * 255.0).round() as u8;
+            let g = ((y as f32 + 0.5) / h as f32 * 255.0).round() as u8;
+            v.extend([r, g, 128, 255]);
+        }
+    }
+    v
+}
+
+/// D27 crop + straighten + aspect: every canvas pixel shows the source point the core window
+/// maps it to (checked on a position-coded photo through a neutral grade, so the code values
+/// are the source position), then the same framing with a look is the golden frame.
+#[test]
+fn photo_crop_straighten_golden() {
+    use editelier_core::{Aspect, Framing};
+    let Some(gpu) = gpu() else { return };
+    let (w, h) = (256usize, 192usize);
+    let framing = Framing {
+        crop: [0.15, 0.1, 0.7, 0.8],
+        aspect: Aspect::Portrait,
+        angle: 7.0,
+        pan: None,
+    };
+    let win = framing.window(0.0, (w as u32, h as u32));
+    let size = win.pixels();
+    assert!(size.0 < size.1, "4:5 window {size:?}");
+    let mut r = Renderer::new(&gpu, Fonts::bundled());
+    upload_still(&mut r, 0, &position_photo(w, h), w, h);
+    r.set_slot_framing(0, Some((framing, 0.0)));
+    let layer = [Draw::Clip {
+        slot: 0,
+        xf: Xf::IDENTITY,
+        opacity: 1.0,
+    }];
+    r.compose_layers(size, &layer, 1.0);
+    let out = r.read_rgba8().unwrap();
+    let (sin, cos) = (-win.angle).to_radians().sin_cos();
+    let mut worst = 0.0f64;
+    for j in (2..size.1 as usize - 2).step_by(7) {
+        for i in (2..size.0 as usize - 2).step_by(7) {
+            let dx = (i as f64 + 0.5) / size.0 as f64 - 0.5;
+            let dy = (j as f64 + 0.5) / size.1 as f64 - 0.5;
+            let (px, py) = (dx * win.size[0], dy * win.size[1]);
+            let sx = win.center[0] + cos * px - sin * py;
+            let sy = win.center[1] + sin * px + cos * py;
+            let p = &out[(j * size.0 as usize + i) * 4..];
+            let ex = (p[0] as f64 / 255.0 - sx / w as f64).abs() * w as f64;
+            let ey = (p[1] as f64 / 255.0 - sy / h as f64).abs() * h as f64;
+            worst = worst.max(ex.max(ey));
+        }
+    }
+    // Within a source pixel and a code value of quantisation.
+    assert!(worst <= 1.6, "worst position error {worst:.2} px");
+    // No framing = the whole picture again (and the slot draws as before, bit for bit).
+    r.set_slot_framing(0, None);
+    r.compose((w as u32, h as u32), &[], 1.0);
+    let plain = r.read_rgba8().unwrap();
+    let mut r2 = Renderer::new(&gpu, Fonts::bundled());
+    upload_still(&mut r2, 0, &position_photo(w, h), w, h);
+    r2.compose((w as u32, h as u32), &[], 1.0);
+    assert_eq!(plain, r2.read_rgba8().unwrap());
+
+    // Golden: the colour chart, cropped 4:5, straightened 7 degrees, with a look.
+    let mut r = chart_renderer(&gpu);
+    r.set_grade(&look("golden-hour", 1.0, 0.7), 0);
+    r.set_slot_framing(0, Some((framing, 0.0)));
+    let size = framing.window(0.0, (CW as u32, CH as u32)).pixels();
+    r.compose_layers(size, &layer, 1.0);
+    check_golden(
+        "photo-crop-straighten",
+        size.0,
+        size.1,
+        &r.read_rgba8().unwrap(),
+    );
+}

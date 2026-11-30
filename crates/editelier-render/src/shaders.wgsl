@@ -145,6 +145,12 @@ fn ycbcr_to_rgb(y: f32, cb: f32, cr: f32) -> vec3<f32> {
     return vec3<f32>(r, g, b);
 }
 
+// Float stills (D27) are scene-linear Rec.709 already: kept as they are, headroom above 1
+// included, negatives clipped.
+fn linear_still_in(c: vec3<f32>) -> vec3<f32> {
+    return max(c, vec3<f32>(0.0));
+}
+
 // Input pass, at source size: source -> input transform -> scene-linear, straight alpha.
 @fragment fn fs_clip(in: VsOut) -> @location(0) vec4<f32> {
     return clip_scene(in);
@@ -193,6 +199,8 @@ fn clip_scene(in: VsOut) -> vec4<f32> {
         scene = max(bt2020_to_709(pq_eotf(clamp(code, vec3<f32>(0.0), vec3<f32>(1.0)))), vec3<f32>(0.0)) * (10000.0 / 203.0);
     } else if (clip_u.transfer == 3u) {
         scene = max(bt2020_to_709(apple_log_inv(code)), vec3<f32>(0.0));
+    } else if (clip_u.transfer == 4u) {
+        scene = linear_still_in(code);
     } else {
         scene = inverse_drt(to_display_linear(code));
     }
@@ -217,6 +225,10 @@ struct QuadU {
     xf: vec4<f32>,
     // Pivot (NDC), canvas aspect w/h, 1 = apply xf (0 keeps the rect exactly).
     pivot: vec4<f32>,
+    // Crop/straighten/pan-zoom (D27, `crop_uv`): display uv = crop_c.xy + crop_m (corner - 0.5)
+    // with crop_m as rows (x, y; z, w); crop_c.z = 1 when on.
+    crop_m: vec4<f32>,
+    crop_c: vec4<f32>,
 };
 
 @group(0) @binding(0) var quad_tex: texture_2d<f32>;
@@ -241,8 +253,18 @@ struct QuadU {
         p = vec2<f32>(m.x * d.x - m.y * d.y, m.y * d.x + m.x * d.y) / asp + quad_u.pivot.xy + m.zw;
     }
     o.pos = vec4<f32>(p, 0.0, 1.0);
-    o.uv = orient_uv(c, quad_u.orient);
+    o.uv = orient_uv(crop_uv(c), quad_u.orient);
     return o;
+}
+
+// Display uv of quad corner `c` (0..1, y down): the whole picture, or the framed window.
+fn crop_uv(c: vec2<f32>) -> vec2<f32> {
+    if (quad_u.crop_c.z < 0.5) {
+        return c;
+    }
+    let d = c - 0.5;
+    let m = quad_u.crop_m;
+    return quad_u.crop_c.xy + vec2<f32>(m.x * d.x + m.y * d.y, m.z * d.x + m.w * d.y);
 }
 
 @fragment fn fs_quad(in: VsOut) -> @location(0) vec4<f32> {

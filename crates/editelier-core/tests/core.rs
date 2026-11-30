@@ -541,7 +541,7 @@ fn commands_and_projects_round_trip_through_json() {
     })
     .unwrap();
     let json = to_json(s.project());
-    assert!(json.contains("\"version\": 3"));
+    assert!(json.contains("\"version\": 4"));
     let back = from_json(&json).unwrap();
     assert_eq!(back, **s.project());
     assert_eq!(to_json(&back), json);
@@ -550,11 +550,11 @@ fn commands_and_projects_round_trip_through_json() {
 #[test]
 fn project_load_rejects_future_and_broken_files() {
     let json = to_json(&Project::new(Settings::default()));
-    let future = json.replace("\"version\": 3", "\"version\": 4");
+    let future = json.replace("\"version\": 4", "\"version\": 5");
     assert_eq!(
         from_json(&future),
         Err(Error::UnsupportedVersion {
-            found: 4,
+            found: 5,
             supported: FORMAT_VERSION
         })
     );
@@ -562,10 +562,10 @@ fn project_load_rejects_future_and_broken_files() {
         from_json(&future)
             .unwrap_err()
             .to_string()
-            .contains("version 4")
+            .contains("version 5")
     );
     assert!(matches!(
-        from_json(&json.replace("\"version\": 3,", "")),
+        from_json(&json.replace("\"version\": 4,", "")),
         Err(Error::Json(_))
     ));
     assert!(matches!(from_json("not json"), Err(Error::Json(_))));
@@ -695,7 +695,7 @@ fn v1_projects_load_with_neutral_grades_and_resave_as_v3() {
     assert_eq!((r.look, r.film), (LookParams::default(), Film::default()));
     assert_eq!(p.resolved_grade(99, lib), None);
     let json = to_json(&p);
-    assert!(json.contains("\"version\": 3") && json.contains("\"skin_protect\": 0.7"));
+    assert!(json.contains("\"version\": 4") && json.contains("\"skin_protect\": 0.7"));
     assert_eq!(from_json(&json).unwrap(), p);
 }
 
@@ -817,5 +817,123 @@ fn apple_log_flag_is_undoable_video_only_and_absent_by_default() {
             on: true
         })
         .is_err()
+    );
+}
+
+/// A-IMPORT-04 model: a v3 file (no framing) loads unchanged and resaves as v4; crop,
+/// straighten and pan/zoom are one undoable, validated command on main and free-track stills,
+/// saved only when set.
+#[test]
+fn v3_projects_load_and_still_framing_is_undoable() {
+    let mut s = session();
+    let photo = s
+        .execute(&Command::AddMedia {
+            path: "p.jpg".into(),
+            meta: MediaMeta {
+                kind: MediaKind::Image,
+                duration: secs(5),
+                fps: None,
+                is_vfr: false,
+                has_audio: false,
+            },
+        })
+        .unwrap()
+        .unwrap();
+    let main = insert(&mut s, photo, 0, 150);
+    let track = s
+        .execute(&Command::AddTrack {
+            kind: TrackKind::Video,
+            name: None,
+            index: None,
+        })
+        .unwrap()
+        .unwrap();
+    let item = s
+        .execute(&Command::AddItem {
+            track,
+            at: Place::Abs(Tick::ZERO),
+            item: NewItem::Media {
+                media: photo,
+                source_in: Tick::ZERO,
+                source_out: secs(5),
+            },
+        })
+        .unwrap()
+        .unwrap();
+    let v3 = to_json(s.project()).replace("\"version\": 4", "\"version\": 3");
+    assert!(!v3.contains("framing"));
+    assert_eq!(from_json(&v3).unwrap(), **s.project());
+
+    let framing = Framing {
+        crop: [0.1, 0.1, 0.8, 0.8],
+        aspect: Aspect::Portrait,
+        angle: 3.5,
+        pan: Some(PanZoom {
+            from: FULL,
+            to: [0.25, 0.25, 0.5, 0.5],
+            ease: Ease::InOut,
+        }),
+    };
+    for id in [main, item] {
+        for d in [1.0, 2.0] {
+            s.execute(&Command::SetFraming {
+                id,
+                framing: Framing {
+                    angle: d,
+                    ..framing
+                },
+                drag: Some(id),
+            })
+            .unwrap();
+        }
+        s.execute(&Command::SetFraming {
+            id,
+            framing,
+            drag: Some(id),
+        })
+        .unwrap();
+        assert_eq!(s.project().clip(id).unwrap().framing, framing);
+    }
+    assert_eq!(s.undo_label(), Some("set_framing"));
+    // Pan/zoom progress runs 0..1 over the clip's frames.
+    let p = s.project();
+    assert_eq!(p.framing_at(main, Tick::ZERO), Some((framing, 0.0)));
+    let u = p.framing_at(main, frames(149)).unwrap().1;
+    assert!((u - 1.0).abs() < 1e-6, "{u}");
+    let json = to_json(p);
+    assert!(json.contains("\"version\": 4") && json.contains("\"aspect\": \"4:5\""));
+    assert_eq!(from_json(&json).unwrap(), **p);
+
+    // One drag = one undo step; undo back to the whole picture (and nothing saved).
+    s.undo();
+    assert_eq!(s.project().clip(item).unwrap().framing, Framing::default());
+    s.undo();
+    assert!(s.project().framing_at(main, Tick::ZERO).is_none());
+    assert!(!to_json(s.project()).contains("framing"));
+
+    for bad in [
+        Framing {
+            angle: 60.0,
+            ..framing
+        },
+        Framing {
+            crop: [0.5, 0.5, 0.6, 0.2],
+            ..framing
+        },
+    ] {
+        assert!(matches!(
+            s.execute(&Command::SetFraming {
+                id: main,
+                framing: bad,
+                drag: None,
+            }),
+            Err(Error::Invalid(_))
+        ));
+    }
+    assert!(
+        serde_json::from_str::<Command>(
+            r#"{"cmd":"set_framing","id":1,"framing":{"angle":1e40},"drag":null}"#
+        )
+        .map_or(true, |c| c.apply(&mut (**s.project()).clone()).is_err())
     );
 }

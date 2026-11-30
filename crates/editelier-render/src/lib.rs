@@ -11,6 +11,7 @@
 //! CPU frames ([`Pixels::Nv12`] etc.) remain the fallback when interop isn't available.
 
 mod auto;
+mod crop;
 mod grade;
 #[cfg(windows)]
 mod interop;
@@ -26,7 +27,9 @@ pub use orient::Orient;
 pub use quality::ssim;
 pub use text::Fonts;
 
-use editelier_core::{Film, Fix, LookParams, ResolvedGrade, TitleClip, TransitionKind, Xf};
+use editelier_core::{
+    Film, Fix, Framing, LookParams, ResolvedGrade, TitleClip, TransitionKind, Xf,
+};
 use std::fmt;
 use text::TitleCache;
 
@@ -172,6 +175,13 @@ pub enum Pixels<'a> {
         data: &'a [u8],
         stride: usize,
     },
+    /// RGBA half floats (little-endian), straight alpha: 16-bit stills as R'G'B' code values,
+    /// float stills (`linear`) as scene-linear Rec.709 that skips the inverse DRT (D27).
+    RgbaF16 {
+        data: &'a [u8],
+        stride: usize,
+        linear: bool,
+    },
     /// NV12 already on this renderer's GPU (zero-copy decode).
     #[cfg(windows)]
     Gpu(&'a GpuImage),
@@ -259,12 +269,14 @@ fn floats(v: &[f32]) -> Vec<u8> {
     v.iter().flat_map(|w| w.to_le_bytes()).collect()
 }
 
-/// QuadU: rect, tint, mode, then an identity placement (see [`place`]).
+/// QuadU: rect, tint, mode, then an identity placement (see [`place`]) and no crop
+/// ([`crop::write`]).
 fn quad_uniform(rect: [f32; 4], tint: [f32; 4], mode: u32) -> Vec<u8> {
     let mut b = floats(&rect);
     b.extend(floats(&tint));
     b.extend(words(&[mode, 0, 0, 0]));
     b.extend(floats(&[1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0]));
+    b.extend(floats(&[0.0; 8]));
     b
 }
 
@@ -404,6 +416,8 @@ struct Slot {
     /// The grade, bypass, overlay or frame index changed since the clip was last graded.
     regrade: bool,
     show: bool,
+    /// Crop/straighten/pan-zoom and its progress (D27); `None` shows the whole picture.
+    framing: Option<(Framing, f64)>,
 }
 
 impl Default for Slot {
@@ -415,6 +429,7 @@ impl Default for Slot {
             frame: 0,
             regrade: false,
             show: false,
+            framing: None,
         }
     }
 }
@@ -772,6 +787,13 @@ impl Renderer {
                 255.0,
                 Some((data, stride)),
             ),
+            Pixels::RgbaF16 { data, stride, .. } => (
+                4,
+                wgpu::TextureFormat::Rgba16Float,
+                wgpu::TextureFormat::Rgba8Unorm,
+                255.0,
+                Some((data, stride)),
+            ),
             #[cfg(windows)]
             Pixels::Gpu(_) => (
                 3,
@@ -782,11 +804,9 @@ impl Renderer {
             ),
         };
         let bpp = fa.block_copy_size(None).unwrap_or(1) as usize;
-        let rows = if kind == 2 {
-            h as usize
-        } else {
-            (h + ch) as usize
-        };
+        // RGBA kinds: one plane, no chroma texture.
+        let rgba = matches!(kind, 2 | 4);
+        let rows = if rgba { h as usize } else { (h + ch) as usize };
         if let Some((data, stride)) = cpu
             && (stride < w as usize * bpp || data.len() < stride * (rows - 1) + w as usize * bpp)
         {
@@ -803,11 +823,7 @@ impl Renderer {
             let usage = wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST;
             // GPU frames bring their own planes.
             let a_size = if kind == 3 { (1, 1) } else { (w, h) };
-            let b_size = if matches!(kind, 2 | 3) {
-                (1, 1)
-            } else {
-                (cw, ch)
-            };
+            let b_size = if rgba || kind == 3 { (1, 1) } else { (cw, ch) };
             s.clip = Some(Clip {
                 size: (w, h),
                 kind,
@@ -833,7 +849,8 @@ impl Renderer {
             });
         }
         let clip = s.clip.as_mut().expect("clip set above");
-        clip.hdr = f.color.transfer != Transfer::Sdr && kind != 2;
+        let linear = matches!(f.pixels, Pixels::RgbaF16 { linear: true, .. });
+        clip.hdr = linear || (f.color.transfer != Transfer::Sdr && !rgba);
         s.orient = f.orient;
         let s = &self.slots[slot];
         let clip = s.clip.as_ref().expect("clip set above");
@@ -860,25 +877,26 @@ impl Renderer {
                 );
             };
             write(&clip.a, 0, (w, h));
-            if kind != 2 {
+            if !rgba {
                 write(&clip.b, stride * h as usize, (cw, ch));
             }
         }
         let (kr, kb) = f.color.matrix.kr_kb();
         let mut u = floats(&[kr, kb, code_scale, f.color.full_range as u32 as f32]);
         let transfer = match f.color.transfer {
-            _ if kind == 2 => 0,
+            _ if linear => 4,
+            _ if rgba => 0,
             Transfer::Sdr => 0,
             Transfer::Hlg => 1,
             Transfer::Pq => 2,
             Transfer::AppleLog => 3,
         };
-        u.extend(words(&[(kind == 2) as u32, transfer, 0, 0]));
+        u.extend(words(&[rgba as u32, transfer, 0, 0]));
         let ubuf = uniform(device, &u);
         let (a_view, b_view) = match f.pixels {
             #[cfg(windows)]
             Pixels::Gpu(img) => img.views(),
-            _ if kind == 2 => (Self::view(&clip.a), Self::view(&self.dummy)),
+            _ if rgba => (Self::view(&clip.a), Self::view(&self.dummy)),
             _ => (Self::view(&clip.a), Self::view(&clip.b)),
         };
         // Grades without halation/bloom (the glow pyramid needs the whole scene first) are fused
@@ -1016,6 +1034,13 @@ impl Renderer {
             s.regrade = true;
         }
         s.frame = frame_index;
+    }
+
+    /// Crop, straighten and pan/zoom of slot `slot` (D27) with its progress, from core
+    /// [`editelier_core::Project::framing_at`]; `None` shows the whole picture. Compositor-only:
+    /// no regrade or upload.
+    pub fn set_slot_framing(&mut self, slot: usize, framing: Option<(Framing, f64)>) {
+        self.slot_mut(slot).framing = framing;
     }
 
     /// Before/after view (hold `\` = [`BeforeAfter::Full`], the split line = `SplitAt`).
@@ -1439,8 +1464,17 @@ impl Renderer {
     ) -> Option<(wgpu::TextureView, Vec<u8>)> {
         let s = self.slots.get(slot).filter(|s| s.show && opacity > 0.0)?;
         let c = s.clip.as_ref()?;
-        let rect = fit_rect(s.orient.size(c.size), size, self.fit);
+        let upright = s.orient.size(c.size);
+        let win = s.framing.as_ref().map(|f| crop::window(f, upright));
+        let rect = fit_rect(
+            win.as_ref().map_or(upright, editelier_core::Window::pixels),
+            size,
+            self.fit,
+        );
         let mut u = orient::clip_quad(rect, s.orient);
+        if let Some(w) = &win {
+            crop::write(&mut u, w, upright);
+        }
         place(&mut u, rect, size, xf);
         fade(&mut u, opacity);
         Some((Self::view(&c.out), u))

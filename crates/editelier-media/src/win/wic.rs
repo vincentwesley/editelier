@@ -1,6 +1,8 @@
-//! Still images through WIC (JPEG, PNG, HEIC with the Store HEIF extension, ...).
+//! Still images through WIC: HEIC/HEIF and AVIF (Store codec extensions), BMP, GIF and any other
+//! format Windows has a codec for. JPEG/PNG/WebP/TIFF normally go through [`crate::still`].
 
 use super::{err, init};
+use crate::still::{MAX_PIXELS, MAX_SIDE};
 use crate::{Error, ImageInfo, MediaKind, ProbeInfo, Result};
 use std::path::Path;
 use windows::Win32::Foundation::GENERIC_READ;
@@ -10,8 +12,36 @@ use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance};
 use windows::Win32::System::Variant::VT_UI2;
 use windows_core::{HSTRING, Interface, w};
 
-const HEIF_HELP: &str = "This HEIC/HEIF photo needs the free \"HEIF Image Extensions\" from the \
-Microsoft Store: ms-windows-store://pdp/?ProductId=9PMMSR1CGPWG";
+const HEIF_HELP: &str = "This HEIC/HEIF photo needs two free extensions from the Microsoft Store: \
+\"HEIF Image Extensions\" (ms-windows-store://pdp/?ProductId=9PMMSR1CGPWG) and \"HEVC Video \
+Extensions\" (ms-windows-store://pdp/?ProductId=9NMZLZ57R3T7)";
+
+const AVIF_HELP: &str = "This AVIF photo needs the free \"AV1 Video Extension\" from the Microsoft \
+Store: ms-windows-store://pdp/?ProductId=9MVZQVXJBQ9V";
+
+/// The Store-extension hint for formats that need one, else `fallback`.
+fn codec_help(path: &Path, fallback: impl FnOnce() -> String) -> Error {
+    let ext = path
+        .extension()
+        .and_then(|e| e.to_str())
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    Error::Unsupported(match ext.as_str() {
+        "heic" | "heif" => HEIF_HELP.into(),
+        "avif" => AVIF_HELP.into(),
+        _ => fallback(),
+    })
+}
+
+fn check_size(w: u32, h: u32) -> Result<()> {
+    if w == 0 || h == 0 || w > MAX_SIDE || h > MAX_SIDE || u64::from(w) * u64::from(h) > MAX_PIXELS
+    {
+        return Err(Error::Unsupported(format!(
+            "photos up to {MAX_SIDE} pixels per side and 200 megapixels are supported (this one is {w}x{h})"
+        )));
+    }
+    Ok(())
+}
 
 /// Orientation tag (0x0112) of a TIFF/EXIF block.
 fn tiff_orientation(t: &[u8]) -> Option<u16> {
@@ -108,9 +138,18 @@ fn transform(orientation: u16) -> WICBitmapTransformOptions {
     })
 }
 
-/// Decodes a still to RGBA8 (straight alpha), turned upright by its EXIF orientation.
-pub fn decode_image(path: &Path) -> Result<crate::Frame> {
+/// Decodes a still to RGBA8 (straight alpha), turned upright by its EXIF orientation and
+/// downscaled so neither side exceeds `max_side`. Same size caps as [`crate::still`].
+pub fn decode_image(path: &Path, max_side: u32) -> Result<crate::Frame> {
     init()?;
+    // HEIF/AVIF without the codec extension can open but fail on the first pixel read.
+    decode_wic(path, max_side).map_err(|e| match e {
+        Error::Codec(m) => codec_help(path, || m),
+        e => e,
+    })
+}
+
+fn decode_wic(path: &Path, max_side: u32) -> Result<crate::Frame> {
     unsafe {
         let factory: IWICImagingFactory =
             CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER)
@@ -123,9 +162,16 @@ pub fn decode_image(path: &Path) -> Result<crate::Frame> {
                 WICDecodeMetadataCacheOnDemand,
             )
             .map_err(|e| {
-                Error::Unsupported(format!("Windows can't open this image: {}", e.message()))
+                codec_help(path, || {
+                    format!("Windows can't open this image: {}", e.message())
+                })
             })?;
         let frame = decoder.GetFrame(0).map_err(err("image frame"))?;
+        let (mut width, mut height) = (0, 0);
+        frame
+            .GetSize(&mut width, &mut height)
+            .map_err(err("image size"))?;
+        check_size(width, height)?;
         let source: IWICBitmapSource = match orientation(path, &frame) {
             1 => frame.cast().map_err(err("image frame"))?,
             o => {
@@ -136,6 +182,23 @@ pub fn decode_image(path: &Path) -> Result<crate::Frame> {
                     .map_err(err("orient image"))?;
                 rot.cast().map_err(err("orient image"))?
             }
+        };
+        let s = (f64::from(max_side.max(1)) / f64::from(width.max(height))).min(1.0);
+        let source: IWICBitmapSource = if s < 1.0 {
+            let (mut w, mut h) = (0, 0);
+            source.GetSize(&mut w, &mut h).map_err(err("image size"))?;
+            let px = |v: u32| ((f64::from(v) * s).round() as u32).max(1);
+            let sc = factory.CreateBitmapScaler().map_err(err("scaler"))?;
+            sc.Initialize(
+                &source,
+                px(w),
+                px(h),
+                WICBitmapInterpolationModeHighQualityCubic,
+            )
+            .map_err(err("scale image"))?;
+            sc.cast().map_err(err("scale image"))?
+        } else {
+            source
         };
         let conv = factory
             .CreateFormatConverter()
@@ -149,14 +212,8 @@ pub fn decode_image(path: &Path) -> Result<crate::Frame> {
             WICBitmapPaletteTypeCustom,
         )
         .map_err(err("convert to RGBA"))?;
-        let (mut width, mut height) = (0, 0);
         conv.GetSize(&mut width, &mut height)
             .map_err(err("image size"))?;
-        if width == 0 || height == 0 || width > 16384 || height > 16384 {
-            return Err(Error::Unsupported(format!(
-                "images up to 16384 pixels per side are supported (this one is {width}x{height})"
-            )));
-        }
         let stride = width as usize * 4;
         let mut bytes = vec![0u8; stride * height as usize];
         conv.CopyPixels(std::ptr::null(), stride as u32, &mut bytes)
@@ -178,10 +235,6 @@ pub fn probe_image(path: &Path) -> Result<ProbeInfo> {
         let factory: IWICImagingFactory =
             CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER)
                 .map_err(err("WIC"))?;
-        let heif = path
-            .extension()
-            .and_then(|e| e.to_str())
-            .is_some_and(|e| e.eq_ignore_ascii_case("heic") || e.eq_ignore_ascii_case("heif"));
         let decoder = factory
             .CreateDecoderFromFilename(
                 &HSTRING::from(path),
@@ -190,9 +243,7 @@ pub fn probe_image(path: &Path) -> Result<ProbeInfo> {
                 WICDecodeMetadataCacheOnDemand,
             )
             .map_err(|e| {
-                Error::Unsupported(if heif {
-                    HEIF_HELP.into()
-                } else {
+                codec_help(path, || {
                     format!("Windows can't open this image: {}", e.message())
                 })
             })?;
@@ -201,6 +252,7 @@ pub fn probe_image(path: &Path) -> Result<ProbeInfo> {
         frame
             .GetSize(&mut width, &mut height)
             .map_err(err("image size"))?;
+        check_size(width, height)?;
         let fmt = decoder.GetContainerFormat().map_err(err("image format"))?;
         let format = [
             (GUID_ContainerFormatJpeg, "jpeg"),
@@ -231,6 +283,7 @@ pub fn probe_image(path: &Path) -> Result<ProbeInfo> {
                 height,
                 orientation,
                 format,
+                camera: Default::default(),
             }),
         })
     }

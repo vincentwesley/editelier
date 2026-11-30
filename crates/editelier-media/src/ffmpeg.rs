@@ -203,6 +203,7 @@ pub fn probe(tools: &Tools, path: &Path) -> Result<ProbeInfo> {
             height: v.height,
             orientation: 1,
             format: v.codec.clone(),
+            camera: Default::default(),
         };
         return Ok(ProbeInfo {
             path: path.into(),

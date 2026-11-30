@@ -6,7 +6,7 @@ use crate::model::{
     AudioClip, Body, Clip, Id, Item, MediaKind, MediaMeta, MediaRef, Place, Project, Speed, Strip,
     Title, TitleStyle, Track, TrackKind, Transition,
 };
-use crate::{Anim, Ease, Error, Grade, GradeParts, Key, Param, Prop};
+use crate::{Anim, Ease, Error, Framing, Grade, GradeParts, Key, Param, Prop};
 use craft_time::Tick;
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
@@ -72,7 +72,7 @@ pub enum Command {
         at: Tick,
     },
     /// Merge main-track clip `id` with the next one (same media, contiguous source, same speed
-    /// and keys).
+    /// keys and framing).
     Join {
         id: Id,
     },
@@ -272,6 +272,13 @@ pub enum Command {
         gain_db: f32,
         drag: Option<u64>,
     },
+    /// Crop, straighten and pan/zoom of video clip `id` (main track or a free track). `drag`
+    /// coalesces one gesture.
+    SetFraming {
+        id: Id,
+        framing: Framing,
+        drag: Option<u64>,
+    },
 }
 
 /// Gain range a music clip accepts, in dB.
@@ -321,6 +328,7 @@ impl Command {
             Command::SetSpeed { .. } => "set_speed",
             Command::SetTrackMix { .. } => "set_track_mix",
             Command::SetMasterGain { .. } => "set_master_gain",
+            Command::SetFraming { .. } => "set_framing",
         }
     }
 
@@ -337,7 +345,8 @@ impl Command {
             | Command::SetKey { drag, .. }
             | Command::SetTransition { drag, .. }
             | Command::SetTrackMix { drag, .. }
-            | Command::SetMasterGain { drag, .. } => *drag,
+            | Command::SetMasterGain { drag, .. }
+            | Command::SetFraming { drag, .. } => *drag,
             _ => None,
         }
     }
@@ -438,7 +447,8 @@ impl Command {
                         if r.media == main[i].media
                             && r.source_in == main[i].source_out
                             && r.speed == main[i].speed
-                            && r.anim == main[i].anim =>
+                            && r.anim == main[i].anim
+                            && r.framing == main[i].framing =>
                     {
                         let (rid, len) = (r.id, main[i].len(fps));
                         let main = Arc::make_mut(&mut p.timeline.main);
@@ -1050,6 +1060,19 @@ impl Command {
                     return Err(Error::Invalid("gain must be between -96 dB and +24 dB"));
                 }
                 p.timeline.master_gain_db = *gain_db;
+                Ok(None)
+            }
+            Command::SetFraming { id, framing, .. } => {
+                framing.validate()?;
+                if let Ok(i) = main_index(p, *id) {
+                    Arc::make_mut(&mut p.timeline.main)[i].framing = *framing;
+                    return Ok(None);
+                }
+                let (ti, ii) = item_loc(p, *id)?;
+                match &mut item_mut(p, ti, ii).body {
+                    Body::Clip(c) => c.framing = *framing,
+                    _ => return Err(Error::Invalid("only video clips and photos can be cropped")),
+                }
                 Ok(None)
             }
         }

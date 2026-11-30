@@ -453,7 +453,7 @@ fn check_still(name: &str, code: u16) {
     let Some(p) = media(name) else { return };
     let info = win::wic::probe_image(&p).unwrap();
     let img = info.image.unwrap();
-    let f = win::wic::decode_image(&p).unwrap();
+    let f = win::wic::decode_image(&p, 8192).unwrap();
     let want = if code >= 5 { (240, 320) } else { (320, 240) };
     assert_eq!(img.orientation, code, "{name}");
     assert_eq!((img.width, img.height), want, "{name}: probe size");
@@ -491,4 +491,57 @@ fn audio_start_offset_and_priming() {
         .unwrap();
     eprintln!("A/V offset clip: burst at sample {onset} (want ~48004)");
     assert!((onset as i64 - 48_004).abs() <= 48, "onset {onset}");
+}
+
+/// A-IMPORT-04: the still corpus through `probe` and the platform-free decoder (8/16-bit PNG,
+/// TIFF, WebP, JPEG, EXIF orientation in JPEG and PNG, a photo over the upload limit).
+#[test]
+fn stills_corpus() {
+    use editelier_media::still;
+    let tools = Tools::in_dir(&std::env::temp_dir());
+    for (name, size, format) in [
+        ("still.jpg", (800, 600), PixelFormat::Rgba8),
+        ("still_alpha.png", (640, 480), PixelFormat::Rgba8),
+        ("still16.png", (640, 480), PixelFormat::RgbaF16),
+        ("still16.tif", (640, 480), PixelFormat::RgbaF16),
+        ("still.webp", (640, 480), PixelFormat::Rgba8),
+    ] {
+        let Some(p) = media(name) else { continue };
+        let info = probe(&tools, &p).unwrap();
+        let img = info.image.unwrap();
+        assert_eq!(
+            (info.kind, img.width, img.height),
+            (MediaKind::Image, size.0, size.1),
+            "{name}"
+        );
+        let s = still::decode(&p, still::UPLOAD_SIDE).unwrap();
+        assert_eq!((s.frame.width, s.frame.height), size, "{name}");
+        assert_eq!(s.frame.format, format, "{name}");
+    }
+    if let Some(p) = media("still_9000x3000.jpg") {
+        let img = probe(&tools, &p).unwrap().image.unwrap();
+        assert_eq!((img.width, img.height), (9000, 3000));
+        let s = still::decode(&p, still::UPLOAD_SIDE).unwrap();
+        assert_eq!((s.frame.width, s.frame.height), (8192, 2731));
+    }
+    // EXIF orientation: stored pixels untouched, the code goes to the compositor.
+    let mut names: Vec<(String, u16)> = (1..=8).map(|c| (format!("orient_{c}.jpg"), c)).collect();
+    names.push(("orient_6.png".into(), 6));
+    for (name, code) in names {
+        let Some(p) = media(&name) else { continue };
+        let img = probe(&tools, &p).unwrap().image.unwrap();
+        let shown = if code >= 5 { (240, 320) } else { (320, 240) };
+        assert_eq!(
+            (img.orientation, img.width, img.height),
+            (code, shown.0, shown.1),
+            "{name}"
+        );
+        let s = still::decode(&p, still::UPLOAD_SIDE).unwrap();
+        assert_eq!(
+            (s.orientation, s.frame.width, s.frame.height),
+            (code, 320, 240),
+            "{name}"
+        );
+        assert_eq!(corners(&s.frame), "RGBX", "{name}: stored orientation");
+    }
 }
