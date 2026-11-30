@@ -46,8 +46,8 @@ const start = LOOKS.find((l) => l.id === "golden-hour")!;
           src="/shots/editor-golden-hour.webp"
           srcset="/shots/editor-golden-hour-960.webp 960w, /shots/editor-golden-hour.webp 1600w"
           sizes="(min-width: 60rem) 44rem, 100vw"
-          width="1600" height="1000"
-          alt="The Editelier editor with a test clip on the timeline and the Golden Hour look applied from the Looks panel."
+          width="1600" height="976"
+          alt="The Editelier editor grading a canyon landscape with the Golden Hour look from the Looks panel, four real clips on the timeline."
           fetchpriority="high"
         />
       </figure>
@@ -63,7 +63,7 @@ const start = LOOKS.find((l) => l.id === "golden-hour")!;
       <div class="lab">
         <figure class="compare frame">
           <img class="compare__before" src="/shots/look-none.webp" width="800" height="450" alt="" loading="lazy" />
-          <img class="compare__after" src={`/shots/look-${start.id}.webp`} width="800" height="450" alt={`Test pattern with the ${start.name} look`} loading="lazy" data-after />
+          <img class="compare__after" src={`/shots/look-${start.id}.webp`} width="800" height="450" alt={`Canyon landscape with the ${start.name} look`} loading="lazy" data-after />
           <span class="compare__line" aria-hidden="true"></span>
           <span class="compare__tag compare__tag--l" aria-hidden="true">No look</span>
           <span class="compare__tag compare__tag--r" aria-hidden="true" data-after-name>{start.name}</span>
@@ -87,15 +87,15 @@ const start = LOOKS.find((l) => l.id === "golden-hour")!;
           <p class="picker__line" aria-live="polite" data-line-out>{start.name}: {start.line}</p>
         </div>
       </div>
-      <p class="fine">Real frames rendered by Editelier {VERSION} from a synthetic test pattern, at 100 % strength. Your footage will look its own way.</p>
+      <p class="fine">Real frames graded by Editelier at 100 % strength. Footage: Chimera © Netflix, Inc., CC BY 4.0 (<a href="https://opencontent.netflix.com">opencontent.netflix.com</a>), tone-mapped to SDR and cropped. Your footage will look its own way.</p>
     </div>
   </section>
 
   <section class="band band--plain" aria-labelledby="h-compare">
     <div class="wrap split">
       <figure class="frame">
-        <img src="/shots/split-view.webp" width="960" height="629" loading="lazy"
-          alt="Split view in the Editelier viewer: the original frame on the left, the graded frame on the right, with a drag handle under the picture." />
+        <img src="/shots/split-view.webp" width="960" height="642" loading="lazy"
+          alt="Split view in the Editelier viewer on a wind sculpture: the original frame on the left, the Teal and Ember grade on the right, with a drag handle under the picture." />
       </figure>
       <div>
         <h2 id="h-compare">See the original any time</h2>

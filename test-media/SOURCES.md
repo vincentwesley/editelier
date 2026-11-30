@@ -27,7 +27,7 @@ Not yet covered: HEIC (no local encoder; it goes through the same WIC orientatio
 
 ## `real/`: third-party CC BY stills for look tuning (dev only)
 
-Fetched by `cargo xtask fetch-media --real` (`scripts/fetch-real-footage.ps1`, sequential, SHA-256 pinned), about 216 MB. Used only by the ignored `look_contact_sheets` test (contact sheets in `qa-output/looks/`). Never committed, shipped or published: these frames show actors, who keep their portrait rights.
+Fetched by `cargo xtask fetch-media --real` (`scripts/fetch-real-footage.ps1`, sequential, SHA-256 pinned), about 430 MB. Used by the ignored `look_contact_sheets` test (contact sheets in `qa-output/looks/`). The frames themselves are never committed or shipped. Frames with actors are never published (the actors keep their portrait rights); only the four people-free `nf-chimera-*` frames marked below appear, graded, in the landing-page screenshots (`site/public/shots/`, made with `e2e-app/shots/site-shots.spec.mjs`), credited on the site.
 
 | File | Source | Licence | Credit |
 |---|---|---|---|
@@ -35,6 +35,8 @@ Fetched by `cargo xtask fetch-media --real` (`scripts/fetch-real-footage.ps1`, s
 | `nf-chimera-00719-daylight-trail.tif` | Netflix Open Content, Chimera 23.98p 16-bit P3-D65 PQ TIFF frame 719, http://download.opencontent.netflix.com.s3.amazonaws.com/Chimera/tif_DCI4k2398p/ | CC BY 4.0 | Netflix, Inc., Chimera (Netflix Open Content) |
 | `nf-chimera-01798-bar-tungsten.tif`, `nf-chimera-07792-dinner-closeup.tif` | Chimera 59.94p TIFF frames 1798 and 7792, `.../Chimera/tif_DCI4k5994p/` | CC BY 4.0 | Netflix, Inc., Chimera (Netflix Open Content) |
 | `nf-meridian-15584-night-car.tif` | Meridian 59.94p TIFF frame 15584, `.../Meridian/tiffs/` | CC BY 4.0 | Netflix, Inc., Meridian (Netflix Open Content) |
+| `nf-chimera-01319-wind-sculpture.tif` (site) | Chimera 23.98p TIFF frame 1319 (wind sculpture), `.../Chimera/tif_DCI4k2398p/`; no people | CC BY 4.0 | Netflix, Inc., Chimera (Netflix Open Content) |
+| `nf-chimera-71329-hills-city.tif`, `nf-chimera-89310-planets.tif`, `nf-chimera-96496-canyon.tif` (site) | Chimera 59.94p TIFF frames 71329 (hills over the city), 89310 (hanging planet models), 96496 (canyon), `.../Chimera/tif_DCI4k5994p/`; no people | CC BY 4.0 | Netflix, Inc., Chimera (Netflix Open Content) |
 
 Netflix files come from Netflix's own S3 bucket only (not the xiph `derf` copies, which carry different notices); the licence text sits next to each title as `creative-commons-attribution-4-intl-public-license.txt`. The test feeds the TIFFs to the renderer as BT.2020 PQ P010 and the first one also as HLG (converted with the dev ffmpeg's `zscale`, reference white 203 nits).
 

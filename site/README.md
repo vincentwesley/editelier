@@ -11,7 +11,7 @@ npx wrangler pages deploy dist --project-name editelier --branch main
 ```
 
 - Download links: `src/site.ts` (`DOWNLOAD_URL` = releases/latest). Update `VERSION` and the install steps with each release.
-- Screenshots (`public/shots/`) are real captures of the debug app via the `e2e-app` harness off-screen, with `test-media/cfr30_1080p_h264_aac.mp4`: the WebView UI from WebDriver plus the wgpu preview from the agent's `screenshot` (PrintWindow), composited and converted to WebP with ffmpeg.
+- Screenshots (`public/shots/`) are real captures of the debug app, off-screen, by `e2e-app/shots/site-shots.spec.mjs` (the agent's PrintWindow `screenshot`), grading four people-free Chimera frames (CC BY 4.0, Netflix; `cargo xtask fetch-media --real`, credits in `test-media/SOURCES.md` and `/credits`) tone-mapped to SDR H.264 clips with the dev ffmpeg (`zscale` + `tonemap=hable`), then cropped (`rects.json` from the spec: `client` for the hero, `preview` for the 800x450 looks, `split` for the split view) and converted to WebP with ffmpeg (`-c:v libwebp -quality 78-80`). Never use frames with people.
 - `/privacy` mirrors `docs/PRIVACY.md`; keep both in step.
 - No analytics, no third-party hosts, no secrets. Strict CSP in `public/_headers`.
 

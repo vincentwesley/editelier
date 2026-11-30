@@ -14,7 +14,7 @@ if (fig && range && after && tag && out) {
       const { look, name = "", line = "" } = b.dataset;
       for (const o of document.querySelectorAll(".look")) o.setAttribute("aria-pressed", String(o === b));
       after.src = `/shots/look-${look}.webp`;
-      after.alt = `Test pattern with the ${name} look`;
+      after.alt = `Canyon landscape with the ${name} look`;
       tag.textContent = name;
       out.textContent = `${name}: ${line}`;
     });
