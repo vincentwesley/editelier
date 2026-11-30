@@ -155,3 +155,11 @@ Photos are one-frame clips through the same grade pipeline (D20): import, Looks 
 - **Metadata/colour:** EXIF orientation + camera info via `kamadak-exif` (BSD-2); ICC profiles converted to linear Rec.709 with `moxcms` (BSD-3/Apache, pure Rust). Stills enter the D20 pipeline as SDR (inverse DRT) unless 16-bit/float.
 - **Scope:** as PLAN M4 (D21): stills as clips (default 5 s, optional slow pan/zoom), Looks + grade, crop/straighten (1:1, 4:5, 9:16, free), before/after, copy grade to many, carousel mode (4:5 slides, seamless panorama split, numbered 1080-wide JPEG/PNG export), reel from the same project. Still export writes EXIF orientation-normalised sRGB with an embedded sRGB profile.
 - **Research:** `docs/research/08-footage-and-photos.md`.
+
+## D28 M5 pro colour plan (2026-11-30)
+- **Wheels:** Lift/Gamma/Gain/Offset + log wheels (shadow/mid/high offsets with smooth range masks from pivot/toe/shoulder) in the Look's ACEScct stage, ASC CDL maths (slope/offset/power), no CDL saturation. Puck → luma-neutral RGB delta, ring → equal RGB; core stores `[r,g,b]` per wheel. Not skin-protected by default.
+- **Curves:** RGB + luma display-referred (after DRT, before lift/cap); hue-vs-hue/sat/lum + lum-vs-sat in OKLCh, replacing the 8 bands (looks' bands load as 8 points; goldens hold). Fritsch–Carlson monotone (periodic for hue), baked to 1D LUT textures; neutral = skipped.
+- **.cube:** own parser (no suitable licensed crate): Adobe 1.0 + Resolve `*_INPUT_RANGE` + 1D shaper → 3D; 3D size 2..=129, 1D ≤ 65536, file ≤ 64 MB (amends D20's 256); fuzzed. Manual tetrahedral on GPU. Input LUT per media (log → 709, then the SDR inverse) and creative LUT after the DRT (strength mixed in ACEScct).
+- **Scopes:** waveform/parade, vectorscope (skin line), histogram as wgpu compute on a ~480×270 downsample of the graded frame, drawn in wgpu (D1), ≤ 1 ms p95 on Iris Xe; vendored `filmcraft-scopes` (MIT, CPU) is the test reference.
+- **UI:** one panel Basic → Advanced → Scopes; double-click reset; grade parts `wheels`/`curves`/`lut` for copy/paste.
+- **Waves:** see `docs/research/10-pro-colour.md` (C1 ‖ C2 ‖ C3, then R1 ‖ R2 ‖ R3, then U1 ‖ U2 ‖ U3).
