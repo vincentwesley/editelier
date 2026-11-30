@@ -92,3 +92,8 @@ jobs:
           --skip scopes_grey_ramp_waveform_is_a_diagonal
           --skip scopes_pure_red_lands_in_the_red_target_box
           --skip scopes_cost_480x270
+          --skip lut_identity_33_and_65_within_1_over_1023
+          --skip lut_gpu_matches_cpu_tetrahedral
+          --skip lut_shaper_and_3d_match_cpu
+          --skip creative_lut_strength_zero_is_no_change
+          --skip input_lut_identity_keeps_sdr

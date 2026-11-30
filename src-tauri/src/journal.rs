@@ -179,7 +179,7 @@ fn alive(pid: u32) -> bool {
 }
 
 /// Not a link, junction or other reparse point (a folder or file in its own right).
-fn plain_meta(p: &Path) -> Option<std::fs::Metadata> {
+pub(crate) fn plain_meta(p: &Path) -> Option<std::fs::Metadata> {
     use std::os::windows::fs::MetadataExt;
     const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x400;
     std::fs::symlink_metadata(p)
@@ -299,7 +299,7 @@ pub fn recover(dir: &Path) -> Option<Recovered> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use editelier_core::{Command, Project, Settings};
 
@@ -398,7 +398,7 @@ mod tests {
         std::fs::write(dir.join(JOURNAL), "x").unwrap();
     }
 
-    fn junction(link: &Path, target: &Path) -> bool {
+    pub(crate) fn junction(link: &Path, target: &Path) -> bool {
         std::process::Command::new("cmd")
             .args(["/C", "mklink", "/J"])
             .arg(link)

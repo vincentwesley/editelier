@@ -6,7 +6,7 @@ use crate::model::{
     AudioClip, Body, Clip, Id, Item, MediaKind, MediaMeta, MediaRef, Place, Project, Speed, Strip,
     Title, TitleStyle, Track, TrackKind, Transition,
 };
-use crate::{Anim, Ease, Error, Framing, Grade, GradeParts, Key, Param, Prop};
+use crate::{Anim, Ease, Error, Framing, Grade, GradeParts, Key, LutRef, Param, Prop};
 use craft_time::Tick;
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
@@ -173,6 +173,11 @@ pub enum Command {
         media: Id,
         on: bool,
     },
+    /// Set or clear video or photo media `media`'s input LUT (camera log to Rec.709, D28).
+    SetInputLut {
+        media: Id,
+        lut: Option<LutRef>,
+    },
     /// Add a free track at `index` in the track list (append when `None`). Returns its id.
     AddTrack {
         kind: TrackKind,
@@ -311,6 +316,7 @@ impl Command {
             Command::SetProjectGrade { .. } => "set_project_grade",
             Command::ApplyGradeToAll { .. } => "apply_grade_to_all",
             Command::SetAppleLog { .. } => "set_apple_log",
+            Command::SetInputLut { .. } => "set_input_lut",
             Command::AddTrack { .. } => "add_track",
             Command::RemoveTrack { .. } => "remove_track",
             Command::MoveTrack { .. } => "move_track",
@@ -742,6 +748,18 @@ impl Command {
                     .find(|m| m.id == *media)
                     .expect("checked above");
                 m.apple_log = *on;
+                Ok(None)
+            }
+            Command::SetInputLut { media, lut } => {
+                if media_ref(p, *media)?.meta.kind == MediaKind::Audio {
+                    return Err(Error::Invalid("sound has no picture for a LUT"));
+                }
+                lut.as_ref().map_or(Ok(()), LutRef::check)?;
+                let m = Arc::make_mut(&mut p.media)
+                    .iter_mut()
+                    .find(|m| m.id == *media)
+                    .expect("checked above");
+                m.input_lut.clone_from(lut);
                 Ok(None)
             }
             Command::AddTrack { kind, name, index } => {

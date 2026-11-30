@@ -50,6 +50,8 @@ export interface MediaRef {
   offline?: boolean;
   /** Decoded as Apple Log (detected on import or set in the Inspector). */
   apple_log?: boolean;
+  /** Camera LUT (input, D28): runs first, its output read as Rec.709. */
+  input_lut?: LutRef | null;
 }
 
 // ---- colour grade (D24, crates/editelier-core/src/grade.rs) ----
@@ -135,6 +137,16 @@ export interface LutRef {
 export interface GradeLut {
   file: LutRef;
   strength?: number;
+}
+
+/** A LUT in the app's store (lut_import / lut_list). `kind` is a hint: "input" looks made for camera log. */
+export interface LutInfo {
+  hash: string;
+  name: string;
+  kind: "input" | "creative-capable";
+  /** Table size: 3D edge (e.g. 33), or the 1D length. */
+  size: number;
+  bytes: number;
 }
 
 export const NEUTRAL_GRADE: Grade = { fix: { exposure: 0, temp: 0, tint: 0 }, look: null, strength: 1, film: null, skin_protect: 0.7 };
@@ -317,6 +329,8 @@ export interface Project {
   keymap: KeymapId;
   media: MediaRef[];
   timeline: Timeline;
+  /** Names of LUTs the project uses that aren't in the LUT store (those grades render without them). */
+  missing_luts?: string[];
 }
 
 export interface Snapshot {
@@ -406,6 +420,9 @@ export interface CommandMap {
   "grade.apply_to_all": { from: string };
   /** Mark video media as Apple Log (or not). */
   "media.set_apple_log": { media_id: string; on: boolean };
+  /** Camera LUT for video or photo media, or null to clear (undoable). */
+  "media.set_input_lut": { media_id: string; lut: LutRef | null };
+
   /** Free track at `index` in the track list (append when absent). */
   "track.add": { kind: "video" | "audio"; index?: number; name?: string };
   "track.remove": { track_id: string };

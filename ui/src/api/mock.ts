@@ -17,6 +17,8 @@ import {
   type Item,
   type KeymapId,
   type LookInfo,
+  type LutInfo,
+  type LutRef,
   type MediaRef,
   type PresetId,
   type Project,
@@ -181,6 +183,8 @@ export function createMock({ tick = 120 }: MockOptions = {}): Backend {
   const recent: RecentProject[] = [];
   const listeners = new Map<string, Set<(p: unknown) => void>>();
   const jobs = new Map<string, ReturnType<typeof setInterval>>();
+  /** The LUT store (D28); hashes are faked from the path. */
+  const luts: LutInfo[] = [];
   let playTimer: ReturnType<typeof setInterval> | undefined;
   let playhead: Ticks = 0;
   let playing = false;
@@ -189,11 +193,17 @@ export function createMock({ tick = 120 }: MockOptions = {}): Backend {
   const emit = <K extends keyof EventMap>(event: K, payload: EventMap[K]) =>
     listeners.get(event)?.forEach((cb) => cb(structuredClone(payload)));
   const need = () => project ?? fail("no_project", "No project is open.");
-  const snap = (): Snapshot => ({
-    project: structuredClone(need()),
-    undo_label: undoStack.at(-1)?.label ?? null,
-    redo_label: redoStack.at(-1)?.label ?? null,
-  });
+  /** Names of LUTs the project uses that aren't in the store (as the core reports them). */
+  const missingLuts = (p: Project): string[] => {
+    const grades = [...p.timeline.main.map((c) => c.grade), p.timeline.project_grade];
+    const refs = [...p.media.map((m) => m.input_lut), ...grades.map((g) => g?.lut?.file)].filter((r): r is LutRef => !!r);
+    return [...new Set(refs.filter((r) => !luts.some((l) => l.hash === r.hash)).map((r) => r.name))].sort();
+  };
+  const snap = (): Snapshot => {
+    const p = structuredClone(need());
+    p.missing_luts = missingLuts(p);
+    return { project: p, undo_label: undoStack.at(-1)?.label ?? null, redo_label: redoStack.at(-1)?.label ?? null };
+  };
   const media = (p: Project, mid: string) => p.media.find((m) => m.id === mid) ?? fail("not_found", "That media is no longer in the project.");
 
   /** Runs one edit on a copy of the project; returns the undo label. */
@@ -480,6 +490,15 @@ export function createMock({ tick = 120 }: MockOptions = {}): Backend {
         m.apple_log = on;
         return "Source is Apple Log";
       }
+      case "media.set_input_lut": {
+        const { media_id, lut } = a as CommandMap["media.set_input_lut"];
+        const m = media(p, media_id);
+        if (m.kind === "audio") fail("invalid", "sound has no picture for a LUT");
+        if (lut !== null && !(typeof lut === "object" && /^[0-9a-f]{64}$/.test(lut.hash) && typeof lut.name === "string" && lut.name.trim() && !/[\\/]/.test(lut.name)))
+          fail("invalid", "that LUT reference isn't valid");
+        m.input_lut = lut ? { hash: lut.hash, name: lut.name } : null;
+        return "Camera LUT";
+      }
       case "track.add": {
         const { kind, index, name: n } = a as CommandMap["track.add"];
         if (kind !== "video" && kind !== "audio") fail("invalid", "kind is video or audio");
@@ -756,6 +775,26 @@ export function createMock({ tick = 120 }: MockOptions = {}): Backend {
     },
     dialog_open_media: () => [...SAMPLE_MEDIA],
     dialog_open_project: () => recent[0]?.path ?? null,
+    dialog_open_lut: () => "C:\\LUTs\\Teal Log to 709.cube",
+    lut_import(a) {
+      const path = String(a.path ?? "");
+      if (!/[.]cube$/i.test(path)) fail("invalid", "Pick a .cube LUT file.");
+      const h = hash(path).toString(16).padStart(8, "0").repeat(8);
+      const name = (path.split(/[\\/]/).pop() ?? "LUT").replace(/[.]cube$/i, "").slice(0, 120) || "LUT";
+      const have = luts.find((l) => l.hash === h);
+      if (have) return { ...have };
+      const info: LutInfo = { hash: h, name, kind: /log/i.test(name) ? "input" : "creative-capable", size: 33, bytes: 1_000_000 };
+      luts.push(info);
+      return { ...info };
+    },
+    lut_list: () => luts.map((l) => ({ ...l })),
+    lut_remove(a) {
+      const i = luts.findIndex((l) => l.hash === a.hash);
+      if (i < 0) fail("not_found", "That LUT isn't in your LUTs.");
+      luts.splice(i, 1);
+      return project ? snap() : null;
+    },
+
     dialog_pick_folder: () => "Videos\\Editelier",
     export_encoder: () => ({ label: "Auto: software H.264 (browser preview)", hardware: false }),
     export_start(a) {

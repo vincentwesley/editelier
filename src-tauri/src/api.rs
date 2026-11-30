@@ -4,8 +4,8 @@
 use crate::library::{Library, Proxy};
 use editelier_core::{
     Anim, Body, Command, Ease, Error as CoreError, FrameRate, Framing, Grade, GradeParts, Id,
-    MediaKind, NewItem, Place, Project, Prop, Session, Speed, Strip, TICKS_PER_SECOND, Tick,
-    TitleClip, TitleStyle, TrackKind, Transition,
+    LutRef, MediaKind, NewItem, Place, Project, Prop, Session, Speed, Strip, TICKS_PER_SECOND,
+    Tick, TitleClip, TitleStyle, TrackKind, Transition,
 };
 use serde::Serialize;
 use serde::de::DeserializeOwned;
@@ -134,6 +134,8 @@ struct MediaOut {
     offline: bool,
     /// Decoded as Apple Log (detected on import or set in the Inspector).
     apple_log: bool,
+    /// Camera LUT (input, D28) by store hash and name.
+    input_lut: Option<LutRef>,
 }
 
 #[derive(Serialize)]
@@ -235,6 +237,9 @@ struct ProjectOut {
     keymap: String,
     media: Vec<MediaOut>,
     timeline: TimelineOut,
+    /// Names of LUTs the project uses that aren't in the LUT store: those grades render
+    /// without them (the UI says which).
+    missing_luts: Vec<String>,
 }
 
 #[derive(Serialize)]
@@ -265,6 +270,7 @@ pub fn label(name: &'static str) -> &'static str {
         "set_project_grade" => "Project look",
         "apply_grade_to_all" => "Apply grade to all",
         "set_apple_log" => "Source is Apple Log",
+        "set_input_lut" => "Camera LUT",
         "add_track" => "Add track",
         "remove_track" => "Remove track",
         "move_track" => "Move track",
@@ -307,6 +313,40 @@ fn parse_hex(s: &str) -> Option<[u8; 4]> {
     }
     let b = |i: usize| u8::from_str_radix(&s[i..i + 2], 16).ok();
     Some([b(0)?, b(2)?, b(4)?, 255])
+}
+
+/// Names of the LUTs `p` references (media input LUTs, clip and project grades) that no
+/// renderer has: not in the LUT store, so they render without.
+fn missing_luts(p: &Project) -> Vec<String> {
+    let tl = &p.timeline;
+    let free = tl
+        .tracks
+        .iter()
+        .flat_map(|t| t.items.iter())
+        .filter_map(|i| match &i.body {
+            Body::Clip(c) => Some(c),
+            _ => None,
+        });
+    let grades = tl
+        .main
+        .iter()
+        .chain(free)
+        .map(|c| &c.grade)
+        .chain(tl.project_grade.as_ref());
+    let mut out: Vec<String> = p
+        .media
+        .iter()
+        .filter_map(|m| m.input_lut.as_ref())
+        .chain(grades.filter_map(|g| g.lut.as_deref().map(|l| &l.file)))
+        .filter(|r| {
+            editelier_render::LutId::from_hex(&r.hash)
+                .is_none_or(|id| editelier_render::registered_lut(id).is_none())
+        })
+        .map(|r| r.name.clone())
+        .collect();
+    out.sort();
+    out.dedup();
+    out
 }
 
 pub fn snapshot(
@@ -359,6 +399,7 @@ pub fn snapshot(
                 thumbnail: e.and_then(|e| e.thumb.as_deref()).map(asset_url),
                 offline: e.is_none(),
                 apple_log: m.apple_log,
+                input_lut: m.input_lut.clone(),
             }
         })
         .collect();
@@ -376,6 +417,7 @@ pub fn snapshot(
             },
             export_preset: p.info.export_preset.clone(),
             keymap: p.info.keymap.clone(),
+            missing_luts: missing_luts(p),
             media,
             timeline: TimelineOut {
                 main: t
@@ -926,6 +968,18 @@ pub fn translate(p: &Project, name: &str, a: &Value) -> ApiResult<Vec<Command>> 
                 .and_then(Value::as_bool)
                 .ok_or_else(|| invalid("on is true or false"))?,
         }],
+        "media.set_input_lut" => vec![Command::SetInputLut {
+            media: id_of(a, "media_id")?,
+            lut: match a.get("lut") {
+                None | Some(Value::Null) => None,
+                Some(v) => {
+                    let r: LutRef = serde_json::from_value(v.clone())
+                        .map_err(|_| invalid("lut is {hash, name} or null"))?;
+                    r.check()?;
+                    Some(r)
+                }
+            },
+        }],
         "track.add" => vec![Command::AddTrack {
             kind: de(a, "kind", "kind is video or audio")?,
             name: text(a, "name")?,
@@ -1319,6 +1373,40 @@ mod tests {
         for bad in [json!({"media_id": "1"}), json!({"media_id": "1", "on": 1})] {
             assert!(translate(s.project(), "media.set_apple_log", &bad).is_err());
         }
+
+        // Camera LUT: by hash + name only, undoable, reported missing (no store in this test).
+        let hash = "ab".repeat(32);
+        let lut = json!({"hash": hash, "name": "Cam Log to 709"});
+        run(
+            &mut s,
+            "media.set_input_lut",
+            json!({"media_id": "1", "lut": lut}),
+        );
+        let snap = serde_json::to_value(snapshot(&s, None, 1, &lib)).unwrap();
+        assert_eq!(snap["project"]["media"][0]["input_lut"], lut);
+        assert_eq!(snap["project"]["missing_luts"], json!(["Cam Log to 709"]));
+        assert_eq!(snap["undo_label"], "Camera LUT");
+        s.undo().unwrap();
+        assert_eq!(s.project().media[0].input_lut, None);
+        for bad in [
+            json!({"media_id": "1", "lut": {"hash": "C:/x.cube", "name": "x"}}),
+            json!({"media_id": "1", "lut": {"hash": hash.to_uppercase(), "name": "x"}}),
+            json!({"media_id": "1", "lut": {"hash": hash, "name": "a/b"}}),
+            json!({"media_id": "1", "lut": {"hash": hash, "name": "x", "path": "C:/x"}}),
+            json!({"media_id": "1", "lut": "C:/x.cube"}),
+            json!({"lut": null}),
+        ] {
+            assert!(
+                translate(s.project(), "media.set_input_lut", &bad).is_err(),
+                "{bad}"
+            );
+        }
+        let clear = translate(
+            s.project(),
+            "media.set_input_lut",
+            &json!({"media_id": "1"}),
+        );
+        assert!(clear.is_ok());
     }
 
     #[test]

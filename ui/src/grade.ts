@@ -20,7 +20,7 @@ export function scopeIds(p: Project, scope: Scope, target: Clip | null, picked: 
 
 const sameFix = (a: Grade["fix"], b: Grade["fix"]) => a.exposure === b.exposure && a.temp === b.temp && a.tint === b.tint;
 export const isNeutralFix = (f: Grade["fix"]) => sameFix(f, NEUTRAL_GRADE.fix);
-export const isNeutral = (g: Grade) => g.look === null && g.film === null && sameFix(g.fix, NEUTRAL_GRADE.fix);
+export const isNeutral = (g: Grade) => g.look === null && g.film === null && !g.lut && sameFix(g.fix, NEUTRAL_GRADE.fix);
 
 /** The grade the controls show and edit for a scope. */
 export const editedGrade = (p: Project, scope: Scope, target: Clip | null): Grade =>
@@ -33,6 +33,7 @@ export const followsProject = (p: Project, c: Clip) => !!p.timeline.project_grad
 export function partsOf(patch: Partial<Grade>): GradeParts {
   if ("fix" in patch) return "fix";
   if ("film" in patch) return "film";
+  if ("lut" in patch) return "lut";
   return "look";
 }
 
@@ -42,6 +43,7 @@ export function mergeParts(base: Grade, from: Grade, parts: GradeParts): Grade {
   const g = structuredClone(base);
   if (parts === "fix") g.fix = { ...from.fix };
   else if (parts === "film") g.film = structuredClone(from.film);
+  else if (parts === "lut") g.lut = structuredClone(from.lut ?? null);
   else Object.assign(g, { look: from.look, strength: from.strength, skin_protect: from.skin_protect });
   return g;
 }

@@ -46,6 +46,7 @@ fn neutral_grade_round_trips_nv12_709_limited() {
             matrix: Matrix::Bt709,
             full_range: false,
             transfer: Transfer::Sdr,
+            input_lut: None,
         },
         orient: Orient::default(),
     })
@@ -82,6 +83,7 @@ fn neutral_grade_round_trips_rgba_still() {
             matrix: Matrix::Bt709,
             full_range: true,
             transfer: Transfer::Sdr,
+            input_lut: None,
         },
         orient: Orient::default(),
     })
@@ -219,6 +221,7 @@ fn letterbox_keeps_bars_black() {
             matrix: Matrix::Bt709,
             full_range: true,
             transfer: Transfer::Sdr,
+            input_lut: None,
         },
         orient: Orient::default(),
     })
@@ -265,6 +268,7 @@ fn orientation_turns_the_clip_upright() {
                 matrix: Matrix::Bt709,
                 full_range: true,
                 transfer: Transfer::Sdr,
+                input_lut: None,
             },
             orient: o,
         })
@@ -388,6 +392,7 @@ fn chart_renderer(gpu: &Gpu) -> Renderer {
             matrix: Matrix::Bt709,
             full_range: true,
             transfer: Transfer::Sdr,
+            input_lut: None,
         },
         orient: Orient::default(),
     })
@@ -619,6 +624,7 @@ fn grade_cost_1080p() {
             matrix: Matrix::Bt709,
             full_range: true,
             transfer: Transfer::Sdr,
+            input_lut: None,
         },
         orient: Orient::default(),
     })
@@ -722,6 +728,7 @@ fn apple_log_ramp_decodes_to_scene_linear() {
             matrix: Matrix::Bt2020,
             full_range: false,
             transfer: Transfer::AppleLog,
+            input_lut: None,
         },
         orient: Orient::default(),
     })
@@ -797,6 +804,7 @@ fn auto_fix_brightens_a_dark_frame_on_the_gpu() {
             matrix: Matrix::Bt709,
             full_range: true,
             transfer: Transfer::Sdr,
+            input_lut: None,
         },
         orient: Orient::default(),
     })
@@ -823,6 +831,7 @@ fn upload_still(r: &mut Renderer, slot: usize, img: &[u8], w: usize, h: usize) {
                 matrix: Matrix::Bt709,
                 full_range: true,
                 transfer: Transfer::Sdr,
+                input_lut: None,
             },
             orient: Orient::default(),
         },
@@ -1055,6 +1064,7 @@ fn look_contact_sheets() {
                 matrix: if sdr { Matrix::Bt709 } else { Matrix::Bt2020 },
                 full_range: sdr,
                 transfer,
+                input_lut: None,
             },
             orient: Orient::default(),
         })
@@ -1477,4 +1487,177 @@ fn fused_wheels_and_curves_match_the_grade_pass() {
         .count();
     assert_eq!(off, 0);
     assert_ne!(fused, linear_of(&mut r, &look("teal-and-ember", 1.0, 0.7)));
+}
+
+// ---- .cube LUTs on the GPU (A-COL-06): lut.wgsl against the CPU tetrahedral reference.
+
+const LUT_TOL: f32 = 1.0 / 1023.0;
+
+/// `.cube` text: `head` lines, then an `n`³ table of `f(r, g, b)` over inputs 0..1, red fastest.
+fn cube_text(n: usize, head: &str, f: impl Fn([f32; 3]) -> [f32; 3]) -> String {
+    let mut s = format!("{head}LUT_3D_SIZE {n}\n");
+    let x = |i: usize| i as f32 / (n - 1) as f32;
+    for b in 0..n {
+        for g in 0..n {
+            for r in 0..n {
+                let v = f([x(r), x(g), x(b)]);
+                s.push_str(&format!("{} {} {}\n", v[0], v[1], v[2]));
+            }
+        }
+    }
+    s
+}
+
+/// Parses `text` and registers it under a test-only id.
+fn register(tag: u8, text: &str) -> (LutId, editelier_core::CubeLut) {
+    let lut = editelier_core::parse_cube(text.as_bytes()).unwrap();
+    let id = LutId([tag; 32]);
+    register_lut(id, std::sync::Arc::new(lut.clone()));
+    (id, lut)
+}
+
+/// Deterministic pseudo-random RGB triples in `lo..hi` (LCG).
+fn random_rgb(count: usize, lo: f32, hi: f32) -> Vec<[f32; 3]> {
+    let mut x = 0x2545_f491u32;
+    let mut next = || {
+        x = x.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+        lo + (hi - lo) * (x >> 8) as f32 / 16_777_216.0
+    };
+    (0..count).map(|_| [next(), next(), next()]).collect()
+}
+
+fn worst(a: &[[f32; 3]], b: &[[f32; 3]]) -> f32 {
+    assert_eq!(a.len(), b.len());
+    a.iter()
+        .zip(b)
+        .flat_map(|(p, q)| (0..3).map(move |c| (p[c] - q[c]).abs()))
+        .fold(0.0, f32::max)
+}
+
+/// A creative-looking table: per-channel curves plus some cross-talk (not linear, so the
+/// tetrahedron choice matters).
+fn filmic(c: [f32; 3]) -> [f32; 3] {
+    let [r, g, b] = c;
+    [
+        (r * r * 0.6 + g * 0.3 + 0.05).min(1.0),
+        (g.sqrt() * 0.8 + b * 0.15).min(1.0),
+        (b * 0.7 + r * g * 0.2 + 0.08).min(1.0),
+    ]
+}
+
+#[test]
+fn lut_identity_33_and_65_within_1_over_1023() {
+    let Some(gpu) = gpu() else { return };
+    let mut r = Renderer::new(&gpu, Fonts::bundled());
+    let inputs = random_rgb(4096, 0.0, 1.0);
+    for n in [33u8, 65] {
+        let (id, _) = register(n, &cube_text(n as usize, "", |c| c));
+        let w = worst(&r.lut_probe(id, &inputs).unwrap(), &inputs);
+        assert!(w <= LUT_TOL, "{n}³ identity off by {w}");
+    }
+}
+
+#[test]
+fn lut_gpu_matches_cpu_tetrahedral() {
+    let Some(gpu) = gpu() else { return };
+    let mut r = Renderer::new(&gpu, Fonts::bundled());
+    let (id, lut) = register(17, &cube_text(17, "TITLE \"filmic\"\n", filmic));
+    // Beyond the domain on both sides too (both paths clamp).
+    let inputs = random_rgb(8192, -0.2, 1.2);
+    let cpu: Vec<_> = inputs.iter().map(|&c| lut.apply(c)).collect();
+    let w = worst(&r.lut_probe(id, &inputs).unwrap(), &cpu);
+    assert!(w <= LUT_TOL, "GPU vs CPU tetrahedral off by {w}");
+}
+
+#[test]
+fn lut_shaper_and_3d_match_cpu() {
+    let Some(gpu) = gpu() else { return };
+    let mut r = Renderer::new(&gpu, Fonts::bundled());
+    // Resolve dialect: a log-like shaper over 0..4 into a 9³ cube.
+    let mut text = String::from(
+        "LUT_1D_SIZE 16\nLUT_1D_INPUT_RANGE 0 4\nLUT_3D_SIZE 9\nLUT_3D_INPUT_RANGE 0 1\n",
+    );
+    for i in 0..16 {
+        let v = (i as f32 / 15.0).sqrt();
+        text.push_str(&format!("{v} {} {}\n", v * 0.95, v.powf(0.6)));
+    }
+    let cube = cube_text(9, "", filmic);
+    text.push_str(cube.strip_prefix("LUT_3D_SIZE 9\n").unwrap());
+    let (id, lut) = register(19, &text);
+    assert!(lut.shaper.is_some() && lut.lut3d.is_some());
+    let inputs = random_rgb(4096, -0.5, 4.5);
+    let cpu: Vec<_> = inputs.iter().map(|&c| lut.apply(c)).collect();
+    let w = worst(&r.lut_probe(id, &inputs).unwrap(), &cpu);
+    assert!(w <= LUT_TOL, "shaper + 3D off by {w}");
+    // A 1D-only file runs as its shaper plus an identity cube over its outputs.
+    let (id, lut) = register(23, "LUT_1D_SIZE 3\n0 0.1 0\n0.7 0.5 0.4\n1 0.9 1.2\n");
+    let inputs = random_rgb(1024, -0.1, 1.1);
+    let cpu: Vec<_> = inputs.iter().map(|&c| lut.apply(c)).collect();
+    let w = worst(&r.lut_probe(id, &inputs).unwrap(), &cpu);
+    assert!(w <= LUT_TOL, "1D-only off by {w}");
+}
+
+fn with_lut(id: LutId, strength: f32) -> ResolvedGrade {
+    ResolvedGrade {
+        lut: Some(editelier_core::GradeLut {
+            file: editelier_core::LutRef {
+                hash: id.to_hex(),
+                name: "Test".into(),
+            },
+            strength,
+        }),
+        ..neutral_grade()
+    }
+}
+
+/// D28: the creative LUT at 0 % draws exactly the grade without it; an identity LUT at 100 % is
+/// within one code value of it; a real LUT changes the picture; a missing one is skipped.
+#[test]
+fn creative_lut_strength_zero_is_no_change() {
+    let Some(gpu) = gpu() else { return };
+    let mut r = chart_renderer(&gpu);
+    let neutral = graded(&mut r, &neutral_grade(), 0);
+    let (film, _) = register(29, &cube_text(17, "", filmic));
+    let (ident, _) = register(31, &cube_text(33, "", |c| c));
+    assert_eq!(graded(&mut r, &with_lut(film, 0.0), 0), neutral);
+    let same = graded(&mut r, &with_lut(ident, 1.0), 0);
+    let off = same.iter().zip(&neutral).map(|(a, b)| a.abs_diff(*b)).max();
+    assert!(off <= Some(1), "identity LUT moved a code value by {off:?}");
+    let full = graded(&mut r, &with_lut(film, 1.0), 0);
+    assert_ne!(full, neutral);
+    let half = graded(&mut r, &with_lut(film, 0.5), 0);
+    assert!(half != full && half != neutral);
+    assert_eq!(graded(&mut r, &with_lut(LutId([37; 32]), 1.0), 0), neutral);
+}
+
+/// D28: an identity input LUT keeps an SDR still where it was (its output is read as SDR).
+#[test]
+fn input_lut_identity_keeps_sdr() {
+    let Some(gpu) = gpu() else { return };
+    let mut r = chart_renderer(&gpu);
+    let neutral = graded(&mut r, &neutral_grade(), 0);
+    let (ident, _) = register(41, &cube_text(33, "", |c| c));
+    let img = chart();
+    r.upload(&SourceFrame {
+        width: CW as u32,
+        height: CH as u32,
+        pixels: Pixels::Rgba8 {
+            data: &img,
+            stride: CW * 4,
+        },
+        color: SourceColor {
+            matrix: Matrix::Bt709,
+            full_range: true,
+            transfer: Transfer::Sdr,
+            input_lut: Some(ident),
+        },
+        orient: Orient::default(),
+    })
+    .unwrap();
+    let with = graded(&mut r, &neutral_grade(), 0);
+    let off = with.iter().zip(&neutral).map(|(a, b)| a.abs_diff(*b)).max();
+    assert!(
+        off <= Some(1),
+        "identity input LUT moved a code value by {off:?}"
+    );
 }

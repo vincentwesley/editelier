@@ -140,7 +140,9 @@ struct ClipU {
     mode: u32,
     // 0 = SDR (BT.1886 + inverse DRT), 1 = HLG, 2 = PQ, 3 = Apple Log (BT.2020 primaries).
     transfer: u32,
-    _pad1: u32,
+    // 1 = the media's input LUT (camera log -> Rec.709, D28) runs on the code values first; its
+    // output is SDR display (transfer is 0 then).
+    input_lut: u32,
     _pad2: u32,
 };
 
@@ -148,6 +150,9 @@ struct ClipU {
 @group(0) @binding(1) var tex_b: texture_2d<f32>;
 @group(0) @binding(2) var samp: sampler;
 @group(0) @binding(3) var<uniform> clip_u: ClipU;
+// Input LUT (lut.wgsl layout); dummies when clip_u.input_lut is 0 (never read then).
+@group(0) @binding(4) var in_lut_cube: texture_3d<f32>;
+@group(0) @binding(5) var in_lut_info: texture_2d<f32>;
 
 // HLG inverse OETF (BT.2100): signal -> scene light, 1 = peak.
 fn hlg_inv_oetf(v: vec3<f32>) -> vec3<f32> {
@@ -243,6 +248,9 @@ fn clip_scene(in: VsOut) -> vec4<f32> {
         } else {
             code = ycbcr_to_rgb((yc - 16.0) / 219.0, (cc.r - 128.0) / 224.0, (cc.g - 128.0) / 224.0);
         }
+    }
+    if (clip_u.input_lut != 0u) {
+        code = clamp(lut_apply(in_lut_cube, in_lut_info, code), vec3<f32>(0.0), vec3<f32>(1.0));
     }
     var scene: vec3<f32>;
     if (clip_u.transfer == 1u) {
@@ -425,7 +433,8 @@ struct GradeU {
     lift: vec4<f32>,
     // halation, bloom, grain, grain size (output pixels).
     film: vec4<f32>,
-    // vignette, matte aspect, -, before/after split (display x; left of it is the source).
+    // vignette, matte aspect, creative LUT strength, before/after split (display x; left of it
+    // is the source).
     film2: vec4<f32>,
     // Wheels (D28): ASC CDL slope, offset, power on u = (ACEScct - CCT_BLACK) / CCT_SPAN, then
     // the log wheels' ACEScct offsets (shadow, mid, high). .w: the same for luminance (each
@@ -452,6 +461,7 @@ const F_SKIN_VIEW: u32 = 256u;
 const F_WHEELS: u32 = 512u;
 const F_TONE: u32 = 1024u;
 const F_HUE: u32 = 2048u;
+const F_LUT: u32 = 4096u;
 
 @group(0) @binding(0) var g_src: texture_2d<f32>;
 @group(0) @binding(1) var g_samp: sampler;
@@ -463,6 +473,9 @@ const F_HUE: u32 = 2048u;
 // the first 360 texels (one per degree, wraps).
 @group(0) @binding(5) var g_curves: texture_2d<f32>;
 const CURVE_W: f32 = 1024.0;
+// Creative LUT (lut.wgsl layout); dummies without F_LUT (never read then).
+@group(0) @binding(6) var g_lut_cube: texture_3d<f32>;
+@group(0) @binding(7) var g_lut_info: texture_2d<f32>;
 
 fn fix(c: vec3<f32>) -> vec3<f32> {
     return vec3<f32>(dot(gu.m0.xyz, c), dot(gu.m1.xyz, c), dot(gu.m2.xyz, c));
@@ -520,6 +533,19 @@ fn tone_curves(code: vec3<f32>) -> vec3<f32> {
     let c = vec3<f32>(curve_at(code.r, 0.0).x, curve_at(code.g, 0.0).y, curve_at(code.b, 0.0).z);
     let y = luma709(c);
     return c + (curve_at(y, 0.0).w - y);
+}
+
+// Creative LUT (D28) on display code values after the DRT; its strength (film2.z) mixes in
+// ACEScct of the linearised values (1 = the LUT exactly, 0 never gets here).
+fn creative_lut(code: vec3<f32>) -> vec3<f32> {
+    let graded = clamp(lut_apply(g_lut_cube, g_lut_info, code), vec3<f32>(0.0), vec3<f32>(1.0));
+    let s = gu.film2.z;
+    if (s == 1.0) {
+        return graded;
+    }
+    let a = lin_to_cct(vec4<f32>(to_display_linear(code), 0.0));
+    let b = lin_to_cct(vec4<f32>(to_display_linear(graded), 0.0));
+    return to_code(cct_to_lin(mix(a, b, s)).rgb);
 }
 
 // Tone in ACEScct: contrast around the pivot, then toe (below) / shoulder (above) as
@@ -702,9 +728,11 @@ fn grade_px(src: vec4<f32>, glow: vec4<f32>, uv: vec2<f32>, pos: vec2<f32>) -> v
         lin *= exp2(-gu.film2.x * 2.5 * r2 * r2);
     }
     var out = drt(lin, gu.split2.z);
-    if ((f & (F_LIFT | F_GRAIN | F_TONE)) != 0u) {
+    if ((f & (F_LIFT | F_GRAIN | F_TONE | F_LUT)) != 0u) {
         var code = to_code(out);
-        // M5 R2 CREATIVE LUT HOOK (no-op until then): code = creative_lut(code); add its flag above.
+        if ((f & F_LUT) != 0u) {
+            code = creative_lut(code);
+        }
         if ((f & F_TONE) != 0u) {
             code = tone_curves(code);
         }
@@ -826,4 +854,15 @@ struct TransU {
 @fragment fn fs_clip_graded(in: VsOut) -> ClipOut {
     let s = clip_scene(in);
     return ClipOut(s, grade_px(f16_round(s), vec4<f32>(0.0), in.uv, in.pos.xy));
+}
+
+//#lutprobe
+// Tests only (A-COL-06): lut_apply on each texel of an Rgba32Float input, nothing else.
+@group(0) @binding(0) var lp_in: texture_2d<f32>;
+@group(0) @binding(1) var lp_cube: texture_3d<f32>;
+@group(0) @binding(2) var lp_info: texture_2d<f32>;
+
+@fragment fn fs_lut_probe(in: VsOut) -> @location(0) vec4<f32> {
+    let c = textureLoad(lp_in, vec2<u32>(in.pos.xy), 0).rgb;
+    return vec4<f32>(lut_apply(lp_cube, lp_info, c), 1.0);
 }

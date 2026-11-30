@@ -27,6 +27,8 @@ pollster = "1.0.3"
 # Look thumbnails as PNG data URLs; both already in the tree via Tauri.
 png = "0.18.1"
 base64 = "0.23.1"
+# SHA-256 names for stored LUTs (D28); already in the tree via wry.
+sha2 = "0.10.9"
 # Same major as tauri 2.12 uses, so HWND types match and no second copy is built.
 windows = { version = "0.62.2", features = [
   "Win32_Foundation",
