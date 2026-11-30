@@ -541,7 +541,7 @@ fn commands_and_projects_round_trip_through_json() {
     })
     .unwrap();
     let json = to_json(s.project());
-    assert!(json.contains("\"version\": 4"));
+    assert!(json.contains("\"version\": 5"));
     let back = from_json(&json).unwrap();
     assert_eq!(back, **s.project());
     assert_eq!(to_json(&back), json);
@@ -550,11 +550,11 @@ fn commands_and_projects_round_trip_through_json() {
 #[test]
 fn project_load_rejects_future_and_broken_files() {
     let json = to_json(&Project::new(Settings::default()));
-    let future = json.replace("\"version\": 4", "\"version\": 5");
+    let future = json.replace("\"version\": 5", "\"version\": 6");
     assert_eq!(
         from_json(&future),
         Err(Error::UnsupportedVersion {
-            found: 5,
+            found: 6,
             supported: FORMAT_VERSION
         })
     );
@@ -562,10 +562,10 @@ fn project_load_rejects_future_and_broken_files() {
         from_json(&future)
             .unwrap_err()
             .to_string()
-            .contains("version 5")
+            .contains("version 6")
     );
     assert!(matches!(
-        from_json(&json.replace("\"version\": 4,", "")),
+        from_json(&json.replace("\"version\": 5,", "")),
         Err(Error::Json(_))
     ));
     assert!(matches!(from_json("not json"), Err(Error::Json(_))));
@@ -695,7 +695,7 @@ fn v1_projects_load_with_neutral_grades_and_resave_as_v3() {
     assert_eq!((r.look, r.film), (LookParams::default(), Film::default()));
     assert_eq!(p.resolved_grade(99, lib), None);
     let json = to_json(&p);
-    assert!(json.contains("\"version\": 4") && json.contains("\"skin_protect\": 0.7"));
+    assert!(json.contains("\"version\": 5") && json.contains("\"skin_protect\": 0.7"));
     assert_eq!(from_json(&json).unwrap(), p);
 }
 
@@ -793,6 +793,135 @@ fn grade_commands_project_fallback_and_strength_drag() {
 }
 
 #[test]
+fn v4_projects_load_with_neutral_wheels_curves_and_luts() {
+    let v4 = V1_FILE.replace("\"version\": 1", "\"version\": 4");
+    let p = from_json(&v4).unwrap();
+    let g = &p.timeline.main[0].grade;
+    assert_eq!(
+        (*g.wheels, &*g.curves, &g.lut),
+        (Wheels::default(), &Curves::default(), &None)
+    );
+    assert_eq!(p.media[0].input_lut, None);
+    let json = to_json(&p);
+    assert!(json.contains("\"version\": 5"));
+    assert!(!json.contains("wheels") && !json.contains("curves") && !json.contains("input_lut"));
+    assert_eq!(from_json(&json).unwrap(), p);
+}
+
+#[test]
+fn hostile_project_files_are_refused_not_clamped() {
+    let ok = to_json(&from_json(V1_FILE).unwrap());
+    assert!(from_json(&ok).is_ok());
+    let grade = "\"skin_protect\": 0.7";
+    let bad = [
+        // Unsorted curve points, too many points, a wheel out of range.
+        ok.replace(
+            grade,
+            &format!("{grade}, \"curves\": {{\"luma\": {{\"points\": [[0.6, 0.5], [0.2, 0.1]]}}}}"),
+        ),
+        ok.replace(
+            grade,
+            &format!(
+                "{grade}, \"curves\": {{\"r\": {{\"points\": [{}]}}}}",
+                vec!["[0.5, 0.5]"; 40].join(",")
+            ),
+        ),
+        ok.replace(
+            grade,
+            &format!("{grade}, \"wheels\": {{\"gain\": [9, 0, 0]}}"),
+        ),
+        ok.replace(
+            grade,
+            &format!(
+                "{grade}, \"lut\": {{\"file\": {{\"hash\": \"..\\\\evil\", \"name\": \"x\"}}}}"
+            ),
+        ),
+        ok.replace(grade, "\"skin_protect\": 7"),
+        // Framing is re-checked on load too.
+        ok.replace(
+            grade,
+            &format!("{grade} }}, \"framing\": {{\"crop\": [0.9, 0.9, 0.5, 0.5]"),
+        ),
+        // Input LUT on media.
+        ok.replace(
+            "\"path\": \"a.mp4\",",
+            "\"path\": \"a.mp4\", \"input_lut\": {\"hash\": \"x\", \"name\": \"y\"},",
+        ),
+    ];
+    for (i, f) in bad.iter().enumerate() {
+        assert_ne!(f, &ok, "case {i} edits the file");
+        assert!(matches!(from_json(f), Err(Error::Invalid(_))), "case {i}");
+    }
+}
+
+#[test]
+fn grade_parts_wheels_curves_lut_are_undoable_and_copy_alone() {
+    let mut s = session();
+    let a = insert(&mut s, 1, 0, 30);
+    let mut src = Grade {
+        look: Some("silver".into()),
+        wheels: Box::new(Wheels {
+            lift: wheel_rgb(0.1, -0.1, 0.02),
+            ..Wheels::default()
+        }),
+        lut: Some(Box::new(GradeLut {
+            file: LutRef {
+                hash: "0f".repeat(32),
+                name: "Print".into(),
+            },
+            strength: 0.5,
+        })),
+        ..Grade::default()
+    };
+    src.curves.luma.points = vec![[0.0, 0.05], [0.5, 0.55], [1.0, 0.95]];
+    for (parts, check) in [
+        (GradeParts::Wheels, 0),
+        (GradeParts::Curves, 1),
+        (GradeParts::Lut, 2),
+    ] {
+        let before = s.project().clone();
+        s.execute(&Command::SetGrade {
+            clips: vec![a],
+            grade: src.clone(),
+            parts,
+            drag: None,
+        })
+        .unwrap();
+        let g = &s.project().timeline.main[0].grade;
+        assert_eq!(g.look, None, "only {parts:?} copied");
+        match check {
+            0 => assert_eq!(g.wheels, src.wheels),
+            1 => assert_eq!(g.curves, src.curves),
+            _ => assert_eq!(g.lut, src.lut),
+        }
+        assert_eq!(s.undo(), Some("set_grade"));
+        assert_eq!(**s.project(), *before);
+    }
+    let cmd: Command = serde_json::from_str(
+        r#"{"cmd":"set_grade","clips":[2],"grade":{"wheels":{"gamma":[0.1,0.1,0.1]}},"parts":"wheels"}"#,
+    )
+    .unwrap();
+    assert!(matches!(
+        cmd,
+        Command::SetGrade {
+            parts: GradeParts::Wheels,
+            ..
+        }
+    ));
+    src.curves.hue_hue.points = vec![[400.0, 0.0]];
+    let cmd = Command::SetGrade {
+        clips: vec![a],
+        grade: src,
+        parts: GradeParts::Curves,
+        drag: None,
+    };
+    assert!(
+        s.execute(&cmd).is_err(),
+        "hostile curve refused by the command"
+    );
+}
+
+#[test]
 fn apple_log_flag_is_undoable_video_only_and_absent_by_default() {
     let mut s = session();
     assert!(
@@ -860,7 +989,7 @@ fn v3_projects_load_and_still_framing_is_undoable() {
         })
         .unwrap()
         .unwrap();
-    let v3 = to_json(s.project()).replace("\"version\": 4", "\"version\": 3");
+    let v3 = to_json(s.project()).replace("\"version\": 5", "\"version\": 3");
     assert!(!v3.contains("framing"));
     assert_eq!(from_json(&v3).unwrap(), **s.project());
 
@@ -901,7 +1030,7 @@ fn v3_projects_load_and_still_framing_is_undoable() {
     let u = p.framing_at(main, frames(149)).unwrap().1;
     assert!((u - 1.0).abs() < 1e-6, "{u}");
     let json = to_json(p);
-    assert!(json.contains("\"version\": 4") && json.contains("\"aspect\": \"4:5\""));
+    assert!(json.contains("\"version\": 5") && json.contains("\"aspect\": \"4:5\""));
     assert_eq!(from_json(&json).unwrap(), **p);
 
     // One drag = one undo step; undo back to the whole picture (and nothing saved).

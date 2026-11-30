@@ -900,7 +900,7 @@ pub fn translate(p: &Project, name: &str, a: &Value) -> ApiResult<Vec<Command>> 
             let parts = match a.get("parts") {
                 None | Some(Value::Null) => GradeParts::All,
                 Some(p) => serde_json::from_value(p.clone())
-                    .map_err(|_| invalid("parts is all, fix, look or film"))?,
+                    .map_err(|_| invalid("parts is all, fix, look, film, wheels, curves or lut"))?,
             };
             vec![Command::SetGrade {
                 clips,
@@ -1285,12 +1285,17 @@ mod tests {
         for bad in [
             json!({"clip_ids": [ids[0]], "grade": {"strength": 1.6}}),
             json!({"clip_ids": [ids[0]], "grade": {"look": "nope"}}),
+            json!({"clip_ids": [ids[0]], "grade": {"wheels": {"gain": [5, 0, 0]}}, "parts": "wheels"}),
+            json!({"clip_ids": [ids[0]], "grade": {"curves": {"luma": {"points": [[0.9, 0.1], [0.1, 0.9]]}}}, "parts": "curves"}),
+            json!({"clip_ids": [ids[0]], "grade": {"lut": {"file": {"hash": "C:/x.cube", "name": "x"}}}, "parts": "lut"}),
         ] {
             let cmds = translate(s.project(), "grade.set", &bad).unwrap();
             assert!(s.execute(&cmds[0]).is_err(), "{bad}");
         }
         for bad in [
             json!({"clip_ids": [ids[0]], "grade": {"evil": 1}}),
+            json!({"clip_ids": [ids[0]], "grade": {"wheels": {"lift": "up"}}}),
+            json!({"clip_ids": [ids[0]], "grade": {"lut": {"path": "C:/x.cube"}}}),
             json!({"clip_ids": "1", "grade": {}}),
             json!({"clip_ids": [ids[0]], "grade": {}, "parts": "everything"}),
             json!({"clip_ids": [ids[0]], "grade": {}, "drag": -1}),

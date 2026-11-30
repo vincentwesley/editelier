@@ -3,6 +3,7 @@
 
 mod anim;
 mod command;
+mod curve;
 mod file;
 mod framing;
 mod grade;
@@ -12,6 +13,7 @@ mod session;
 pub use anim::*;
 pub use command::{Command, Edge, NewItem};
 pub use craft_time::{FrameRate, TICKS_PER_SECOND, Tick, TimeRange};
+pub use curve::*;
 pub use file::{FORMAT_VERSION, from_json, to_json};
 pub use framing::*;
 pub use grade::*;

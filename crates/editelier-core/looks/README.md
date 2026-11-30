@@ -21,7 +21,7 @@ a missing field is identity, so files list only what the look changes.
 | `split.sh_hue`, `split.hi_hue` | OKLCh hue degrees, 0..360 | 0 |
 | `split.sh_amt`, `split.hi_amt` | 0..1 | 0 |
 | `split.balance` | −1..1; positive = shadow tint reaches higher | 0 |
-| `bands[8]` | hue centres 30, 60, 100, 140, 200, 260, 300, 330° (red, orange, yellow, green, cyan, blue, purple, magenta) | |
+| `bands[8]` | hue centres 30, 60, 100, 140, 200, 260, 300, 330° (red, orange, yellow, green, cyan, blue, purple, magenta); loaded as flat `curves.hue_hue` / `hue_sat` / `hue_lum` points (D28), which blend exactly like the M2 bands | |
 | `bands[i].hue_shift` | OKLCh degrees, −45..45 | 0 |
 | `bands[i].sat` | multiplier, 0..2 | 1 |
 | `bands[i].lum` | −1..1, weighted by chroma | 0 |

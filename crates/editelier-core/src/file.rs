@@ -11,7 +11,9 @@ use std::sync::Arc;
 /// `music` migrate into a "Titles" video track and a "Music" audio track.
 /// 4 added per-clip crop, straighten and pan/zoom (`framing`, D27); older files have none, so
 /// they read unchanged. The bump keeps older builds from opening (and silently dropping) it.
-pub const FORMAT_VERSION: u32 = 4;
+/// 5 added grade wheels, curves and a creative LUT, and per-media input LUTs (D28); all absent =
+/// neutral, so v4 files read unchanged. Every load re-checks grades and framing (hostile files).
+pub const FORMAT_VERSION: u32 = 5;
 
 #[derive(Serialize)]
 struct Out<'a> {
@@ -76,6 +78,7 @@ pub fn from_json(s: &str) -> Result<Project, Error> {
         .chain(legacy.titles.iter().map(|t| t.id))
         .chain(legacy.music.iter().map(|m| m.id));
     p.next_id = ids.fold(p.next_id, |n, id| n.max(id.saturating_add(1)));
+    p.check_loaded()?;
     Ok(migrate(p, legacy))
 }
 
