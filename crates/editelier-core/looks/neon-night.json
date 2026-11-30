@@ -8,7 +8,7 @@
     "contrast": 1.2,
     "black_lift": [4, 4, 4],
     "split": { "sh_hue": 250, "sh_amt": 0.2 },
-    "bands": [{}, { "hue_shift": -5 }, {}, {}, { "sat": 1.35 }, {}, {}, { "sat": 1.35 }]
+    "bands": [{}, { "hue_shift": -5 }, {}, {}, { "sat": 1.35 }, {}, { "sat": 1.2 }, { "sat": 1.35 }]
   },
   "film": { "halation": 0.35, "bloom": 0.4, "grain": 0.3 }
 }

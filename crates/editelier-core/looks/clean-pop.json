@@ -7,8 +7,8 @@
     "contrast": 1.15,
     "shoulder": -0.3,
     "black_lift": [2, 2, 2],
-    "vibrance": 0.35,
-    "bands": [{}, {}, {}, { "sat": 1.15 }, {}, { "sat": 1.15 }, {}, {}]
+    "vibrance": 0.3,
+    "bands": [{}, {}, {}, { "sat": 1.1 }, {}, { "sat": 1.15 }, {}, {}]
   },
   "film": {}
 }

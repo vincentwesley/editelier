@@ -423,12 +423,15 @@ fn from_oklab(lab: vec3<f32>) -> vec3<f32> {
 }
 
 // Soft skin qualifier in OKLCh (R06 4.2): hue 55 +-25 deg feathered, chroma 0.02-0.15, not
-// near black or far above white (scene-linear L).
+// near black or far above white (scene-linear L). Above L 1.2 (bright SDR highlights, sunlit HDR
+// skin) chroma is read relative to L: Oklab chroma grows with intensity, and the absolute gate
+// left lit faces unprotected.
 fn skin_mask(l: f32, c: f32, h: f32) -> f32 {
     let dh = abs((h + 485.0) % 360.0 - 180.0);
     let wh = 1.0 - smoothstep(15.0, 35.0, dh);
-    let wc = smoothstep(0.01, 0.03, c) * (1.0 - smoothstep(0.13, 0.18, c));
-    let wl = smoothstep(0.1, 0.25, l) * (1.0 - smoothstep(1.4, 1.8, l));
+    let cn = c * 1.2 / max(l, 1.2);
+    let wc = smoothstep(0.01, 0.03, cn) * (1.0 - smoothstep(0.13, 0.18, cn));
+    let wl = smoothstep(0.1, 0.25, l) * (1.0 - smoothstep(2.2, 3.0, l));
     return wh * wc * wl;
 }
 
@@ -502,6 +505,10 @@ fn look(lin_in: vec3<f32>) -> vec3<f32> {
     }
     c *= max(gain, 0.0);
     c *= max(1.0 + gu.col.y * max(1.0 - c / 0.3, 0.0) * (1.0 - skin), 0.0);
+    // Chroma boosts fade out near black, where a source's chroma is mostly noise and quantisation
+    // steps: pushing it there makes coloured blotches.
+    let c_in = length(lab.yz);
+    c = select(c, mix(c_in, c, smoothstep(0.05, 0.16, l)), c > c_in);
     // Split tone: Oklab offsets weighted by luminance; balance moves the crossover.
     let x = 0.6 + 0.3 * gu.split2.x;
     let wh = smoothstep(x - 0.35, x + 0.35, l);
@@ -580,7 +587,9 @@ fn grain_noise(px: vec2<f32>) -> vec4<f32> {
     if ((f & F_GLOW) != 0u) {
         // Halation only outside the bright source (an edge effect), red -> orange as it builds.
         let inside = clamp(glow_energy(luma709(fixed)), 0.0, 1.0);
-        let hal = glow.a * (1.0 - inside);
+        // Saturating: an HDR sky or lamp has many times the energy of an SDR white, and an
+        // unbounded mask painted faces near it solid red.
+        let hal = glow.a / (1.0 + glow.a) * (1.0 - inside);
         let tint = mix(vec3<f32>(1.0, 0.16, 0.04), vec3<f32>(1.0, 0.45, 0.12), clamp(hal, 0.0, 1.0));
         lin += gu.film.x * 0.8 * hal * tint + gu.film.y * 0.6 * glow.rgb;
     }

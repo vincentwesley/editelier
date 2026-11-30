@@ -920,3 +920,142 @@ fn transitions_match_cpu_reference() {
         }
     }
 }
+
+// ---- Look tuning (dev only): contact sheets on real footage.
+
+/// Decodes the first frame of `input` with the dev ffmpeg (test oracle, never shipped) to raw `pix`.
+fn ffmpeg_raw(input: &Path, vf: &str, pix: &str) -> Vec<u8> {
+    let ff = std::env::var_os("EDITELIER_ORACLE_FFMPEG").unwrap_or("ffmpeg".into());
+    let out = std::process::Command::new(ff)
+        .args(["-v", "error", "-i"])
+        .arg(input)
+        .args([
+            "-frames:v",
+            "1",
+            "-vf",
+            vf,
+            "-pix_fmt",
+            pix,
+            "-f",
+            "rawvideo",
+            "-",
+        ])
+        .output()
+        .expect("ffmpeg on PATH (or EDITELIER_ORACLE_FFMPEG)");
+    assert!(out.status.success(), "ffmpeg {}", input.display());
+    out.stdout
+}
+
+/// `cargo test -p editelier-render --test render -- --ignored look_contact_sheets`: for each frame
+/// in `test-media/real/` (`cargo xtask fetch-media --real`), writes `qa-output/looks/<frame>-100.png`
+/// and `-150.png`: the source, then every built-in look at that strength, labelled. SDR PNGs go in
+/// as stills; P3 PQ TIFFs as BT.2020 PQ P010, and the first TIFF also as HLG.
+#[test]
+#[ignore]
+fn look_contact_sheets() {
+    let Some(gpu) = gpu() else { return };
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let out_dir = root.join("qa-output/looks");
+    std::fs::create_dir_all(&out_dir).unwrap();
+    let mut frames: Vec<PathBuf> = std::fs::read_dir(root.join("test-media/real"))
+        .expect("test-media/real: run cargo xtask fetch-media --real")
+        .map(|e| e.unwrap().path())
+        .filter(|p| p.extension().is_some_and(|e| e == "png" || e == "tif"))
+        .collect();
+    frames.sort();
+    let mut jobs = Vec::new();
+    for f in &frames {
+        let stem = f.file_stem().unwrap().to_string_lossy().into_owned();
+        if f.extension().is_some_and(|e| e == "png") {
+            jobs.push((stem, f, Transfer::Sdr));
+        } else {
+            if !jobs.iter().any(|j| j.2 == Transfer::Hlg) {
+                jobs.push((format!("{stem}-hlg"), f, Transfer::Hlg));
+            }
+            jobs.push((stem, f, Transfer::Pq));
+        }
+    }
+    let lib = Library::builtin();
+    let (w, tw, cols) = (960usize, 480u32, 4u32);
+    for (stem, f, transfer) in jobs {
+        let sdr = transfer == Transfer::Sdr;
+        let (data, h) = if sdr {
+            let d = ffmpeg_raw(f, "scale=960:-2:flags=lanczos", "rgba");
+            let h = d.len() / (w * 4);
+            (d, h)
+        } else {
+            let t = if transfer == Transfer::Pq {
+                "smpte2084"
+            } else {
+                "arib-std-b67"
+            };
+            let vf = format!(
+                "scale=960:-2:flags=lanczos,zscale=pin=smpte432:tin=smpte2084:min=gbr:rin=full:\
+                 p=2020:t={t}:m=2020_ncl:r=limited:npl=203"
+            );
+            let d = ffmpeg_raw(f, &vf, "p010le");
+            let h = d.len() / (w * 3);
+            (d, h)
+        };
+        let mut r = Renderer::new(&gpu, Fonts::bundled());
+        r.upload(&SourceFrame {
+            width: w as u32,
+            height: h as u32,
+            pixels: if sdr {
+                Pixels::Rgba8 {
+                    data: &data,
+                    stride: w * 4,
+                }
+            } else {
+                Pixels::P010 {
+                    data: &data,
+                    stride: w * 2,
+                }
+            },
+            color: SourceColor {
+                matrix: if sdr { Matrix::Bt709 } else { Matrix::Bt2020 },
+                full_range: sdr,
+                transfer,
+            },
+            orient: Orient::default(),
+        })
+        .unwrap();
+        let th = (tw as usize * h / w) as u32 & !1;
+        for strength in [1.0f32, 1.5] {
+            let mut tiles = vec![("Source".to_string(), neutral_grade())];
+            tiles.extend(
+                lib.looks()
+                    .iter()
+                    .map(|l| (l.name.clone(), look(&l.id, strength, 0.7))),
+            );
+            let (sw, sh) = (tw * cols, th * (tiles.len() as u32).div_ceil(cols));
+            let mut sheet = vec![0u8; (sw * sh * 4) as usize];
+            for (k, (name, g)) in tiles.iter().enumerate() {
+                let label = TitleClip {
+                    id: 1,
+                    start: Tick::ZERO,
+                    duration: Tick(1),
+                    text: name.clone(),
+                    style: TitleStyle {
+                        font: "Inter".into(),
+                        size: 16.0,
+                        color: [255, 255, 255, 230],
+                    },
+                    position: [0.5, 0.92],
+                };
+                r.set_grade(g, 7);
+                r.compose((tw, th), &[&label], 1.0);
+                let px = r.read_rgba8().unwrap();
+                let (x0, y0) = ((k as u32 % cols) * tw, (k as u32 / cols) * th);
+                for y in 0..th {
+                    let row = &px[(y * tw * 4) as usize..][..(tw * 4) as usize];
+                    let at = (((y0 + y) * sw + x0) * 4) as usize;
+                    sheet[at..at + row.len()].copy_from_slice(row);
+                }
+            }
+            let p = out_dir.join(format!("{stem}-{}.png", (strength * 100.0) as u32));
+            write_png(&p, sw, sh, &sheet);
+            eprintln!("wrote {}", p.display());
+        }
+    }
+}

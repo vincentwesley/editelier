@@ -1,6 +1,6 @@
 # Test media
 
-Everything here except this file is gitignored and **self-generated**: run `scripts/make-test-media.ps1` (needs the local system `ffmpeg` on PATH, the GPL test oracle; it never ships). Add `-Force` to regenerate. No third-party footage, no people.
+Everything here except this file is gitignored and **self-generated**: run `scripts/make-test-media.ps1` (needs the local system `ffmpeg` on PATH, the GPL test oracle; it never ships). Add `-Force` to regenerate. No third-party footage, no people (except `real/`, below).
 
 | File | What it tests |
 |---|---|
@@ -24,3 +24,18 @@ Everything here except this file is gitignored and **self-generated**: run `scri
 Sources: FFmpeg `testsrc2`, `sine` and `drawtext` (Windows Consolas font, only to render digits into local files). Tests in `crates/editelier-media/tests/media.rs` skip with a message when a file is missing. Oracle frames come from the system ffmpeg (`EDITELIER_ORACLE_FFMPEG` overrides the path).
 
 Not yet covered: HEIC (no local encoder; it goes through the same WIC orientation path), real phone VFR/HDR clips (owner-shot, see `docs/ACCEPTANCE.md`).
+
+## `real/`: third-party CC BY stills for look tuning (dev only)
+
+Fetched by `cargo xtask fetch-media --real` (`scripts/fetch-real-footage.ps1`, sequential, SHA-256 pinned), about 216 MB. Used only by the ignored `look_contact_sheets` test (contact sheets in `qa-output/looks/`). Never committed, shipped or published: these frames show actors, who keep their portrait rights.
+
+| File | Source | Licence | Credit |
+|---|---|---|---|
+| `tos-01200-neon-console.png`, `tos-02800-night-city.png`, `tos-04400-lamp-interior.png`, `tos-06000-tungsten-faces.png`, `tos-07600-skin-closeup.png`, `tos-08400-canal-daylight.png`, `tos-09200-skin-exterior.png`, `tos-11600-bright-sky.png`, `tos-13200-vfx-warm.png` | Tears of Steel graded 1920x800 8-bit PNG frames (number = frame), https://media.xiph.org/tearsofsteel/tearsofsteel-1080-png/ (hashes from its `SHA256SUMS.txt`) | CC BY 3.0 | (CC) Blender Foundation \| mango.blender.org |
+| `nf-chimera-00719-daylight-trail.tif` | Netflix Open Content, Chimera 23.98p 16-bit P3-D65 PQ TIFF frame 719, http://download.opencontent.netflix.com.s3.amazonaws.com/Chimera/tif_DCI4k2398p/ | CC BY 4.0 | Netflix, Inc., Chimera (Netflix Open Content) |
+| `nf-chimera-01798-bar-tungsten.tif`, `nf-chimera-07792-dinner-closeup.tif` | Chimera 59.94p TIFF frames 1798 and 7792, `.../Chimera/tif_DCI4k5994p/` | CC BY 4.0 | Netflix, Inc., Chimera (Netflix Open Content) |
+| `nf-meridian-15584-night-car.tif` | Meridian 59.94p TIFF frame 15584, `.../Meridian/tiffs/` | CC BY 4.0 | Netflix, Inc., Meridian (Netflix Open Content) |
+
+Netflix files come from Netflix's own S3 bucket only (not the xiph `derf` copies, which carry different notices); the licence text sits next to each title as `creative-commons-attribution-4-intl-public-license.txt`. The test feeds the TIFFs to the renderer as BT.2020 PQ P010 and the first one also as HLG (converted with the dev ffmpeg's `zscale`, reference white 203 nits).
+
+Not fetched: the EBU/DVB 8K HLG clip (`DVB_7680x4320_HEVC_50fps_HLG10.ts`, CC BY 4.0, 60 MB) sits behind a name/e-mail + reCAPTCHA form on https://dvb.org/?p=24755, so it can't be scripted. Drop it into `real/` by hand if wanted (the test only reads `.png`/`.tif` today).

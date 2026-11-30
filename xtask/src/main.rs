@@ -1,4 +1,4 @@
-//! `cargo xtask <task>`: check, layers, fetch-media, package [--dev-cert|--portable], accept <id>|--milestone m1|m2|m3.
+//! `cargo xtask <task>`: check, layers, fetch-media [--real], package [--dev-cert|--portable], accept <id>|--milestone m1|m2|m3.
 //! Plain std + serde_json; shells out to cargo, npm, PowerShell and Microsoft's winapp CLI.
 
 use std::collections::{HashMap, HashSet};
@@ -17,13 +17,16 @@ fn main() -> ExitCode {
     let res = match args.first().map(String::as_str) {
         Some("check") => check(),
         Some("layers") => layers(),
+        Some("fetch-media") if flag("--real") => {
+            run(&mut powershell(&root().join("scripts/fetch-real-footage.ps1")))
+        }
         Some("fetch-media") => fetch_media(),
         Some("package") if flag("--portable") => {
             portable().map(|p| println!("ZIP: {}", p.display()))
         }
         Some("package") => package(flag("--dev-cert")).map(|p| println!("MSIX: {}", p.display())),
         Some("accept") => accept(&args[1..]),
-        _ => Err("usage: cargo xtask check | layers | fetch-media | package [--dev-cert|--portable] | accept <id>... | accept --milestone m1|m2|m3".into()),
+        _ => Err("usage: cargo xtask check | layers | fetch-media [--real] | package [--dev-cert|--portable] | accept <id>... | accept --milestone m1|m2|m3".into()),
     };
     match res {
         Ok(()) => ExitCode::SUCCESS,

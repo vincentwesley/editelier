@@ -6,7 +6,7 @@
   "params": {
     "temp": 0.25,
     "contrast": 1.1,
-    "split": { "sh_hue": 230, "sh_amt": 0.12, "hi_hue": 70, "hi_amt": 0.3 },
+    "split": { "sh_hue": 230, "sh_amt": 0.12, "hi_hue": 65, "hi_amt": 0.22 },
     "bands": [{}, { "sat": 1.2 }, {}, {}, {}, {}, {}, {}]
   },
   "film": { "halation": 0.2, "bloom": 0.35, "grain": 0.15 }
