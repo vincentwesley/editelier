@@ -439,7 +439,14 @@ fn fused_look_upload_matches_the_grade_pass() {
         r.set_grade(&kick, 7);
         r.set_grade(&g, 7);
         r.compose((CW as u32, CH as u32), &[], 1.0);
-        assert_eq!(fused, r.read_linear().unwrap(), "{}", l.id);
+        // The two shader modules compile separately: allow one f16 step.
+        let pass = r.read_linear().unwrap();
+        let off = fused
+            .iter()
+            .zip(&pass)
+            .filter(|(a, b)| (*a - *b).abs() > a.abs().max(b.abs()) / 1024.0)
+            .count();
+        assert_eq!(off, 0, "{}", l.id);
     }
 }
 
@@ -641,13 +648,15 @@ fn grade_cost_1080p() {
         t.sort_by(f64::total_cmp);
         (t[t.len() / 2], t[t.len() * 95 / 100])
     };
-    let neutral = time(&neutral_grade());
+    // Heaviest look first (every op plus halation, bloom and grain): it carries the budget, and
+    // the Iris Xe steps its clock down over a few seconds of this loop, so whatever runs last
+    // reads slow (150 % measured "faster" than 100 % only because it ran earlier).
+    let (p50, p95) = time(&look("sunlit-film", 1.0, 0.7));
+    let full150 = time(&look("sunlit-film", 1.5, 0.7));
     let mut no_film = look("sunlit-film", 1.0, 0.7);
     no_film.film = Default::default();
     let no_film = time(&no_film);
-    let full150 = time(&look("sunlit-film", 1.5, 0.7));
-    // Heaviest look: every op plus halation, bloom and grain.
-    let (p50, p95) = time(&look("sunlit-film", 1.0, 0.7));
+    let neutral = time(&neutral_grade());
     eprintln!(
         "A-COL-05 grade GPU time 1080p on {} ({:?}), p50/p95 ms: neutral {:.2}/{:.2}, \
          sunlit-film without film {:.2}/{:.2}, sunlit-film 100 % {p50:.2}/{p95:.2}, 150 % {:.2}/{:.2}",

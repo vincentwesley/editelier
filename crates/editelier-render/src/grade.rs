@@ -192,7 +192,8 @@ pub(crate) fn uniform(g: &ResolvedGrade, t: &Target) -> (Vec<u8>, u32) {
         if t.hdr { 2.0 } else { 0.9 },
     ]);
     f.extend([sa, sb, ha, hb]);
-    f.extend([sp.balance, t.aspect, 0.0, 0.0]);
+    // Path-to-white start norm: PTW_SDR_N0 / PTW_HDR_N0 in shaders.wgsl.
+    f.extend([sp.balance, t.aspect, if t.hdr { 2.0 } else { 8.0 }, 0.0]);
     f.extend([mixw[0], mixw[1], mixw[2], 0.0]);
     let lift = look.black_lift.map(|v| v / 255.0);
     f.extend([lift[0], lift[1], lift[2], look.white_cap / 255.0]);
