@@ -188,6 +188,14 @@
     <section class="viewer" aria-label="Viewer">
       <div class="viewer__stage" id="viewer-stage">
         <div id="preview" role="img" aria-label="Preview"></div>
+        <!-- Crop editor (photo.ts): replaces the native preview while open, since HTML can't sit over it. -->
+        <div class="crop" id="crop-stage" role="group" aria-label="Crop on the picture" hidden>
+          <div class="crop__frame" id="crop-frame"></div>
+          <div class="crop__bar">
+            <p class="muted">Drag the box or its corners. Exact numbers are in the Inspector.</p>
+            <button type="button" class="hs-btn hs-btn--sm" id="crop-done">Done</button>
+          </div>
+        </div>
       </div>
       <!-- Before/after chrome under the native preview (nothing in HTML may sit over it). -->
       <div class="compare" id="compare" hidden>
@@ -277,6 +285,16 @@
         </div>
       </div>
       <p class="muted export__encoder">Encoder: <span id="export-encoder">Auto</span></p>
+      <div class="export__photo">
+        <label class="field"><span>Photo format</span>
+          <select class="hs-select" id="photo-format">
+            <option value="jpg">JPEG (smaller)</option>
+            <option value="png">PNG (no loss)</option>
+          </select>
+        </label>
+        <button type="button" class="hs-btn hs-btn--secondary" data-action="savePhoto">Save photo</button>
+        <button type="button" class="hs-btn hs-btn--secondary" data-action="carousel">Carousel…</button>
+      </div>
       <div class="note export__range" id="export-range" hidden>
         <p id="export-range-text"></p>
         <button type="button" class="tbtn" id="export-all">Export the whole timeline</button>
@@ -289,6 +307,38 @@
         <button type="button" class="hs-btn hs-btn--secondary" id="export-cancel" hidden>Cancel export</button>
         <button type="button" class="hs-btn hs-btn--secondary" id="export-reveal" hidden>Show in folder</button>
         <button type="submit" class="hs-btn" id="export-go" value="go">Export</button>
+      </div>
+    </form>
+  </dialog>
+
+  <dialog id="carousel-dialog" class="hs-dialog dlg dlg--wide" aria-labelledby="h-carousel">
+    <div class="dlg__head">
+      <h1 id="h-carousel">Carousel</h1>
+      <button type="button" class="dlg__close" data-close aria-label="Close"><span class="hs-icon i-close" aria-hidden="true"></span></button>
+    </div>
+    <form id="carousel-form" method="dialog" class="carousel">
+      <p class="muted">Numbered 4:5 slides at 1080×1350, ready to post.</p>
+      <fieldset class="seg">
+        <legend>Slides from</legend>
+        <label class="seg__opt"><input type="radio" name="carousel-mode" value="stills" checked><span>Each photo on the timeline</span></label>
+        <label class="seg__opt"><input type="radio" name="carousel-mode" value="panorama"><span>One wide photo, split seamlessly</span></label>
+      </fieldset>
+      <label class="field" id="carousel-count-field"><span>Number of slides</span><input class="hs-input" id="carousel-count" type="number" min="2" max="20" step="1" value="3" inputmode="numeric"></label>
+      <div class="carousel__strip" id="carousel-strip" role="img" aria-label="Slide preview"></div>
+      <div class="export__file">
+        <label class="field"><span>Name</span><input class="hs-input" id="carousel-name" required maxlength="200" autocomplete="off"></label>
+        <div class="field">
+          <span id="carousel-folder-label">Folder</span>
+          <div class="export__folder">
+            <output id="carousel-folder" aria-labelledby="carousel-folder-label">Videos</output>
+            <button type="button" class="tbtn" id="carousel-pick">Choose…</button>
+          </div>
+        </div>
+      </div>
+      <p id="carousel-status" role="status"></p>
+      <div class="dlg__actions">
+        <button type="button" class="hs-btn hs-btn--secondary" id="carousel-reveal" hidden>Show in folder</button>
+        <button type="submit" class="hs-btn" id="carousel-go" value="go">Save slides</button>
       </div>
     </form>
   </dialog>

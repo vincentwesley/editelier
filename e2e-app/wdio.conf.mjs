@@ -40,6 +40,8 @@ function makeMedia() {
   clip("smptebars", "b.mp4");
   clip("color=c=0x2060c0", "c.mp4");
   ff(["-f", "lavfi", "-i", "sine=frequency=440:sample_rate=48000:duration=8", "-ac", "2", join(MEDIA, "tone.wav")]);
+  // A wide still for the photo flow (A-UI-08): exactly three 4:5 slides wide at 1080x1350.
+  ff(["-f", "lavfi", "-i", "testsrc2=size=3240x1350", "-frames:v", "1", "-pix_fmt", "rgb24", join(MEDIA, "pano.png")]);
 }
 
 /** PIDs of the driver chain and the app (tasklist, no dependency). */

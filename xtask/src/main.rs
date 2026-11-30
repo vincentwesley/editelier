@@ -1,4 +1,4 @@
-//! `cargo xtask <task>`: check, layers, fetch-media [--real], package [--dev-cert|--portable], accept <id>|--milestone m1|m2|m3.
+//! `cargo xtask <task>`: check, layers, fetch-media [--real], package [--dev-cert|--portable], accept <id>|--milestone m1|m2|m3|m4.
 //! Plain std + serde_json; shells out to cargo, npm, PowerShell and Microsoft's winapp CLI.
 
 use std::collections::{HashMap, HashSet};
@@ -26,7 +26,7 @@ fn main() -> ExitCode {
         }
         Some("package") => package(flag("--dev-cert")).map(|p| println!("MSIX: {}", p.display())),
         Some("accept") => accept(&args[1..]),
-        _ => Err("usage: cargo xtask check | layers | fetch-media [--real] | package [--dev-cert|--portable] | accept <id>... | accept --milestone m1|m2|m3".into()),
+        _ => Err("usage: cargo xtask check | layers | fetch-media [--real] | package [--dev-cert|--portable] | accept <id>... | accept --milestone m1|m2|m3|m4".into()),
     };
     match res {
         Ok(()) => ExitCode::SUCCESS,
@@ -777,6 +777,23 @@ fn plan(id: &str) -> Option<(Vec<Act>, &'static str)> {
             ],
             "partial: synthetic stills (8/16-bit, float, EXIF, ICC, malformed corpus), model v4, crop/straighten golden, still export; HEIC/AVIF only with the Store extensions; no CC0 camera photos yet",
         ),
+        "A-QUAL-08" => (
+            vec![
+                core(&["test", "-p", "editelier-media", "--lib", "carousel::"]),
+                core(&[
+                    "test",
+                    "-p",
+                    "editelier",
+                    "carousel_export_numbers_slides_and_never_overwrites",
+                ]),
+            ],
+            "full on synthetic panoramas: slices rejoin pixel-exactly (raw and through lossless PNG), \
+             odd sizes, photo slides, refusals; app export numbering, never-overwrite and validation (skips itself without a GPU)",
+        ),
+        "A-UI-08" => (
+            vec![E2e],
+            "full: photos.spec (import still, crop 4:5, look, save photo, 3-slide carousel), synthetic panorama",
+        ),
         "A-UI-01" => (vec![E2e], "full (Short and YouTube paths)"),
         "A-UI-02" => (
             vec![E2e],
@@ -846,6 +863,13 @@ fn m3_ids() -> Vec<String> {
     v
 }
 
+/// PLAN.md M4 exit: the M3 ids plus stills, carousel slicing and the photo flow.
+fn m4_ids() -> Vec<String> {
+    let mut v = m3_ids();
+    v.extend(["A-IMPORT-04", "A-QUAL-08", "A-UI-08"].map(String::from));
+    v
+}
+
 /// First line a GPU test printed to say it skipped (no adapter, no timestamps, ...).
 fn skipped(log: &str) -> Option<&str> {
     log.lines().map(str::trim).find(|l| l.starts_with("SKIP"))
@@ -856,10 +880,11 @@ fn accept(args: &[String]) -> R {
         [f, m] if f == "--milestone" && m == "m1" => m1_ids(),
         [f, m] if f == "--milestone" && m == "m2" => m2_ids(),
         [f, m] if f == "--milestone" && m == "m3" => m3_ids(),
+        [f, m] if f == "--milestone" && m == "m4" => m4_ids(),
         [f, ..] if f == "--milestone" => {
-            return Err("only --milestone m1, m2 and m3 are defined".into());
+            return Err("only --milestone m1, m2, m3 and m4 are defined".into());
         }
-        [] => return Err("accept <id>... | --milestone m1|m2|m3".into()),
+        [] => return Err("accept <id>... | --milestone m1|m2|m3|m4".into()),
         ids => ids.to_vec(),
     };
     let dir = root().join("qa-output/accept");

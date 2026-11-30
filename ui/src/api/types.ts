@@ -99,6 +99,35 @@ export interface LookInfo {
 /** Viewer before/after: whole frame ungraded, or a split at `x` (0..1 of the width, default 0.5). */
 export type BeforeAfter = { mode: "off" } | { mode: "full" } | { mode: "split"; x?: number };
 
+// ---- photos: crop, straighten, pan/zoom (D27, crates/editelier-core/src/framing.rs) ----
+
+/** Crop aspect preset: "free" keeps the crop as drawn, the others take the largest centred rect of that shape in it. */
+export type CropAspect = "free" | "1:1" | "4:5" | "9:16" | "16:9";
+/** `[x, y, w, h]` in 0..1 of the parent, top-left origin; sides at least 0.02. */
+export type Rect = [number, number, number, number];
+/** Slow pan/zoom: the shown window moves from `from` to `to` (both inside the crop) over the clip. */
+export interface PanZoom {
+  from: Rect;
+  to: Rect;
+  ease: Ease;
+}
+export interface Framing {
+  /** In the straightened picture. */
+  crop: Rect;
+  aspect: CropAspect;
+  /** Straighten, degrees clockwise, -45..45. */
+  angle: number;
+  pan: PanZoom | null;
+}
+/** The crop editor's picture: the clip's graded frame without framing (PNG data URL), and the upright source size. */
+export interface FramingSource {
+  url: string;
+  width: number;
+  height: number;
+}
+/** Carousel: one slide per photo on the timeline, or one wide photo split into seamless slides. */
+export type CarouselMode = "stills" | "panorama";
+
 // ---- multi-track (D26, crates/editelier-core/src/{model,anim}.rs) ----
 
 /** Constant speed num/den (2/1 = twice as fast). */
@@ -149,6 +178,8 @@ export interface Item {
   key_base: Ticks;
   anim: Anim;
   text: string | null;
+  /** Video clips only (null for titles and sounds; absent in old snapshots). */
+  framing?: Framing | null;
 }
 
 export interface Track {
@@ -184,6 +215,7 @@ export interface Clip {
   anim: Anim;
   /** Transition into the next clip. */
   out: Transition | null;
+  framing: Framing;
 }
 
 export type TitleFont = "Space Grotesk" | "Inter" | "JetBrains Mono";
@@ -347,5 +379,7 @@ export interface CommandMap {
   /** Mixer strip of a free track, or of the main track when `track_id` is null. */
   "mix.set": { track_id: string | null; mix: Strip; drag?: number };
   "mix.master": { gain_db: number; drag?: number };
+  /** Crop, straighten and pan/zoom of a main clip or a video item. */
+  "framing.set": { clip_id: string; framing: Framing; drag?: number };
 }
 export type CommandName = keyof CommandMap;

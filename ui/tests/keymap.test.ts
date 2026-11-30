@@ -59,6 +59,12 @@ describe("keymap resolution", () => {
   it("every action has a label and a key in the default keymap", () => {
     for (const a of Object.keys(ACTIONS) as Action[]) expect(KEYMAPS.editelier.keys[a]?.length, a).toBeGreaterThan(0);
   });
+  it("every keymap can save a photo and make a carousel", () => {
+    for (const id of Object.keys(KEYMAPS) as (keyof typeof KEYMAPS)[]) {
+      expect(action(id, key("E", "KeyE", { ctrlKey: true, shiftKey: true })), id).toBe("savePhoto");
+      expect(action(id, key("e", "KeyE", { ctrlKey: true, altKey: true })), id).toBe("carousel");
+    }
+  });
   it("shows friendly key names", () => {
     expect(displayChord("Shift+/")).toBe("?");
     expect(displayChord("Left")).toBe("←");

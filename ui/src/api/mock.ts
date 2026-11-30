@@ -1,5 +1,6 @@
 // In-memory stand-in for the Rust core, used when the page is not running inside Tauri.
 // Same command names, snapshot shape and events as the real core; media is faked from file names.
+import { MIN_SIDE, NO_FRAMING } from "../framing";
 import { ASPECTS, frameTicks, hasKeys, mainIndexAt, mainStarts, PRESETS, quantize, transitionMax } from "../model";
 import type { Backend } from "./commands";
 import {
@@ -11,6 +12,7 @@ import {
   type CommandMap,
   type CommandName,
   type EventMap,
+  type Framing,
   type Grade,
   type Item,
   type KeymapId,
@@ -77,7 +79,7 @@ function hash(s: string): number {
 }
 
 const AUDIO = /\.(mp3|wav|m4a|aac|flac|ogg|opus)$/i;
-const IMAGE = /\.(jpe?g|png|webp|heic|gif)$/i;
+const IMAGE = /\.(jpe?g|png|webp|heic|heif|avif|tiff?|gif)$/i;
 
 /** A fake probe: duration from the name's hash, 4K / VFR / audio from words and extensions in the name. */
 function fakeMedia(path: string, n: number): MediaRef {
@@ -124,6 +126,19 @@ const LOOKS: (LookInfo & { hue: number })[] = [
   { id: "silver", name: "Silver", blurb: "Punchy black and white.", hue: -1 },
   { id: "natural", name: "Natural", blurb: "Just fixed: balanced, true colour.", hue: 100 },
 ];
+
+/** Same checks the core makes on a framing (crates/editelier-core/src/framing.rs validate). */
+function checkFraming(f: Framing): Framing {
+  const rectOk = (r: unknown) =>
+    Array.isArray(r) && r.length === 4 && r.every((v) => typeof v === "number" && Number.isFinite(v)) && r[0] >= 0 && r[1] >= 0 && r[2] >= MIN_SIDE && r[3] >= MIN_SIDE && r[0] + r[2] <= 1 + 1e-4 && r[1] + r[3] <= 1 + 1e-4;
+  if (!f || typeof f !== "object") fail("invalid", "That crop isn't valid.");
+  const g = { ...structuredClone(NO_FRAMING), ...f };
+  if (!rectOk(g.crop)) fail("invalid", "the crop must lie inside the picture and be at least 2 % of it on each side");
+  if (!["free", "1:1", "4:5", "9:16", "16:9"].includes(g.aspect)) fail("invalid", "That crop isn't valid.");
+  if (typeof g.angle !== "number" || !(g.angle >= -45 && g.angle <= 45)) fail("invalid", "straighten must be between -45 and 45 degrees");
+  if (g.pan && (!rectOk(g.pan.from) || !rectOk(g.pan.to))) fail("invalid", "pan and zoom windows must lie inside the crop and be at least 2 % of it");
+  return structuredClone(g);
+}
 
 /** Same checks the core makes on a grade (strength 0..1.5, skin protect 0..1, fix ranges, known look). */
 function checkGrade(g: Partial<Grade>): Grade {
@@ -239,6 +254,7 @@ export function createMock({ tick = 120 }: MockOptions = {}): Backend {
         key_base: 0,
         anim: {},
         text: null,
+        framing: tr.kind === "video" ? structuredClone(NO_FRAMING) : null,
         gain_db: 0,
         fade_in: 0,
         fade_out: 0,
@@ -276,7 +292,7 @@ export function createMock({ tick = 120 }: MockOptions = {}): Backend {
           tr.items.push(mediaItem(tr, media_id, 0, false));
           return "Add music";
         }
-        const clip: Clip = { id: id("c"), media_id, source_in: 0, source_out: floorFrame(m.probe.duration), grade: structuredClone(NEUTRAL_GRADE), duration: 0, speed: { num: 1, den: 1, keep_pitch: true }, anim: {}, out: null };
+        const clip: Clip = { id: id("c"), media_id, source_in: 0, source_out: floorFrame(m.probe.duration), grade: structuredClone(NEUTRAL_GRADE), duration: 0, speed: { num: 1, den: 1, keep_pitch: true }, anim: {}, out: null, framing: structuredClone(NO_FRAMING) };
         const at = name === "timeline.append" ? tl.main.length : Math.max(0, Math.min(index, tl.main.length));
         tl.main.splice(at, 0, clip);
         if (at > 0) tl.main[at - 1]!.out = null;
@@ -628,6 +644,18 @@ export function createMock({ tick = 120 }: MockOptions = {}): Backend {
         else track(track_id).mix = m;
         return "Mixer";
       }
+      case "framing.set": {
+        const { clip_id, framing } = a as CommandMap["framing.set"];
+        const f = checkFraming(framing);
+        const c = tl.main.find((x) => x.id === clip_id);
+        if (c) c.framing = f;
+        else {
+          const it = loc(clip_id).item;
+          if (it.kind !== "clip") fail("invalid", "only video clips and photos can be cropped");
+          it.framing = f;
+        }
+        return "Crop and straighten";
+      }
       case "mix.master": {
         const { gain_db } = a as CommandMap["mix.master"];
         if (!(gain_db >= -96 && gain_db <= 24)) fail("invalid", "gain must be between -96 dB and +24 dB");
@@ -754,6 +782,35 @@ export function createMock({ tick = 120 }: MockOptions = {}): Backend {
     export_cancel(a) {
       clearInterval(jobs.get(String(a.job)));
       jobs.delete(String(a.job));
+    },
+    export_still(a) {
+      const p = need();
+      const path = String(a.path ?? "");
+      if (!/^[^<>:"|?*]+[.](jpe?g|png)$/i.test(path.split(/[\\/]/).pop() ?? "")) fail("invalid", "Stills are .jpg or .png files with a plain name.");
+      if (a.quality != null && !(Number.isInteger(a.quality) && (a.quality as number) >= 1 && (a.quality as number) <= 100)) fail("invalid", "JPEG quality is 1 to 100.");
+      if (a.clip != null && !p.timeline.main.some((c) => c.id === a.clip) && !p.timeline.tracks.some((t) => t.items.some((i) => i.id === a.clip))) fail("not_found", "That clip is gone.");
+      return path;
+    },
+    export_carousel(a) {
+      const p = need();
+      const path = String(a.path ?? "");
+      const m = /^(.*?)[.](jpe?g|png)$/i.exec(path);
+      if (!m) fail("invalid", "Stills are .jpg or .png files with a plain name.");
+      const stills = p.timeline.main.filter((c) => media(p, c.media_id).kind === "image").length;
+      let n = 0;
+      if (a.mode === "stills" && a.slides == null && a.clip == null) n = stills || fail("invalid", "Put some photos on the timeline first.");
+      else if (a.mode === "panorama" && Number.isInteger(a.slides) && (a.slides as number) >= 2 && (a.slides as number) <= 20 && typeof a.clip === "string") n = a.slides as number;
+      else fail("invalid", "A panorama needs a photo and 2 to 20 slides.");
+      if (n > 20) fail("invalid", "A carousel takes at most 20 photos.");
+      return Array.from({ length: n }, (_, i) => `${m![1]}-${String(i + 1).padStart(2, "0")}.${m![2]}`);
+    },
+    framing_source(a) {
+      const p = need();
+      const c = p.timeline.main.find((x) => x.id === a.clip);
+      const it = p.timeline.tracks.flatMap((t) => t.items).find((i) => i.id === a.clip && i.kind === "clip");
+      const m = media(p, c?.media_id ?? it?.media_id ?? fail("not_found", "That clip is gone."));
+      if (a.at != null && !Number.isFinite(a.at)) fail("invalid", "That is not a time.");
+      return { url: m.thumbnail ?? "", width: m.probe.width, height: m.probe.height };
     },
     reveal_path: () => undefined,
     looks_list: () => LOOKS.map(({ id, name, blurb, skin_protect_min }) => ({ id, name, blurb, skin_protect_min: skin_protect_min ?? null })),

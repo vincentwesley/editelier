@@ -151,6 +151,8 @@ struct ClipOut {
     anim: Anim,
     /// The transition into the next clip.
     out: Option<Transition>,
+    /// Crop, straighten and pan/zoom (D27).
+    framing: Framing,
 }
 
 /// A free-track item. Media time at item offset `d` = `key_base + floor(d * num / den)`.
@@ -169,6 +171,8 @@ struct ItemOut {
     key_base: i64,
     anim: Anim,
     text: Option<String>,
+    /// Video clips only: crop, straighten and pan/zoom (D27); null for titles and sounds.
+    framing: Option<Framing>,
 }
 
 #[derive(Serialize)]
@@ -387,6 +391,7 @@ pub fn snapshot(
                         speed: c.speed,
                         anim: c.anim.clone(),
                         out: c.out,
+                        framing: c.framing,
                     })
                     .collect(),
                 tracks: t
@@ -505,6 +510,10 @@ fn item_out(p: &Project, i: &editelier_core::Item) -> Option<ItemOut> {
         key_base: key_base.0,
         anim: anim.clone(),
         text,
+        framing: match &i.body {
+            Body::Clip(c) => Some(c.framing),
+            _ => None,
+        },
     })
 }
 

@@ -2,11 +2,13 @@
 // transport and inspector. The timeline canvas lives in timeline.ts, dialogs in dialogs.ts.
 import * as api from "./api/commands";
 import { TICKS_PER_SECOND as S, type Anim, type Ease, type Item, type MediaRef, type Project, type Prop, type Snapshot, type Speed, type Ticks, type TitleFont, type TransitionKind } from "./api/types";
-import { openExport, openShortcuts, openSpeed } from "./dialogs";
+import { openCarousel, openExport, openShortcuts, openSpeed, savePhoto } from "./dialogs";
 import { $, announce, h } from "./dom";
 import { ACTIONS, chordOf, displayChord, KEYMAPS, type Action } from "./keymap";
 import { ASPECTS, clipLength, cutNear, EASES, editPoints, frameTicks, hasKeys, keyAt, mainIndexAt, mainStarts, mediaTime, paramAt, PROPS, quantize, timelineEnd, transitionMax, TRANSITIONS } from "./model";
 import { copyGrade, initLooks, pasteGrade, toggleBefore } from "./looks";
+import { framingSection, initCropEditor, syncCropEditor } from "./photo";
+import { NO_FRAMING } from "./framing";
 import { mountPreview } from "./preview";
 import { applySnap, edit, setKeymap, state, subscribe, update } from "./state";
 import { formatTimecode } from "./timecode";
@@ -195,6 +197,10 @@ export async function run(action: Action): Promise<void> {
     }
     case "showMixer":
       return $("#tab-mixer").click();
+    case "savePhoto":
+      return savePhoto();
+    case "carousel":
+      return openCarousel();
   }
 }
 
@@ -520,6 +526,7 @@ function renderInspector(p: Project): void {
         h("button", { type: "button", class: "tbtn", onclick: () => void edit("item.remove", { item_id: item.id }) }, "Delete"),
       ),
       m?.kind === "image" ? null : speedRow(item.speed),
+      m && m.kind !== "audio" && item.kind === "clip" ? framingSection({ id: item.id, media: m, framing: item.framing ?? structuredClone(NO_FRAMING) }) : null,
       ...animSections(p, itemTarget(item), m, item.kind),
     ];
   } else if (clipI >= 0) {
@@ -553,6 +560,7 @@ function renderInspector(p: Project): void {
       m?.probe.is_vfr ? h("p", { class: "note" }, "Phone footage with a variable frame rate. Editelier keeps every frame in sync and evens it out when you export.") : null,
       h("div", { class: "row" }, h("button", { type: "button", class: "tbtn", "data-action": "split" }, "Split at playhead"), del(c.id)),
       m?.kind === "image" ? null : speedRow(c.speed),
+      m && m.kind !== "audio" ? framingSection({ id: c.id, media: m, framing: c.framing ?? structuredClone(NO_FRAMING) }) : null,
       ...animSections(p, tg, m, "clip"),
       transitionSection(p, clipI),
     ];
@@ -633,6 +641,7 @@ export function initEditor(): void {
   initTimeline(seek);
   initLooks();
   initMixer();
+  initCropEditor();
   window.addEventListener("keydown", onKey);
   // Every [data-action] button anywhere runs its action (top bar, bin, transport, timeline bar, menu, inspector).
   document.addEventListener("click", (e) => {
@@ -731,6 +740,7 @@ export function initEditor(): void {
     // Keyframe toggles follow the playhead when it stops (not every frame while playing).
     const moved = !s.rate && s.playhead !== lastPlayhead && !!s.selection;
     if (p !== lastProject || s.selection !== lastSel || keymapChanged || moved) renderInspector(p);
+    if (p !== lastProject || s.selection !== lastSel) syncCropEditor();
     lastPlayhead = s.playhead;
     lastProject = p;
     lastSel = s.selection;

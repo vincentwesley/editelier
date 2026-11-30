@@ -350,3 +350,32 @@ kbd { display: inline-block; min-width: 1.6em; padding: 0 0.35em; font-size: 0.8
 .mixer__meter { width: 100%; height: 0.75rem; }
 .speed__presets { border: 0; padding: 0; margin: 0 0 1rem; }
 .speed__presets legend { margin-bottom: 0.5rem; color: var(--fg-muted); font-size: 0.875rem; }
+
+/* Photos (D27): crop editor in the viewer (the native preview is hidden while it is open), export photo row, carousel strip. */
+.crop { display: grid; grid-template-rows: minmax(0, 1fr) auto; place-items: center; gap: 0.5rem; width: 100%; height: 100%; }
+.crop[hidden] { display: none; }
+.crop.is-loading .crop__frame { opacity: 0.4; }
+.crop__frame { position: relative; overflow: hidden; background: #000; touch-action: none; user-select: none; box-shadow: var(--pix); }
+.crop__frame img { display: block; width: 100%; height: 100%; pointer-events: none; }
+.crop__box { position: absolute; box-shadow: 0 0 0 1px var(--accent), 0 0 0 9999px rgb(0 0 0 / 0.55); cursor: move; }
+.crop__shown { position: absolute; outline: 1px dashed var(--fg); pointer-events: none; }
+.crop__h { position: absolute; width: 16px; height: 16px; margin: -8px 0 0 -8px; background: var(--accent); box-shadow: 0 0 0 2px #000; }
+.crop__h--nw { left: 0; top: 0; cursor: nwse-resize; }
+.crop__h--n { left: 50%; top: 0; cursor: ns-resize; }
+.crop__h--ne { left: 100%; top: 0; cursor: nesw-resize; }
+.crop__h--e { left: 100%; top: 50%; cursor: ew-resize; }
+.crop__h--se { left: 100%; top: 100%; cursor: nwse-resize; }
+.crop__h--s { left: 50%; top: 100%; cursor: ns-resize; }
+.crop__h--sw { left: 0; top: 100%; cursor: nesw-resize; }
+.crop__h--w { left: 0; top: 50%; cursor: ew-resize; }
+/* Bigger touch targets without bigger squares. */
+.crop__h::after { content: ""; position: absolute; inset: -16px; }
+.crop__bar { display: flex; align-items: center; gap: 0.75rem; }
+.crop__bar p { margin: 0; font-size: 0.85rem; }
+.crop-nums { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 0.5rem; }
+.export__photo { display: flex; flex-wrap: wrap; align-items: end; gap: 0.75rem; margin-top: 1rem; padding-top: 1rem; border-top: 1px solid var(--border-soft); }
+.carousel { display: grid; gap: 1rem; }
+.carousel p { margin: 0; }
+.carousel__strip { display: flex; gap: 4px; overflow-x: auto; min-height: 90px; padding: 0.25rem 0; }
+.slide { flex: none; width: 72px; height: 90px; background-color: #000; background-repeat: no-repeat; background-size: cover; background-position: center; box-shadow: var(--pix); }
+.slide--empty { display: grid; place-items: center; width: auto; padding: 0 1rem; background: none; box-shadow: none; color: var(--fg-muted); font-size: 0.85rem; }

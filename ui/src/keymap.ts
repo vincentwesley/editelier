@@ -45,6 +45,8 @@ export const ACTIONS = {
   addTransition: "Transition at the cut",
   speed: "Change speed",
   showMixer: "Show the mixer",
+  savePhoto: "Save photo (the selected photo, or the frame at the playhead)",
+  carousel: "Make a carousel (4:5 photo slides)",
 } as const;
 export type Action = keyof typeof ACTIONS;
 export type Keymap = Partial<Record<Action, string[]>>;
@@ -93,6 +95,8 @@ const base: Keymap = {
   addTransition: ["Ctrl+D"],
   speed: ["Ctrl+R"],
   showMixer: ["Alt+M"],
+  savePhoto: ["Ctrl+Shift+E"],
+  carousel: ["Ctrl+Alt+E"],
 };
 
 export const KEYMAPS: Record<KeymapId, { label: string; keys: Keymap }> = {

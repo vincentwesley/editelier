@@ -1,8 +1,9 @@
 import { describe, expect, it } from "vitest";
 import { NEUTRAL_GRADE, TICKS_PER_SECOND as S, type Clip, type Grade, type Project } from "../src/api/types";
+import { NO_FRAMING } from "../src/framing";
 import { detent, editedGrade, fmt, followsProject, gradeEdit, gridMove, isNeutral, isNeutralFix, mergeParts, partsOf, scopeIds, skinOn, targetClip } from "../src/grade";
 
-const clip = (id: string, grade: Partial<Grade> = {}): Clip => ({ id, media_id: "m", source_in: 0, source_out: 2 * S, grade: { ...structuredClone(NEUTRAL_GRADE), ...grade }, duration: 2 * S, speed: { num: 1, den: 1, keep_pitch: true }, anim: {}, out: null });
+const clip = (id: string, grade: Partial<Grade> = {}): Clip => ({ id, media_id: "m", source_in: 0, source_out: 2 * S, grade: { ...structuredClone(NEUTRAL_GRADE), ...grade }, duration: 2 * S, speed: { num: 1, den: 1, keep_pitch: true }, anim: {}, out: null, framing: structuredClone(NO_FRAMING) });
 const proj = (main: Clip[], project_grade: Grade | null = null) => ({ timeline: { main, titles: [], music: [], project_grade } }) as unknown as Project;
 const warm: Grade = { ...structuredClone(NEUTRAL_GRADE), look: "golden-hour", strength: 0.8 };
 

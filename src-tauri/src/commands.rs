@@ -8,8 +8,8 @@ use crate::export;
 use crate::journal::{self, Journal};
 use crate::library::{self, Decoders, Library, Proxy};
 use editelier_core::{
-    Command, Fix, Grade, Id, Library as GradeLibrary, Op, Project, ProjectInfo, Session, Settings,
-    Tick,
+    Command, Fix, Grade, Id, Library as GradeLibrary, MediaKind, Op, Project, ProjectInfo, Session,
+    Settings, Tick,
 };
 use editelier_export::CancelToken;
 use editelier_media::{Tools, cache, ffmpeg, needs_proxy, win};
@@ -691,37 +691,39 @@ impl Core {
         clip: Option<&str>,
         quality: Option<u32>,
     ) -> ApiResult<PathBuf> {
-        use editelier_media::still::{self, Encode};
+        let quality = jpeg_quality(quality)?;
         if at.is_some_and(|a| !a.is_finite()) {
             return Err(invalid("That is not a time."));
         }
-        let format = match quality {
-            Some(q) if !(1..=100).contains(&q) => {
-                return Err(invalid("JPEG quality is 1 to 100."));
-            }
-            q => q.map_or(92, |q| q as u8),
-        };
-        let path = self.out_path(
-            raw,
-            &["jpg", "jpeg", "png"],
-            "Stills are .jpg or .png files with a plain name.",
-        )?;
-        let format = if ext_is(&path, "png") {
-            Encode::Png
-        } else {
-            Encode::Jpeg(format)
-        };
+        let path = self.out_path(raw, STILL_EXTS, STILL_WHY)?;
+        let id = clip.map(clip_id).transpose()?;
+        let p = self.engine.project();
+        let (rgba, size) = self.render_still(&p, at, id, false)?;
+        let bytes = editelier_media::still::encode(&rgba, size, still_format(&path, quality))?;
+        cache::write_new(&path, &bytes)?;
+        Ok(path)
+    }
+
+    /// Renders the timeline frame at `at` (default: the playhead) at the canvas size, or with
+    /// `clip` that clip's picture at its framed resolution (`unframed`: crop, straighten and
+    /// pan/zoom off, for the crop editor), as upright sRGB RGBA8. A clip's time is clamped into
+    /// the clip (so a negative `at` means its first frame).
+    fn render_still(
+        &self,
+        p: &Project,
+        at: Option<f64>,
+        clip: Option<Id>,
+        unframed: bool,
+    ) -> ApiResult<(Vec<u8>, (u32, u32))> {
         let gpu = self
             .gpu
             .clone()
             .ok_or_else(|| ApiError::new("no_gpu", "Exports need a DirectX 12 graphics card."))?;
         let tools = self.tools()?.clone();
-        let p = self.engine.project();
         let fps = p.settings.fps;
         let gone = || ApiError::new("not_found", "That clip is gone.");
-        let id: Option<Id> = clip.map(|c| c.parse().map_err(|_| gone())).transpose()?;
         let mut t = at.map_or_else(|| self.engine.position().0, |a| Tick(a as i64));
-        if let Some(id) = id {
+        if let Some(id) = clip {
             let c = p.clip(id).ok_or_else(gone)?;
             let start = p
                 .start_of(id)
@@ -734,6 +736,22 @@ impl Core {
             t = t.clamp(start, last.max(start));
         }
         let t = fps.snap(t.max(Tick::ZERO));
+        let copy;
+        let p = match clip {
+            Some(id) if unframed => {
+                let mut q = p.clone();
+                Command::SetFraming {
+                    id,
+                    framing: Default::default(),
+                    drag: None,
+                }
+                .apply(&mut q)
+                .map_err(|_| gone())?;
+                copy = q;
+                &copy
+            }
+            _ => p,
+        };
         let layers = p.layers_at(t);
         let lib = self.lib.read().unwrap().clone();
         let mut dec = Decoders::new(tools, None);
@@ -742,21 +760,134 @@ impl Core {
                 .into_iter()
                 .collect::<ApiResult<_>>()?;
         let mut c = crate::engine::Composer::new(Renderer::new(&gpu, Fonts::bundled()));
-        let size = match id {
+        let size = match clip {
             None => {
                 let size = (p.settings.width, p.settings.height);
-                c.draw(&p, t, &pics, size, 1.0).map_err(render_err)?;
+                c.draw(p, t, &pics, size, 1.0).map_err(render_err)?;
                 size
             }
             Some(id) => c
-                .draw_clip(&p, t, id, &pics)
+                .draw_clip(p, t, id, &pics)
                 .map_err(render_err)?
                 .ok_or_else(|| ApiError::new("media_offline", "That clip's media is offline."))?,
         };
-        let rgba = c.renderer.read_rgba8().map_err(render_err)?;
-        let bytes = still::encode(&rgba, size, format)?;
-        cache::write_atomic(&path, &bytes)?;
-        Ok(path)
+        Ok((c.renderer.read_rgba8().map_err(render_err)?, size))
+    }
+
+    /// Carousel export (D27, PLAN M4): numbered 4:5 slides at 1080x1350 next to `raw`
+    /// (`<name>-01.jpg`, ...; the path rules of [`export_still`](Self::export_still), and no
+    /// slide is ever overwritten). `mode` `"stills"`: one slide per photo on the main track, in
+    /// order (`slides` and `clip` absent). `"panorama"`: clip `clip`'s framed picture split into
+    /// `slides` (2..=20) seamless slides. Returns the paths written.
+    pub fn export_carousel(
+        &self,
+        raw: &str,
+        mode: &str,
+        slides: Option<u32>,
+        clip: Option<&str>,
+        quality: Option<u32>,
+    ) -> ApiResult<Vec<PathBuf>> {
+        use editelier_media::carousel::{self, MAX_SLIDES, SLIDE};
+        let quality = jpeg_quality(quality)?;
+        let base = self.out_path(raw, STILL_EXTS, STILL_WHY)?;
+        let p = self.engine.project();
+        let first = Some(-1.0);
+        let pictures: Vec<Vec<u8>> = match (mode, slides, clip) {
+            ("stills", None, None) => {
+                let ids: Vec<Id> = p
+                    .timeline
+                    .main
+                    .iter()
+                    .filter(|c| {
+                        p.media
+                            .iter()
+                            .any(|m| m.id == c.media && m.meta.kind == MediaKind::Image)
+                    })
+                    .map(|c| c.id)
+                    .collect();
+                if ids.is_empty() {
+                    return Err(invalid("Put some photos on the timeline first."));
+                }
+                if ids.len() > MAX_SLIDES as usize {
+                    return Err(invalid("A carousel takes at most 20 photos."));
+                }
+                ids.into_iter()
+                    .map(|id| {
+                        let (rgba, size) = self.render_still(&p, first, Some(id), false)?;
+                        Ok(carousel::photo_slide(&rgba, size)?)
+                    })
+                    .collect::<ApiResult<_>>()?
+            }
+            ("panorama", Some(n), Some(c)) if (2..=MAX_SLIDES).contains(&n) => {
+                let (rgba, size) = self.render_still(&p, first, Some(clip_id(c)?), false)?;
+                carousel::panorama(&rgba, size, n)?
+            }
+            ("panorama", ..) => {
+                return Err(invalid("A panorama needs a photo and 2 to 20 slides."));
+            }
+            _ => {
+                return Err(invalid(
+                    "A carousel is made from the timeline's photos or from one panorama.",
+                ));
+            }
+        };
+        let format = still_format(&base, quality);
+        let dir = base.parent().unwrap_or(Path::new(""));
+        let ext = base.extension().and_then(|e| e.to_str()).unwrap_or("jpg");
+        // The name as typed (out_path validated it), not its "(2)" variant: only the slides
+        // must be free.
+        let stem = Path::new(raw)
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .unwrap_or("Carousel");
+        // The first free numbered set: "<stem>-01", else "<stem> (2)-01", ...
+        let paths = (1..=999)
+            .map(|k| {
+                let stem = if k == 1 {
+                    stem.to_string()
+                } else {
+                    format!("{stem} ({k})")
+                };
+                (1..=pictures.len())
+                    .map(|i| dir.join(format!("{stem}-{i:02}.{ext}")))
+                    .collect::<Vec<_>>()
+            })
+            .find(|set| set.iter().all(|f| !f.exists()))
+            .ok_or_else(|| {
+                invalid("That folder is full of carousels with this name; pick another name.")
+            })?;
+        // All slides or none: a failure part-way removes the slides already written.
+        for (i, (rgba, path)) in pictures.iter().zip(&paths).enumerate() {
+            let r = editelier_media::still::encode(rgba, SLIDE, format)
+                .and_then(|bytes| cache::write_new(path, &bytes));
+            if let Err(e) = r {
+                for done in &paths[..i] {
+                    let _ = std::fs::remove_file(done);
+                }
+                return Err(e.into());
+            }
+        }
+        Ok(paths)
+    }
+
+    /// The crop editor's picture: clip `clip`'s graded frame at `at` without its crop, straighten
+    /// or pan/zoom, scaled to fit 1280x1280, as a PNG data URL with the upright source size.
+    pub fn framing_source(&self, clip: &str, at: Option<f64>) -> ApiResult<FramingSource> {
+        if at.is_some_and(|a| !a.is_finite()) {
+            return Err(invalid("That is not a time."));
+        }
+        let id = clip_id(clip)?;
+        let p = self.engine.project();
+        let (rgba, (w, h)) = self.render_still(&p, at, Some(id), true)?;
+        let s = (1280.0 / f64::from(w.max(h))).min(1.0);
+        let px = |v: u32| ((f64::from(v) * s).round() as u32).max(1);
+        let fit = (px(w), px(h));
+        let small = editelier_media::carousel::scale(rgba, (w, h), fit)?;
+        Ok(FramingSource {
+            url: png_data_url(fit, &small)?,
+            width: w,
+            height: h,
+        })
     }
 
     pub fn export_start(
@@ -1004,6 +1135,40 @@ pub fn looks() -> Vec<LookInfo> {
 }
 
 /// `dir/stem.ext`, or `dir/stem (2).ext` and so on when taken.
+const STILL_EXTS: &[&str] = &["jpg", "jpeg", "png"];
+const STILL_WHY: &str = "Stills are .jpg or .png files with a plain name.";
+
+/// JPEG quality 1..=100, default 92.
+fn jpeg_quality(q: Option<u32>) -> ApiResult<u8> {
+    match q {
+        Some(q) if !(1..=100).contains(&q) => Err(invalid("JPEG quality is 1 to 100.")),
+        q => Ok(q.map_or(92, |q| q as u8)),
+    }
+}
+
+fn still_format(path: &Path, quality: u8) -> editelier_media::still::Encode {
+    use editelier_media::still::Encode;
+    if ext_is(path, "png") {
+        Encode::Png
+    } else {
+        Encode::Jpeg(quality)
+    }
+}
+
+fn clip_id(raw: &str) -> ApiResult<Id> {
+    raw.parse()
+        .map_err(|_| ApiError::new("not_found", "That clip is gone."))
+}
+
+/// The crop editor's picture ([`Core::framing_source`]).
+#[derive(Serialize)]
+pub struct FramingSource {
+    url: String,
+    /// Upright source size in pixels (the crop's parent).
+    width: u32,
+    height: u32,
+}
+
 fn unique(dir: &Path, stem: &str, ext: &str) -> PathBuf {
     let mut p = dir.join(format!("{stem}.{ext}"));
     let mut n = 2;
@@ -1313,7 +1478,7 @@ pub async fn grade_auto_fix(
     blocking(move || c.grade_auto_fix(&clip, at)).await
 }
 
-/// Still export (D27); returns the path written. No UI yet (M4 wave 2).
+/// Still export (D27, "Save photo"); returns the path written.
 #[tauri::command]
 pub async fn export_still(
     state: State<'_, crate::AppState>,
@@ -1328,6 +1493,35 @@ pub async fn export_still(
             .map(|p| p.display().to_string())
     })
     .await
+}
+
+/// Carousel export (D27); returns the slide paths written.
+#[tauri::command]
+pub async fn export_carousel(
+    state: State<'_, crate::AppState>,
+    path: String,
+    mode: String,
+    slides: Option<u32>,
+    clip: Option<String>,
+    quality: Option<u32>,
+) -> Res<Vec<String>> {
+    let c = core(&state);
+    blocking(move || {
+        c.export_carousel(&path, &mode, slides, clip.as_deref(), quality)
+            .map(|v| v.iter().map(|p| p.display().to_string()).collect())
+    })
+    .await
+}
+
+/// The crop editor's unframed picture of a clip (D27).
+#[tauri::command]
+pub async fn framing_source(
+    state: State<'_, crate::AppState>,
+    clip: String,
+    at: Option<f64>,
+) -> Res<FramingSource> {
+    let c = core(&state);
+    blocking(move || c.framing_source(&clip, at)).await
 }
 
 #[tauri::command]
@@ -1531,6 +1725,109 @@ mod tests {
             c.export_still(&out("x.png"), Some(f64::NAN), None, None)
                 .is_err()
         );
+    }
+
+    /// A-QUAL-08 / A-UI-08 (shell part): a panorama still splits into numbered 1080x1350 PNG
+    /// slides; the timeline's photos make one slide each; a second run never overwrites; bad
+    /// modes, counts and paths are refused. The crop editor's picture ignores the framing.
+    #[test]
+    fn carousel_export_numbers_slides_and_never_overwrites() {
+        use editelier_media::still::{self, Encode};
+        let Ok(gpu) = Gpu::headless() else {
+            return eprintln!("SKIP: no GPU");
+        };
+        let tmp = std::env::temp_dir().join("editelier-carousel-export");
+        let _ = std::fs::remove_dir_all(&tmp);
+        std::fs::create_dir_all(&tmp).unwrap();
+        let c = Core::new(
+            Dirs {
+                cache: tmp.join("cache"),
+                data: tmp.join("data"),
+                videos: Some(tmp.join("videos")),
+                documents: Some(tmp.join("docs")),
+            },
+            Some(gpu),
+        );
+        if c.tools.is_none() {
+            return eprintln!("SKIP: no FFmpeg helper");
+        }
+        let (w, h) = (1200, 500);
+        let rgba: Vec<u8> = (0..w * h)
+            .flat_map(|i| [(i % w % 256) as u8, (i / w % 256) as u8, 128, 255])
+            .collect();
+        let pano = tmp.join("pano.png");
+        std::fs::write(&pano, still::encode(&rgba, (w, h), Encode::Png).unwrap()).unwrap();
+        c.project_new("Carousel", "4:5", "master", "editelier")
+            .unwrap();
+        c.import(None, &[pano.display().to_string()]).unwrap();
+        let media = c.engine.project().media[0].id.to_string();
+        for _ in 0..2 {
+            c.run_command("timeline.append", &serde_json::json!({ "media_id": media }))
+                .unwrap();
+        }
+        let clip = c.engine.project().timeline.main[0].id.to_string();
+        let out = |name: &str| tmp.join(name).display().to_string();
+        let a = c
+            .export_carousel(&out("pano.png"), "panorama", Some(3), Some(&clip), None)
+            .unwrap();
+        let names: Vec<_> = a
+            .iter()
+            .map(|p| p.file_name().unwrap().to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(names, ["pano-01.png", "pano-02.png", "pano-03.png"]);
+        for p in &a {
+            let s = still::decode(p, 8192).unwrap();
+            assert_eq!((s.frame.width, s.frame.height), (1080, 1350));
+        }
+        let b = c
+            .export_carousel(&out("pano.png"), "panorama", Some(3), Some(&clip), None)
+            .unwrap();
+        assert!(
+            b.iter().all(|p| !a.contains(p) && p.exists()),
+            "never overwrites"
+        );
+        let s = c
+            .export_carousel(&out("set.jpg"), "stills", None, None, Some(80))
+            .unwrap();
+        assert_eq!(s.len(), 2, "one slide per photo");
+        for (path, mode, n, id, q) in [
+            (out("x.png"), "panorama", Some(1), Some(clip.as_str()), None),
+            (
+                out("x.png"),
+                "panorama",
+                Some(21),
+                Some(clip.as_str()),
+                None,
+            ),
+            (out("x.png"), "panorama", Some(3), None, None),
+            (out("x.png"), "panorama", Some(3), Some("999"), None),
+            (out("x.png"), "stills", Some(3), None, None),
+            (out("x.png"), "reel", None, None, None),
+            (out("x.jpg"), "stills", None, None, Some(0)),
+            (out("x.gif"), "stills", None, None, None),
+            (
+                r"C:\nowhere-at-all\x.png".to_string(),
+                "stills",
+                None,
+                None,
+                None,
+            ),
+        ] {
+            assert!(
+                c.export_carousel(&path, mode, n, id, q).is_err(),
+                "{path} {mode} {n:?} {id:?} {q:?}"
+            );
+        }
+        c.run_command(
+            "framing.set",
+            &serde_json::json!({"clip_id": clip, "framing": {"aspect": "4:5"}}),
+        )
+        .unwrap();
+        let f = c.framing_source(&clip, None).unwrap();
+        assert_eq!((f.width, f.height), (w, h), "unframed source size");
+        assert!(f.url.starts_with("data:image/png;base64,"));
+        assert!(c.framing_source("999", None).is_err());
+        assert!(c.framing_source(&clip, Some(f64::INFINITY)).is_err());
     }
 
     #[test]

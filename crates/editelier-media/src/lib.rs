@@ -9,6 +9,7 @@ use std::fmt;
 use std::path::{Path, PathBuf};
 
 pub mod cache;
+pub mod carousel;
 pub mod ffmpeg;
 pub mod still;
 #[cfg(windows)]

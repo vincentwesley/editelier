@@ -4,8 +4,10 @@ import { createMock } from "./mock";
 import type {
   AspectId,
   BeforeAfter,
+  CarouselMode,
   CommandMap,
   Fix,
+  FramingSource,
   CommandName,
   Encoder,
   EventMap,
@@ -75,6 +77,14 @@ export const exportEncoder = () => backend.invoke<Encoder>("export_encoder");
 export const exportStart = (preset: PresetId, path: string, range: { start: Ticks; end: Ticks } | null = null) =>
   backend.invoke<string>("export_start", { preset, path, range });
 export const exportCancel = (job: string) => backend.invoke<void>("export_cancel", { job });
+/** "Save photo" (D27): the frame at `at` (default: the playhead) at canvas size, or `clip`'s own picture at its crop size. `.jpg`/`.png`; never overwrites; resolves the path written. */
+export const exportStill = (path: string, opts: { at?: Ticks | null; clip?: string | null; quality?: number | null } = {}) =>
+  backend.invoke<string>("export_still", { path, at: opts.at ?? null, clip: opts.clip ?? null, quality: opts.quality ?? null });
+/** Carousel (D27): numbered 1080x1350 slides next to `path` (`<name>-01.jpg`, ...); resolves the paths written. */
+export const exportCarousel = (path: string, mode: CarouselMode, opts: { slides?: number | null; clip?: string | null; quality?: number | null } = {}) =>
+  backend.invoke<string[]>("export_carousel", { path, mode, slides: opts.slides ?? null, clip: opts.clip ?? null, quality: opts.quality ?? null });
+/** The crop editor's unframed picture of `clip`. */
+export const framingSource = (clip: string, at: Ticks | null = null) => backend.invoke<FramingSource>("framing_source", { clip, at });
 export const revealPath = (path: string) => backend.invoke<void>("reveal_path", { path });
 
 // Looks (D24). Grade edits go through runCommand("grade.set" | "grade.set_project" | "grade.apply_to_all").

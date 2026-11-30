@@ -39,15 +39,105 @@ pub fn cache_key(path: &Path) -> Result<String> {
     Ok(format!("{h:016x}"))
 }
 
-/// Writes via a temp file + rename so readers never see a half-written cache entry.
+/// Writes via a temp file + rename so readers never see a half-written cache entry. Replaces
+/// `path` if it exists.
 pub fn write_atomic(path: &Path, bytes: &[u8]) -> Result<()> {
-    if let Some(dir) = path.parent() {
+    let tmp = temp_beside(path, bytes)?;
+    std::fs::rename(&tmp, path).inspect_err(|_| {
+        let _ = std::fs::remove_file(&tmp);
+    })?;
+    Ok(())
+}
+
+/// Like [`write_atomic`] but never replaces anything: fails with `AlreadyExists` when `path`
+/// exists, even if it appeared after the caller checked (exports, D27). The finished file is
+/// hard-linked into place; on volumes without hard links (FAT/exFAT) it is written with
+/// `create_new` instead.
+pub fn write_new(path: &Path, bytes: &[u8]) -> Result<()> {
+    use std::io::Write as _;
+    let tmp = temp_beside(path, bytes)?;
+    let linked = std::fs::hard_link(&tmp, path);
+    let _ = std::fs::remove_file(&tmp);
+    match linked {
+        Ok(()) => Ok(()),
+        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => Err(e.into()),
+        Err(_) => {
+            let mut f = std::fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(path)?;
+            f.write_all(bytes).inspect_err(|_| {
+                drop(f);
+                let _ = std::fs::remove_file(path);
+            })?;
+            Ok(())
+        }
+    }
+}
+
+/// A fresh `<name>.<pid>-<n>-<nanos>.tmp` beside `path` holding `bytes`, created with
+/// `create_new` so it never clobbers another file (a user's own `.part` or `.tmp`).
+fn temp_beside(path: &Path, bytes: &[u8]) -> Result<std::path::PathBuf> {
+    use std::io::Write as _;
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static N: AtomicU64 = AtomicU64::new(0);
+    let dir = path.parent().unwrap_or(Path::new(""));
+    if !dir.as_os_str().is_empty() {
         std::fs::create_dir_all(dir)?;
     }
-    let tmp = path.with_extension("part");
-    std::fs::write(&tmp, bytes)?;
-    std::fs::rename(&tmp, path)?;
-    Ok(())
+    let name = path
+        .file_name()
+        .map_or("file".into(), |n| n.to_string_lossy());
+    for _ in 0..16 {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_or(0, |d| d.subsec_nanos());
+        let n = N.fetch_add(1, Ordering::Relaxed);
+        let tmp = dir.join(format!("{name}.{}-{n}-{nanos}.tmp", std::process::id()));
+        match std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&tmp)
+        {
+            Ok(mut f) => {
+                if let Err(e) = f.write_all(bytes).and_then(|()| f.sync_all()) {
+                    drop(f);
+                    let _ = std::fs::remove_file(&tmp);
+                    return Err(e.into());
+                }
+                return Ok(tmp);
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(e) => return Err(e.into()),
+        }
+    }
+    Err(std::io::Error::new(std::io::ErrorKind::AlreadyExists, "no free temp file name").into())
+}
+
+#[cfg(test)]
+mod write_tests {
+    use super::*;
+
+    #[test]
+    fn temp_files_never_clobber_and_write_new_never_replaces() {
+        let dir = std::env::temp_dir().join("editelier-write-new");
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let out = dir.join("photo.jpg");
+        // A user's own file with the old temp name survives.
+        std::fs::write(dir.join("photo.part"), b"mine").unwrap();
+        write_new(&out, b"one").unwrap();
+        assert!(write_new(&out, b"two").is_err(), "never replaces");
+        assert_eq!(std::fs::read(&out).unwrap(), b"one");
+        assert_eq!(std::fs::read(dir.join("photo.part")).unwrap(), b"mine");
+        write_atomic(&out, b"three").unwrap();
+        assert_eq!(std::fs::read(&out).unwrap(), b"three");
+        assert_eq!(
+            std::fs::read_dir(&dir).unwrap().count(),
+            2,
+            "no temp files left"
+        );
+    }
 }
 
 /// Small RGBA image at `pts` (stream time base).
