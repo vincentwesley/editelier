@@ -1,7 +1,7 @@
 //! Timeline audio mix at 48 kHz stereo f32 (D6, R07 §5): every sound on the main track and the
 //! free tracks, read in ranges from the disk audio cache (speed variants included), through
 //! per-item gain (clip gain, fades, volume keys, transition crossfades), per-strip gain,
-//! constant-power pan, mute and solo, then master gain once. Shared by playback and export,
+//! balance pan, mute and solo, then master gain once. Shared by playback and export,
 //! plus the live meters (own thread) and the export loudness normaliser (gain + true-peak
 //! limiter).
 
@@ -213,11 +213,18 @@ fn mix_track(
     }
 }
 
-/// Strip gain and constant-power pan (−3 dB per side at centre), summed into `out`.
+/// Balance pan gains (left, right): unity on both sides at centre, panning fades only the
+/// opposite side, linearly to silence at ±1.
+fn balance(pan: f32) -> (f32, f32) {
+    let p = pan.clamp(-1.0, 1.0);
+    ((1.0 - p).min(1.0), (1.0 + p).min(1.0))
+}
+
+/// Strip gain and balance pan, summed into `out`.
 fn strip_into(buf: &mut [f32], s: &Strip, out: &mut [f32]) {
     let g = db(s.gain_db);
-    let th = (s.pan.clamp(-1.0, 1.0) + 1.0) * std::f32::consts::FRAC_PI_4;
-    let (l, r) = (th.cos() * g, th.sin() * g);
+    let (l, r) = balance(s.pan);
+    let (l, r) = (l * g, r * g);
     let (bs, os) = (buf.as_chunks_mut::<2>().0, out.as_chunks_mut::<2>().0);
     for (b, o) in bs.iter_mut().zip(os) {
         b[0] *= l;
@@ -735,12 +742,11 @@ mod tests {
         let lib = HashMap::from([(id, Arc::new(entry(constant("gain", (1.0, 1.0), 4))))]);
         let mut out = vec![0.0; 48_000 * 4 * 2];
         mix(s.project(), &lib, 0, &mut out);
-        // Centre pan is -3 dB per side; master +6 dB undoes the clip's -6 dB, applied once.
-        let c = std::f32::consts::FRAC_1_SQRT_2;
+        // Centre pan is unity; master +6 dB undoes the clip's -6 dB, applied once.
         assert_eq!(out[0], 0.0); // before the clip
         let at = |sample: usize| out[sample * 2];
-        assert!((at(48_000 + 24_000) - 0.5 * c).abs() < 1e-3); // half way up the fade
-        assert!((at(48_000 * 2 + 10) - c).abs() < 1e-3);
+        assert!((at(48_000 + 24_000) - 0.5).abs() < 1e-3); // half way up the fade
+        assert!((at(48_000 * 2 + 10) - 1.0).abs() < 1e-3);
         assert_eq!(at(48_000 * 3 + 1), 0.0); // after the clip
     }
 
@@ -759,17 +765,11 @@ mod tests {
             });
             (out, taps)
         };
-        let side_db = |x: f32| 20.0 * x.log10();
-
-        // Muted strip: exact zero; centre-panned mono is -3 dB per side.
+        // Muted strip: exact zero; centre pan is unity on both sides.
         set_mix(&mut s, Some(b), 0.0, true, false);
         let (out, taps) = run(&s);
         assert!(taps[&Some(b)].iter().all(|&x| x == 0.0));
-        assert!(
-            out.iter().all(|&x| (side_db(x) + 3.0103).abs() < 0.1),
-            "{}",
-            out[0]
-        );
+        assert!(out.iter().all(|&x| (x - 1.0).abs() < 1e-6), "{}", out[0]);
 
         // Hard left.
         set_mix(&mut s, Some(a), -1.0, false, false);
@@ -783,8 +783,15 @@ mod tests {
         set_mix(&mut s, Some(b), 0.0, false, true);
         let (out, taps) = run(&s);
         assert!(taps[&Some(a)].iter().all(|&x| x == 0.0));
-        assert!((out[0] - std::f32::consts::FRAC_1_SQRT_2).abs() < 1e-6);
-        assert!((out[1] - std::f32::consts::FRAC_1_SQRT_2).abs() < 1e-6);
+        assert!((out[0] - 1.0).abs() < 1e-6 && (out[1] - 1.0).abs() < 1e-6);
+    }
+
+    #[test]
+    fn balance_law_centre_left_right() {
+        assert_eq!(balance(0.0), (1.0, 1.0));
+        assert_eq!(balance(-1.0), (1.0, 0.0));
+        assert_eq!(balance(1.0), (0.0, 1.0));
+        assert_eq!(balance(0.5), (0.5, 1.0));
     }
 
     #[test]
@@ -833,14 +840,13 @@ mod tests {
         ]);
         let mut out = vec![0f32; 48_000 * 4 * 2];
         mix(s.project(), &lib, 0, &mut out);
-        let c = std::f32::consts::FRAC_1_SQRT_2;
         let (from, to) = (96_000 - 8_000, 96_000 + 8_000);
         let at = |k: usize| (out[k * 2], out[k * 2 + 1]);
-        assert_eq!(at(from - 1), (c, 0.0));
-        assert_eq!(at(to), (0.0, c));
+        assert_eq!(at(from - 1), (1.0, 0.0));
+        assert_eq!(at(to), (0.0, 1.0));
         for k in (from..to).step_by(97) {
             let (l, r) = at(k);
-            assert!((l * l + r * r - 0.5).abs() < 2e-3, "{k}: {l} {r}");
+            assert!((l * l + r * r - 1.0).abs() < 4e-3, "{k}: {l} {r}");
         }
         let (l, r) = at(96_000);
         assert!((l - r).abs() < 2e-3, "equal at the cut: {l} {r}");
@@ -1071,7 +1077,7 @@ mod tests {
             "{snap:?}"
         );
         assert!(
-            snap.master.true_peak < -20.0 && snap.master.true_peak > -25.0,
+            (snap.master.true_peak + 20.0).abs() < 0.5, // 0.1 peak, centre pan is unity
             "{snap:?}"
         );
     }
