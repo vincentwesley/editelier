@@ -1,6 +1,6 @@
 # Handover
 
-Updated at each stopping point. Current: **v0.1.0 released (GitHub pre-release, 2026-11-28); M2 Looks complete on local `main` (unpushed), M2 exit regression run pending**.
+Updated at each stopping point. Current: **v0.2.0 released; site live; M3 multi-track mostly merged on local `main` (unpushed); `m3-audio-fixes` + `m3-ui` WIP** (see docs/next-session.md).
 
 ## Done + verified
 - M0: research `docs/research/01–06`, decisions D1–D24, plan, acceptance, legal review, privacy, needs-Vin. Public repo `vincentwesley/editelier`.
