@@ -1054,6 +1054,7 @@ dependencies = [
  "cosmic-text",
  "editelier-core",
  "editelier-export",
+ "naga",
  "png",
  "pollster",
  "wgpu",

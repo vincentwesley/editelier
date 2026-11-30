@@ -2,7 +2,7 @@
 //! the white-balance matrix worked out here on the CPU. Only enabled ops get a flag bit, so a
 //! neutral grade runs exactly the M1 maths (A-COL-01).
 
-use editelier_core::{BAND_HUES, CurveKind, Fix, LookParams, ResolvedGrade};
+use editelier_core::{Curves, Fix, LookParams, ResolvedGrade, Wheels, wheel_puck};
 
 /// Before/after view of the grade (D24): `Full` shows the source, `SplitAt(x)` shows the source
 /// left of display x (0..1) and the grade right of it.
@@ -23,6 +23,12 @@ pub(crate) const F_GRAIN: u32 = 32;
 const F_MATTE: u32 = 64;
 const F_MONO: u32 = 128;
 const F_SKIN_VIEW: u32 = 256;
+const F_WHEELS: u32 = 512;
+const F_TONE: u32 = 1024;
+const F_HUE: u32 = 2048;
+
+/// ACEScct span from scene black to the DRT's scene white (W = 8): `CCT_SPAN` in shaders.wgsl.
+const CCT_SPAN: f32 = 0.653_121_9;
 
 /// Oklab chroma of a split-tone amount of 1.
 const SPLIT_CHROMA: f32 = 0.1;
@@ -137,9 +143,11 @@ pub(crate) fn uniform(g: &ResolvedGrade, t: &Target) -> (Vec<u8>, u32) {
         tint: 0.0,
         black_lift: [0.0; 3],
         white_cap: 255.0,
+        curves: Curves::default(),
         ..look.clone()
     };
-    if tone_and_colour != LookParams::default() {
+    let (tone_curves, hue_curves) = crate::curves::active(g);
+    if tone_and_colour != LookParams::default() || hue_curves {
         flags |= F_LOOK;
     }
     let mut mixw = [0.0; 3];
@@ -159,6 +167,9 @@ pub(crate) fn uniform(g: &ResolvedGrade, t: &Target) -> (Vec<u8>, u32) {
         (film.grain > 0.0, F_GRAIN),
         (film.matte.is_some(), F_MATTE),
         (t.skin_view, F_SKIN_VIEW),
+        (!g.wheels.is_neutral(), F_WHEELS),
+        (tone_curves, F_TONE),
+        (hue_curves, F_HUE),
     ] {
         if on {
             flags |= bit;
@@ -196,20 +207,43 @@ pub(crate) fn uniform(g: &ResolvedGrade, t: &Target) -> (Vec<u8>, u32) {
     f.extend([lift[0], lift[1], lift[2], look.white_cap / 255.0]);
     f.extend([film.halation, film.bloom, film.grain, film.grain_size]);
     f.extend([film.vignette, film.matte.unwrap_or(0.0), 0.0, split]);
-    // The look's hue curves sampled at the M2 band centres: exact for looks migrated from bands
-    // (flat points there); baked curve LUTs replace this in M5 R1.
-    let c = &look.curves;
-    for hue in BAND_HUES {
-        f.extend([
-            c.hue_hue.eval(CurveKind::HueShift, hue),
-            c.hue_sat.eval(CurveKind::HueSat, hue),
-            c.hue_lum.eval(CurveKind::HueLum, hue),
-            hue,
-        ]);
-    }
+    f.extend(wheel_rows(&g.wheels));
     let mut bytes = super::floats(&f);
     bytes.extend(super::words(&[flags, t.frame as u32, t.orient_inv, 0]));
     (bytes, flags)
+}
+
+/// The wheels' `w_*` rows: the CDL (offset rescaled so it stays an ACEScct add, i.e. a linear
+/// multiply) and the log wheels, each with its ring (Rec.709-weighted mean) in .w.
+fn wheel_rows(w: &Wheels) -> Vec<f32> {
+    let ring = |v: [f32; 3]| [wheel_puck(v).2; 3];
+    let rings = Wheels {
+        lift: ring(w.lift),
+        gamma: ring(w.gamma),
+        gain: ring(w.gain),
+        offset: ring(w.offset),
+        shadow: ring(w.shadow),
+        mid: ring(w.mid),
+        high: ring(w.high),
+    };
+    let cdl = |w: &Wheels| {
+        Wheels {
+            offset: w.offset.map(|v| v / CCT_SPAN),
+            ..*w
+        }
+        .cdl()
+    };
+    let (c, r) = (cdl(w), cdl(&rings));
+    let row = |v: [f32; 3], ring: f32| [v[0], v[1], v[2], ring];
+    [
+        row(c.slope, r.slope[0]),
+        row(c.offset, r.offset[0]),
+        row(c.power, r.power[0]),
+        row(w.shadow, rings.shadow[0]),
+        row(w.mid, rings.mid[0]),
+        row(w.high, rings.high[0]),
+    ]
+    .concat()
 }
 
 /// Blend constant of each upsample step: how much of the wider level carries up (the radius).
@@ -249,6 +283,21 @@ mod tests {
             skin_view: false,
         };
         let (bytes, flags) = uniform(&g, &t);
-        assert_eq!((bytes.len(), flags), (320, 0));
+        assert_eq!((bytes.len(), flags), (288, 0));
+
+        // Wheels and curves each switch on only their own stage.
+        let mut w = g.clone();
+        w.wheels.offset = [0.1; 3];
+        let (bytes, flags) = uniform(&w, &t);
+        assert_eq!(flags, F_WHEELS);
+        // w_offset (floats 48..52) is in CDL units: an ACEScct add of 0.1 on rgb and the ring.
+        let at = |i: usize| f32::from_le_bytes(bytes[i * 4..i * 4 + 4].try_into().unwrap());
+        assert!((48..52).all(|i| (at(i) * CCT_SPAN - 0.1).abs() < 1e-6));
+        let mut c = g.clone();
+        c.curves.luma.points = vec![[0.0, 0.05], [1.0, 1.0]];
+        assert_eq!(uniform(&c, &t).1, F_TONE);
+        c.curves.luma.points.clear();
+        c.curves.hue_sat.points = vec![[30.0, 1.2]];
+        assert_eq!(uniform(&c, &t).1, F_HUE | F_LOOK);
     }
 }

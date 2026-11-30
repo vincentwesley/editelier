@@ -83,3 +83,8 @@ jobs:
           --skip half_float_stills_enter_the_grade_path
           --skip photo_crop_straighten_golden
           --skip carousel_export_numbers_slides_and_never_overwrites
+          --skip neutral_wheels_and_curves_are_bit_identical
+          --skip log_offset_equals_a_linear_multiply
+          --skip wheel_puck_keeps_rec709_luma
+          --skip tone_curve_matches_cpu_and_stays_monotone
+          --skip fused_wheels_and_curves_match_the_grade_pass

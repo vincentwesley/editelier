@@ -27,5 +27,7 @@ windows = { version = "0.62.2", features = [
 windows-core = "0.62.2"
 
 [dev-dependencies]
+# Same version wgpu uses (already in the tree): validates shaders.wgsl without a GPU.
+naga = { version = "30.0.2", features = ["wgsl-in"] }
 png = "0.18.1"
 editelier-export = { path = "../editelier-export" }

@@ -3,7 +3,10 @@
 //! (A-QUAL-03). Skip with a message when no DX12 adapter is present. `UPDATE_GOLDEN=1` rewrites
 //! goldens.
 
-use editelier_core::{Grade, Library, ResolvedGrade, Tick, TitleClip, TitleStyle, Xf};
+use editelier_core::{
+    Curve, CurveKind, Fix, Grade, Library, ResolvedGrade, Tick, TitleClip, TitleStyle, Wheels, Xf,
+    wheel_rgb,
+};
 use editelier_render::*;
 use std::path::{Path, PathBuf};
 
@@ -1241,4 +1244,237 @@ fn photo_crop_straighten_golden() {
         size.1,
         &r.read_rgba8().unwrap(),
     );
+}
+
+// ---- Wheels and curves (D28): A-COL-07, A-COL-08.
+
+/// Inverse of the shader's DRT (max-norm, ratio preserving): display-linear -> scene-linear.
+/// Exact below path to white (display max < 1).
+fn scene_of(d: &[f32]) -> [f32; 3] {
+    let n = d[0].max(d[1]).max(d[2]);
+    if n <= 0.0 {
+        return [0.0; 3];
+    }
+    let a = 1.0 - n;
+    let s = 2.0 * n / (a + (a * a + 4.0 * n / 64.0).sqrt());
+    [d[0] * s / n, d[1] * s / n, d[2] * s / n]
+}
+
+fn luma709(c: [f32; 3]) -> f32 {
+    0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2]
+}
+
+fn linear_of(r: &mut Renderer, g: &ResolvedGrade) -> Vec<f32> {
+    r.set_grade(g, 0);
+    r.compose((CW as u32, CH as u32), &[], 1.0);
+    r.read_linear().unwrap()
+}
+
+fn with_wheels(w: Wheels) -> ResolvedGrade {
+    ResolvedGrade {
+        wheels: w,
+        ..neutral_grade()
+    }
+}
+
+/// A-COL-07: neutral wheels and curves skip their stages, so the neutral grade is bit-identical
+/// before and after a wheels + curves grade has been drawn (and cached).
+#[test]
+fn neutral_wheels_and_curves_are_bit_identical() {
+    let Some(gpu) = gpu() else { return };
+    let mut r = chart_renderer(&gpu);
+    let neutral = graded(&mut r, &neutral_grade(), 0);
+    let worst = neutral
+        .iter()
+        .zip(chart())
+        .map(|(a, b)| a.abs_diff(b))
+        .max();
+    assert!(worst <= Some(1), "A-COL-01 still holds: {worst:?}");
+    let mut busy = with_wheels(Wheels {
+        lift: [0.05, 0.0, -0.05],
+        mid: [0.0, 0.02, 0.0],
+        ..Wheels::default()
+    });
+    busy.curves.luma.points = vec![[0.0, 0.05], [1.0, 0.95]];
+    busy.curves.hue_sat.points = vec![[30.0, 1.3]];
+    assert_ne!(graded(&mut r, &busy, 0), neutral);
+    assert_eq!(graded(&mut r, &neutral_grade(), 0), neutral);
+    // A look with explicitly empty wheels/curves draws exactly the look.
+    let l = look("teal-and-ember", 1.0, 0.7);
+    let plain = graded(&mut r, &l, 7);
+    let explicit = ResolvedGrade {
+        wheels: Wheels::default(),
+        curves: Default::default(),
+        ..l.clone()
+    };
+    assert_eq!(graded(&mut r, &explicit, 7), plain);
+}
+
+/// A-COL-07: the offset wheel adds in ACEScct, which is a linear multiply: +0.1 equals an
+/// exposure of 0.1 x 17.52 EV wherever every channel is in ACEScct's log segment.
+#[test]
+fn log_offset_equals_a_linear_multiply() {
+    let Some(gpu) = gpu() else { return };
+    let mut r = chart_renderer(&gpu);
+    let neutral = linear_of(&mut r, &neutral_grade());
+    let offset = linear_of(
+        &mut r,
+        &with_wheels(Wheels {
+            offset: [0.1; 3],
+            ..Wheels::default()
+        }),
+    );
+    let exposure = linear_of(
+        &mut r,
+        &ResolvedGrade {
+            fix: Fix {
+                exposure: 0.1 * 17.52,
+                ..Fix::default()
+            },
+            ..neutral_grade()
+        },
+    );
+    let (mut n, mut beyond_1e4) = (0, 0);
+    for i in 0..CW * CH {
+        let p = |v: &[f32]| v[i * 4..i * 4 + 3].to_vec();
+        let (src, a, b) = (scene_of(&p(&neutral)), p(&offset), p(&exposure));
+        if src.iter().any(|&v| v < 0.01) || a.iter().chain(&b).any(|&v| v >= 0.99) {
+            continue;
+        }
+        n += 1;
+        for (x, y) in a.iter().zip(&b) {
+            let rel = (x - y).abs() / x.abs().max(*y);
+            // The canvas is f16: a value may land one f16 step away.
+            assert!(rel <= 1.0 / 1024.0, "pixel {i}: {a:?} vs {b:?}");
+            if rel > 1e-4 {
+                beyond_1e4 += 1;
+            }
+        }
+    }
+    assert!(n > 1000, "too few log-segment pixels: {n}");
+    assert!(
+        beyond_1e4 * 100 <= n * 3,
+        "{beyond_1e4} of {n} pixels beyond 1e-4"
+    );
+}
+
+/// A-COL-07: a puck (luma-neutral RGB delta, core `wheel_rgb`) at the full valid throw of every
+/// wheel changes no pixel's Rec.709 luma by more than 0.5 % (scene-linear, inverse DRT).
+#[test]
+fn wheel_puck_keeps_rec709_luma() {
+    let Some(gpu) = gpu() else { return };
+    let mut r = chart_renderer(&gpu);
+    let neutral = linear_of(&mut r, &neutral_grade());
+    type Set = fn(&mut Wheels, [f32; 3]);
+    let wheels: [(&str, f32, Set); 7] = [
+        ("lift", 1.0, |w, v| w.lift = v),
+        ("gamma", 1.0, |w, v| w.gamma = v),
+        ("gain", 2.0, |w, v| w.gain = v),
+        ("offset", 1.0, |w, v| w.offset = v),
+        ("shadow", 1.0, |w, v| w.shadow = v),
+        ("mid", 1.0, |w, v| w.mid = v),
+        ("high", 1.0, |w, v| w.high = v),
+    ];
+    for (name, limit, set) in wheels {
+        for k in 0..8 {
+            let a = (k as f32 * 45.0).to_radians();
+            let v = wheel_rgb(a.cos(), a.sin(), 0.0);
+            let s = limit / v.iter().fold(0.0f32, |m, x| m.max(x.abs()));
+            let mut w = Wheels::default();
+            set(&mut w, v.map(|x| x * s));
+            let out = linear_of(&mut r, &with_wheels(w));
+            let mut n = 0;
+            for i in 0..CW * CH {
+                let (d0, d1) = (&neutral[i * 4..i * 4 + 3], &out[i * 4..i * 4 + 3]);
+                let y0 = luma709(scene_of(d0));
+                if y0 < 0.01 || d0.iter().chain(d1).any(|&v| v >= 0.99) {
+                    continue;
+                }
+                n += 1;
+                let y1 = luma709(scene_of(d1));
+                assert!(
+                    (y1 / y0 - 1.0).abs() <= 0.005,
+                    "{name} puck {k}: pixel {i} luma {y0} -> {y1}"
+                );
+            }
+            assert!(n > 100, "{name} puck {k}: only {n} pixels measured");
+        }
+    }
+}
+
+/// A-COL-08: a luma S-curve on the grey ramp matches the CPU curve (display code values) within
+/// 2 codes and keeps the ramp monotone.
+#[test]
+fn tone_curve_matches_cpu_and_stays_monotone() {
+    let Some(gpu) = gpu() else { return };
+    let mut r = chart_renderer(&gpu);
+    let neutral = graded(&mut r, &neutral_grade(), 0);
+    let mut g = neutral_grade();
+    g.curves.luma = Curve {
+        points: vec![[0.0, 0.0], [0.25, 0.18], [0.75, 0.85], [1.0, 1.0]],
+        flat: false,
+    };
+    let out = graded(&mut r, &g, 0);
+    let mut last = 0u8;
+    for step in 0..16 {
+        let i = (10 * CW + step * 10 + 5) * 4;
+        let want = g
+            .curves
+            .luma
+            .eval(CurveKind::Tone, neutral[i] as f32 / 255.0)
+            * 255.0;
+        for c in 0..3 {
+            assert!(
+                (out[i + c] as f32 - want).abs() <= 2.0,
+                "step {step}: {} vs {want}",
+                out[i + c]
+            );
+        }
+        assert!(out[i] >= last, "monotone at step {step}");
+        last = out[i];
+    }
+}
+
+/// A-COL-07/08: a graded look with wheels and curves, fused into the upload, draws the same
+/// linear canvas as the separate grade pass.
+#[test]
+fn fused_wheels_and_curves_match_the_grade_pass() {
+    let Some(gpu) = gpu() else { return };
+    let mut r = chart_renderer(&gpu);
+    let img = chart();
+    let mut g = look("teal-and-ember", 1.0, 0.7);
+    g.film.halation = 0.0;
+    g.film.bloom = 0.0;
+    g.wheels = Wheels {
+        lift: [0.02, 0.0, -0.02],
+        gamma: [0.0, 0.05, 0.1],
+        gain: [0.1, 0.0, 0.0],
+        offset: [0.01; 3],
+        shadow: [0.0, 0.0, 0.03],
+        high: [0.02, 0.01, 0.0],
+        ..Wheels::default()
+    };
+    g.curves.r.points = vec![[0.0, 0.02], [0.5, 0.55], [1.0, 1.0]];
+    g.curves.luma.points = vec![[0.0, 0.03], [0.6, 0.65], [1.0, 0.97]];
+    g.curves.hue_hue.points = vec![[200.0, 10.0]];
+    g.curves.lum_sat.points = vec![[0.1, 0.6], [0.8, 1.2]];
+    let kick = ResolvedGrade {
+        skin_protect: -1.0,
+        ..neutral_grade()
+    };
+    r.set_grade(&g, 7);
+    upload_still(&mut r, 0, &img, CW, CH);
+    r.compose((CW as u32, CH as u32), &[], 1.0);
+    let fused = r.read_linear().unwrap();
+    r.set_grade(&kick, 7);
+    r.set_grade(&g, 7);
+    r.compose((CW as u32, CH as u32), &[], 1.0);
+    let pass = r.read_linear().unwrap();
+    let off = fused
+        .iter()
+        .zip(&pass)
+        .filter(|(a, b)| (*a - *b).abs() > a.abs().max(b.abs()) / 1024.0)
+        .count();
+    assert_eq!(off, 0);
+    assert_ne!(fused, linear_of(&mut r, &look("teal-and-ember", 1.0, 0.7)));
 }

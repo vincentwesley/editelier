@@ -717,6 +717,23 @@ fn plan(id: &str) -> Option<(Vec<Act>, &'static str)> {
             vec![core(&["test", "-p", "editelier-core", "--lib", "cube::"])],
             "partial: CPU parser + tetrahedral reference, malformed corpus, 10k-mutation mini fuzz; no GPU sampling or cargo-fuzz run yet",
         ),
+        "A-COL-07" => (
+            vec![
+                gpu("neutral_wheels_and_curves_are_bit_identical"),
+                gpu("log_offset_equals_a_linear_multiply"),
+                gpu("wheel_puck_keeps_rec709_luma"),
+                gpu("fused_wheels_and_curves_match_the_grade_pass"),
+            ],
+            "partial: synthetic chart",
+        ),
+        "A-COL-08" => (
+            vec![
+                core(&["test", "-p", "editelier-core", "--lib", "curve::"]),
+                gpu("tone_curve_matches_cpu_and_stays_monotone"),
+                gpu("look_golden_frames"),
+            ],
+            "partial: synthetic charts; bands -> hue curves via the A-COL-02 goldens",
+        ),
         "A-PERF-01" => (
             vec![Measure60],
             "partial: 60 s, uploaded fps >= 29.5; no PresentMon drop count or render p95",
@@ -1364,5 +1381,6 @@ mod tests {
         assert_eq!(m2.len(), 45);
         assert!(m2.starts_with(&ids) && m2.ends_with(&["A-COL-05".to_string()]));
         assert!((1..=5).all(|i| plan(&format!("A-COL-{i:02}")).is_some()));
+        assert!(plan("A-COL-07").is_some() && plan("A-COL-08").is_some());
     }
 }
