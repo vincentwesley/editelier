@@ -32,15 +32,14 @@ Goal: anyone can easily make really good cinematic colour on video **and photos*
 - **Distribution:** the Store needs the owner's Partner Center steps (NEEDS-VIN 4–5); until then testers face SmartScreen on unsigned builds.
 - **Cost/limits:** Opus usage limits and 16 GB RAM are the bottleneck. Run at most 2 builders, give each a whole step, skip duplicate verification, and run e2e per spec file.
 
-## In flight (2026-11-30 afternoon; usage limit hit, resets 14:30 SGT)
-- Merged on main since v0.3.0 (unpushed): looks retuned on real CC BY footage (`cargo xtask fetch-media --real`, research 09), fused graded export (non-film looks ≈ 1.0–1.26× neutral), HLG/PQ/Apple Log proxies keep source colour, D27 (M4 photo stack).
-- Builder `drt-white` (worktree under `.claude/worktrees/`, target `target`): A-COL-05 regression (Sunlit Film 100 % p95 4.4–7.2 ms after the retune, budget 5) + hue-preserving highlight path-to-white in `drt()` (sunlit HDR neon at 150 %). Resume with SendMessage, or re-dispatch from its branch.
-- Builder `m4-photos-core` (worktree, target `target-m4`): M4 wave 1 backend (still import image/WIC/EXIF/ICC, stills as clips + crop/straighten/pan-zoom, still export, A-IMPORT-04). Stopped by the usage limit; resume it.
-- After both: merge, security review (file input + new IPC), M4 wave 2 (UI, carousel mode, A-QUAL-08, A-UI-08), then push.
+## In flight (2026-11-30 evening)
+- **Released v0.3.1** (colour pass: looks tuned on real CC BY footage, highlight path to white, fused graded export, HDR proxies keep colour, canonical cache asset scope). Site re-shot from real footage (people-free Chimera frames, credited) and live.
+- **M4 wave 1 merged on main (unpushed):** still import (`image`, WIC, EXIF, ICC), framing (crop/aspect/straighten/pan-zoom) via `framing.set`, `export_still`, format v4, A-IMPORT-04. Security review clean (low: `write_atomic`'s `<stem>.part` temp can clobber a same-named `.part` file; `framing` not re-validated on project load).
+- **Builder `m4-photos-ui`** (worktree): M4 wave 2 = photo UI, crop overlay, save photo, carousel mode + panorama split, A-QUAL-08, A-UI-08, `--milestone m4`. Then: security review, M4 exit (accept `--milestone m4` in groups, UI specs per file), bump 0.4.0, push, tag, pre-release, site text.
 
 ## Next (in order)
-1. **Colour-quality pass** (see Direction check; footage + photo stack research in `docs/research/08-footage-and-photos.md`): fetch CC BY segments (Tears of Steel PNG frames, Netflix Open Content from Netflix's own S3 only, EBU HLG), tune the 12 looks on contact sheets, fuse non-film looks into the input pass (graded export speed), fix HLG/PQ proxies, re-shoot site screenshots from real footage, redeploy.
-2. M4 photos (stack in research 08: `image`, WIC for HEIC/RAW, kamadak-exif, moxcms), decisions D27+.
+1. Finish M4 (see In flight).
+2. Colour follow-ups: Warm Close-up / Faded Memory / Natural sit close together on skin; A-COL-05 p95 near budget when the laptop is hot; HLG proxy SSIM headroom 0.0006.
 3. M5 pro colour (wheels, curves, LUT import A-COL-06, scopes).
 4. Dependabot PRs (windows-core 0.100 major fails CI: leave; wdio 10.2 + ui minor/patch: verify locally, merge).
 5. M3 leftovers: track lock isn't saved (no core field); sliders commit on release; A-CUT-08 has no full multi-track framemd5; A-CUT-09 per-onset ≤ 15 ms (atempo window).
