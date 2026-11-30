@@ -55,6 +55,8 @@ Method: per timeline frame, the debug command `render_frame_hash --stage decoded
 | A-CUT-09 (M3) | Speed change (rational rate r) | clip frame k shows source floor(k·r); audio sample count ±1; A/V offset ≤ 1 ms over 60 s; pitch within ±1 % |
 | A-CUT-07 | Seek accuracy: 20 random seeks per fixture (CFR, VFR, B-frames, edit list, HEVC 10-bit, HLG) | returned PTS = `ffprobe -show_frames` PTS for 100% of seeks |
 
+A-CUT-09 notes (keep-pitch residual, 2026-11-29): varispeed meets ≤ 1 ms on every pulse. Keep-pitch uses FFmpeg's `atempo` (WSOLA, fixed 2048-sample window at 48 kHz), which places each onset with a per-fragment jitter of about a quarter window, so ≤ 1 ms per onset is not reachable with it. Uncompensated, onsets landed 8–30 ms early (a steady drift, worst when slowing down and after digital silence). `ffmpeg::atempo` now dithers at −140 dBFS, warms up on 0.25 s of silence and trims a fitted offset (`atempo_offset`), so on the 60 s pulse test the **mean** offset is ≤ 1 ms (measured −0.3 ms at 1.5x, +0.1 ms at 0.75x) and each onset is within ±15 ms (about −9…+13 ms); the test asserts mean ≤ 1 ms and every onset ≤ 15 ms. Steady content (noise) can sit ~10 ms off, audio-late more often than early. That is well inside the lip-sync detectability window (audio early > 45 ms / late > 125 ms, ITU-R BT.1359). Closer needs a smaller window (e.g. telling atempo the audio is 24 kHz halves every error, at a cost in bass quality) or another stretcher.
+
 ## A-QUAL: output quality and conformance
 
 | Id | Check | Pass |

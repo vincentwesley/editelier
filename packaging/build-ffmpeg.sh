@@ -22,8 +22,8 @@ JOBS="${JOBS:-$(nproc)}"
 
 repo="$(cd "$(dirname "$0")/.." && pwd)"
 self="$repo/packaging/build-ffmpeg.sh"
-out="$repo/third_party/ffmpeg-lgpl"
-src_out="$repo/third_party/ffmpeg-lgpl-src"
+out="${OUT:-$repo/third_party/ffmpeg-lgpl}"     # OUT/SRC_OUT: build elsewhere, then swap in
+src_out="${SRC_OUT:-$repo/third_party/ffmpeg-lgpl-src}"
 work="${WORK:-$HOME/editelier-ffmpeg}"   # Linux filesystem: building on /mnt/c is slow
 host=x86_64-w64-mingw32
 cc="$host-gcc-win32"                     # win32 thread model: no libwinpthread DLL
@@ -100,7 +100,7 @@ CONFIGURE=(
   --enable-w32threads --enable-zlib --enable-libdav1d --enable-libsvtav1 --enable-libopus
   --enable-protocol=file,pipe
   --enable-demuxer=mov,matroska,wav,w64,ogg,flac,mp3,aac,mpegts,avi,image2,png_pipe,jpeg_pipe,rawvideo,pcm_f32le,pcm_s16le
-  --enable-muxer=mov,mp4,matroska,webm,wav,ogg,opus,flac,rawvideo,f32le,s16le,null,image2,framemd5
+  --enable-muxer=mov,mp4,matroska,webm,wav,ogg,opus,flac,rawvideo,pcm_f32le,pcm_s16le,null,image2,framemd5
   --enable-decoder=libdav1d,ffv1,vp8,vp9,theora,opus,vorbis,flac,mp3,mp3float,png,mjpeg,rawvideo,'pcm_*'
   --enable-encoder=ffv1,opus,libopus,libsvtav1,flac,png,rawvideo,wrapped_avframe,'pcm_*'
   --enable-parser=av1,vp8,vp9,opus,vorbis,flac,mpegaudio,png,mjpeg

@@ -855,80 +855,91 @@ mod tests {
 
     #[test]
     fn speed_keeps_av_sync_over_60s_at_1_5x() {
-        // 90 s source with a 10 ms 1 kHz sync pulse every 1.5 s; at 3/2 the pulses start on
-        // each timeline second.
-        let mut src = vec![0f32; 48_000 * 90 * 2];
-        for m in 0..60 {
-            for i in 0..480 {
-                let x = 0.5 * (i as f32 * 1000.0 * std::f32::consts::TAU / 48_000.0).sin();
-                src[(m * 72_000 + i) * 2] = x;
-                src[(m * 72_000 + i) * 2 + 1] = x;
-            }
-        }
-        let file = pcm_file("pulses", &src);
-        drop(src);
-        let mut s = session();
-        let id = media(&mut s, MediaKind::Video, 90);
-        let c = ok(
-            &mut s,
-            Command::InsertClip {
-                media: id,
-                source_in: Tick::ZERO,
-                source_out: Tick(90 * SEC),
-                index: None,
-            },
-        )
-        .unwrap();
+        // At num/den (1.5x and 0.75x): a 90 s source with a 10 ms 1 kHz sync pulse every
+        // num/den s, so the pulses start on each timeline second.
         let tools = editelier_media::Tools::locate().ok();
-        for keep_pitch in [false, true] {
-            ok(
-                &mut s,
-                Command::SetSpeed {
-                    id: c,
-                    num: 3,
-                    den: 2,
-                    keep_pitch,
-                },
-            );
-            let p = s.project();
-            assert_eq!(p.duration(), Tick(60 * SEC));
-            let mut e = entry(AudioPcm::open(&file).unwrap());
-            let mut variants = vec![("fallback", e.clone())];
-            if keep_pitch && tools.is_none() {
-                eprintln!("SKIP keep-pitch: no FFmpeg helper");
-            } else {
-                let dst = file.with_extension(format!("x3-2{keep_pitch}.pcm"));
-                let t = tools
-                    .clone()
-                    .unwrap_or_else(|| editelier_media::Tools::in_dir(std::path::Path::new(".")));
-                editelier_media::speed_pcm(&t, &file, &dst, (3, 2), keep_pitch).unwrap();
-                let v = AudioPcm::open(&dst).unwrap();
-                assert!((v.frames - 48_000 * 60).abs() <= 1, "{}", v.frames);
-                e.speeds.insert((3, 2, keep_pitch), Arc::new(v));
-                variants.push(("rendered", e));
-            }
-            for (what, e) in variants {
-                if what == "fallback" && keep_pitch {
-                    continue; // the fallback is varispeed only
+        for (num, den) in [(3u32, 2u32), (3, 4)] {
+            let (n, d) = (i64::from(num), i64::from(den));
+            let mut src = vec![0f32; 48_000 * 90 * 2];
+            for m in 0..60 {
+                let at = (m * 48_000 * n / d) as usize;
+                for i in 0..480 {
+                    let x = 0.5 * (i as f32 * 1000.0 * std::f32::consts::TAU / 48_000.0).sin();
+                    src[(at + i) * 2] = x;
+                    src[(at + i) * 2 + 1] = x;
                 }
-                let lib = HashMap::from([(id, Arc::new(e))]);
-                let mut out = vec![0f32; 48_000 * 60 * 2];
-                mix(p, &lib, 0, &mut out);
-                // A-CUT-09: <= 1 ms for varispeed. WSOLA (atempo) places each pulse with a
-                // fragment's jitter (measured 8..15 ms early), so keep-pitch gets 20 ms.
-                let tol = if keep_pitch { 960 } else { 48 };
-                for m in [0i64, 1, 2, 57, 58, 59] {
-                    let k = m * 48_000;
-                    let got = onset_near(&out, k);
-                    assert!(
-                        got.is_some_and(|g| (g - k).abs() <= tol),
-                        "{what} keep_pitch={keep_pitch}: pulse {m} at {got:?}, want {k}"
-                    );
-                    // The picture shows the click's source frame at the same timeline time.
-                    let v = p.layers_at(Tick(m * SEC));
-                    assert!(
-                        matches!(v[0], Layer::Video { source_time, .. } if source_time == Tick(m * 3 * SEC / 2))
-                    );
+            }
+            let file = pcm_file(&format!("pulses{num}-{den}"), &src);
+            drop(src);
+            let mut s = session();
+            let id = media(&mut s, MediaKind::Video, 90);
+            let c = ok(
+                &mut s,
+                Command::InsertClip {
+                    media: id,
+                    source_in: Tick::ZERO,
+                    source_out: Tick(60 * SEC * n / d),
+                    index: None,
+                },
+            )
+            .unwrap();
+            for keep_pitch in [false, true] {
+                ok(
+                    &mut s,
+                    Command::SetSpeed {
+                        id: c,
+                        num,
+                        den,
+                        keep_pitch,
+                    },
+                );
+                let p = s.project();
+                assert_eq!(p.duration(), Tick(60 * SEC));
+                let mut e = entry(AudioPcm::open(&file).unwrap());
+                let mut variants = vec![("fallback", e.clone())];
+                if keep_pitch && tools.is_none() {
+                    eprintln!("SKIP keep-pitch: no FFmpeg helper");
+                } else {
+                    let dst = file.with_extension(format!("x{num}-{den}{keep_pitch}.pcm"));
+                    let t = tools.clone().unwrap_or_else(|| {
+                        editelier_media::Tools::in_dir(std::path::Path::new("."))
+                    });
+                    editelier_media::speed_pcm(&t, &file, &dst, (num, den), keep_pitch).unwrap();
+                    let v = AudioPcm::open(&dst).unwrap();
+                    let want = 48_000 * 90 * d / n;
+                    assert!((v.frames - want).abs() <= 1, "{}", v.frames);
+                    e.speeds.insert((num, den, keep_pitch), Arc::new(v));
+                    variants.push(("rendered", e));
+                }
+                for (what, e) in variants {
+                    if what == "fallback" && keep_pitch {
+                        continue; // the fallback is varispeed only
+                    }
+                    let lib = HashMap::from([(id, Arc::new(e))]);
+                    let mut out = vec![0f32; 48_000 * 60 * 2];
+                    mix(p, &lib, 0, &mut out);
+                    // A-CUT-09: every pulse <= 1 ms for varispeed. Keep-pitch (atempo, WSOLA)
+                    // is compensated to <= 1 ms on average over the 60 s; each onset keeps
+                    // WSOLA's own jitter of about a quarter window (see ACCEPTANCE.md).
+                    let tol = if keep_pitch { 720 } else { 48 };
+                    let mut sum = 0;
+                    for m in 0..60i64 {
+                        let k = m * 48_000;
+                        let got = onset_near(&out, k);
+                        assert!(
+                            got.is_some_and(|g| (g - k).abs() <= tol),
+                            "{what} {num}/{den} keep_pitch={keep_pitch}: pulse {m} at {got:?}, want {k}"
+                        );
+                        sum += got.unwrap() - k;
+                        // The picture shows the click's source frame, floor(k r), at the same time.
+                        let v = p.layers_at(Tick(m * SEC));
+                        assert!(
+                            matches!(v[0], Layer::Video { source_time, .. } if source_time == Tick(m * 30 * n / d * (SEC / 30)))
+                        );
+                    }
+                    let mean = sum as f64 / 60.0;
+                    eprintln!("{what} {num}/{den} keep_pitch={keep_pitch}: mean {mean} samples");
+                    assert!(mean.abs() <= 48.0, "{what} {num}/{den}: mean offset {mean}");
                 }
             }
         }
