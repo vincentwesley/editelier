@@ -1,0 +1,24 @@
+[package]
+name = "editelier-fuzz"
+version = "0.0.0"
+edition = "2024"
+license = "MIT"
+publish = false
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+libfuzzer-sys = "0.4"
+editelier-core = { path = "../crates/editelier-core" }
+
+# Own workspace: kept out of the main one so `cargo build --workspace` never needs nightly.
+[workspace]
+members = ["."]
+
+[[bin]]
+name = "cube"
+path = "fuzz_targets/cube.rs"
+test = false
+doc = false
+bench = false

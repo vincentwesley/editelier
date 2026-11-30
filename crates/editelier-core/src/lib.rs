@@ -4,6 +4,7 @@
 mod anim;
 mod command;
 mod curve;
+mod cube;
 mod file;
 mod framing;
 mod grade;
@@ -14,6 +15,7 @@ pub use anim::*;
 pub use command::{Command, Edge, NewItem};
 pub use craft_time::{FrameRate, TICKS_PER_SECOND, Tick, TimeRange};
 pub use curve::*;
+pub use cube::{CUBE_MAX_BYTES, CubeError, CubeLut, Lut1d, Lut3d, parse_cube};
 pub use file::{FORMAT_VERSION, from_json, to_json};
 pub use framing::*;
 pub use grade::*;
