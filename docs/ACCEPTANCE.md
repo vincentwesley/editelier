@@ -85,6 +85,7 @@ A-CUT-09 notes (keep-pitch, 2026-11-30): varispeed meets ≤ 1 ms on every pulse
 | A-QUAL-06 | Loudness normalise (oracle: ffmpeg `ebur128=peak=true`) | Social: −14 ± 0.5 LUFS, TP ≤ −1.0 dBTP; Broadcast (M3): −23 ± 0.5 LUFS, TP ≤ −1.0 dBTP |
 | A-QUAL-07 | Export conformance per preset (ffprobe JSON) | resolution/fps/codec/profile per preset file; zero-based PTS; no `elst`; `moov` before `mdat`; closed GOP; AAC-LC 48 kHz stereo; `color_primaries/transfer/space = bt709`, `color_range = tv` |
 | A-QUAL-08 (M4, D27) | Carousel slice exactness: one wide picture split into N consecutive 4:5 slides (1080×1350) | concatenating the slides side by side reproduces the source panorama region pixel-exactly before encoding, and again after lossless PNG encode + decode (N = 2, 3, 5); no gaps or overlaps for any width multiple; region = largest centred 4N:5 rect. Runner: media `carousel::` unit tests + app `carousel_export_numbers_slides_and_never_overwrites` (GPU, skips itself without one) |
+| A-QUAL-10 (M5, D28) | Scopes accuracy: GPU waveform (luma), RGB parade, histogram (R, G, B, Y) and Rec.709 vectorscope vs the vendored `filmcraft-scopes` CPU reference on the same nearest-sample 480 × 270 grid (1080p and an odd 1000 × 700 noise frame with flat patches); neutral grey ramp; pure red | totals equal; every waveform/parade/histogram cell within ±1 count, raw or normalised to 0..255 by the CPU max; every vectorscope point within ±1 px of a CPU point; the ramp's luma waveform is one cell per column on row = code value (a straight diagonal) and all at the vectorscope centre; 100 % red lands inside the red target box (±`TARGET_BOX`). Runner: render `--test scopes` `scopes_match_cpu_reference`, `scopes_grey_ramp_waveform_is_a_diagonal`, `scopes_pure_red_lands_in_the_red_target_box` (GPU, SKIP flagged) |
 
 ## A-PERF: budgets (reference laptop)
 
@@ -99,6 +100,7 @@ Measured by the headless bench (`cargo xtask accept` drives playback offscreen v
 | A-PERF-05 | Cold start to interactive Welcome | < 2 s |
 | A-PERF-06 | Import probe per file (corpus mean) | < 300 ms/file; first thumbnail visible < 1 s |
 | A-PERF-10 (M3) | 2 video layers + dissolve, 1080p30 playback 60 s | ≥ 29.5 fps, no drops |
+| A-PERF-11 (M5, D28) | Scopes compute (clear + accumulate all four + histogram max) on a 1080p frame decimated to 480 × 270, GPU timestamps, 50 timed updates, `--release` | ≤ 1 ms p95 on Iris Xe (runner: render `--test scopes` `scopes_cost_480x270`; any SKIP = fail; draw passes not timed) |
 | A-PERF-07 | Scrub to frame | ≤ 100 ms within keyframe interval / ≤ 250 ms long GOP (originals), p95 |
 
 ## A-UI: flows (WebdriverIO + automation channel)

@@ -83,3 +83,7 @@ jobs:
           --skip half_float_stills_enter_the_grade_path
           --skip photo_crop_straighten_golden
           --skip carousel_export_numbers_slides_and_never_overwrites
+          --skip scopes_match_cpu_reference
+          --skip scopes_grey_ramp_waveform_is_a_diagonal
+          --skip scopes_pure_red_lands_in_the_red_target_box
+          --skip scopes_cost_480x270

@@ -25,6 +25,7 @@ Vendored Rust source (`crates/vendor/`), each with its licence file and a `PROVE
 | Crate | Author | Source | Licence | Files |
 |---|---|---|---|---|
 | craft-time (Tick, TimeRange, FrameRate subset) | ArtCraft Team and the craft-libs contributors | https://github.com/storytold/craft-libs/tree/a4db799563c9ccd7217e1731ec34c58f6ba57248/crates/time | MIT (dual MIT OR Apache-2.0 upstream; taken under MIT, `LICENSE-MIT`) | `crates/vendor/craft-time/src/lib.rs` |
+| filmcraft-scopes (waveform, parade, histogram, YUV vectorscope subset; test-only CPU reference, not in the app) | ArtCraft Team and the FilmCraft contributors | https://github.com/storytold/filmcraft/tree/2d1d1b6920cf14c166e1b2bc73ba8208def150c9/crates/scopes | MIT (dual MIT OR Apache-2.0 upstream; taken under MIT, `LICENSE-MIT`) | `crates/vendor/filmcraft-scopes/src/lib.rs` |
 
 Commissioned artwork and the credits character are **all rights reserved, not MIT**: see `NOTICE.md`.
 

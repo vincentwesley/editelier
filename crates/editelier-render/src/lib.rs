@@ -17,6 +17,7 @@ mod grade;
 mod interop;
 mod orient;
 mod quality;
+pub mod scopes;
 mod text;
 
 pub use auto::auto_fix;
@@ -25,6 +26,7 @@ pub use grade::BeforeAfter;
 pub use interop::{GpuImage, Interop, Nv12Frame};
 pub use orient::Orient;
 pub use quality::ssim;
+pub use scopes::{ScopeKind, Scopes};
 pub use text::Fonts;
 
 use editelier_core::{
@@ -726,6 +728,11 @@ impl Renderer {
                 });
         }
         self.timer.is_some()
+    }
+
+    /// The composed canvas (display-linear f16), e.g. the input of [`Scopes::update`].
+    pub fn canvas_view(&self) -> Option<wgpu::TextureView> {
+        self.canvas.as_ref().map(Self::view)
     }
 
     pub fn gpu(&self) -> &Gpu {

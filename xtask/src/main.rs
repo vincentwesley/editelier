@@ -717,6 +717,18 @@ fn plan(id: &str) -> Option<(Vec<Act>, &'static str)> {
             vec![core(&["test", "-p", "editelier-core", "--lib", "cube::"])],
             "partial: CPU parser + tetrahedral reference, malformed corpus, 10k-mutation mini fuzz; no GPU sampling or cargo-fuzz run yet",
         ),
+        "A-QUAL-10" => (
+            vec![
+                gpu("scopes_match_cpu_reference"),
+                gpu("scopes_grey_ramp_waveform_is_a_diagonal"),
+                gpu("scopes_pure_red_lands_in_the_red_target_box"),
+            ],
+            "full on synthetic frames: GPU vs vendored filmcraft-scopes (+-1 count / +-1 px), grey ramp, pure red",
+        ),
+        "A-PERF-11" => (
+            vec![GpuTest("scopes_cost_480x270", true)],
+            "partial: synthetic 1080p frame, compute pass only (draws untimed), p95 <= 1 ms",
+        ),
         "A-PERF-01" => (
             vec![Measure60],
             "partial: 60 s, uploaded fps >= 29.5; no PresentMon drop count or render p95",
@@ -1096,6 +1108,29 @@ fn verdict(id: &str, a: Act, log: &str) -> R {
                 Err(format!("grade p95 {p95:.2} ms > 5 ms"))
             }
         }
+        Act::GpuTest(..) if id == "A-PERF-11" => {
+            // As A-COL-05: a SKIP means nothing was measured.
+            if let Some(s) = skipped(log) {
+                return Err(format!("no GPU/timestamps ({s})"));
+            }
+            if log.contains(CMD_FAILED) {
+                return Err("the test failed (see log)".into());
+            }
+            let line = log
+                .lines()
+                .find(|l| l.contains("A-PERF-11 scopes GPU time"))
+                .ok_or("no A-PERF-11 timing line in the test output")?;
+            let p95 = num(line
+                .rsplit("p50/p95 ms: ")
+                .next()
+                .and_then(|r| r.split('/').nth(1)))
+            .ok_or(format!("unreadable: {line}"))?;
+            if p95 <= 1.0 {
+                Ok(())
+            } else {
+                Err(format!("scopes p95 {p95:.3} ms > 1 ms"))
+            }
+        }
         Act::GpuTest(..) if log.contains(CMD_FAILED) => Err("the test failed (see log)".into()),
         Act::E2e => {
             let tagged = |mark: &str| {
@@ -1156,7 +1191,13 @@ fn act(a: Act) -> R<String> {
             if release {
                 c.arg("--release");
             }
-            let tail = ["--test", "render", filter, "--", "--nocapture"];
+            // `scopes_*` tests live in their own target (tests/scopes.rs).
+            let target = if filter.starts_with("scopes_") {
+                "scopes"
+            } else {
+                "render"
+            };
+            let tail = ["--test", target, filter, "--", "--nocapture"];
             return capture(c.args(["-p", "editelier-render"]).args(tail));
         }
         Act::Cargo(args) => run(cargo().args(args)),
@@ -1350,6 +1391,11 @@ mod tests {
         let warp = format!("{t}SKIP budget: not an Intel/AMD/NVIDIA GPU\n");
         assert!(verdict("A-COL-05", g, &warp).is_err());
         assert!(verdict("A-COL-02", g, "SKIP: no adapter\n").is_ok());
+        let s =
+            "A-PERF-11 scopes GPU time 480x270 on Iris (IntegratedGpu), p50/p95 ms: 0.410/0.620\n";
+        assert!(verdict("A-PERF-11", g, s).is_ok());
+        assert!(verdict("A-PERF-11", g, &s.replace("0.620", "1.250")).is_err());
+        assert!(verdict("A-PERF-11", g, "SKIP: no GPU timestamp queries\n").is_err());
         let failed = format!("ok\n{CMD_FAILED} (exit 101)\n");
         assert!(verdict("A-COL-02", g, &failed).is_err());
         assert_eq!(skipped("x\n  SKIP: no adapter\n"), Some("SKIP: no adapter"));
