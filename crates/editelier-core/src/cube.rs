@@ -10,6 +10,7 @@ pub const CUBE_MAX_BYTES: usize = 64 * 1024 * 1024;
 const MAX_LINE: usize = 1024;
 const MAX_1D: usize = 65536;
 const MAX_3D: usize = 129;
+const MAX_TITLE: usize = 256;
 const MAX_ABS: f32 = 1e4;
 
 /// A 1D table: `size` RGB entries spanning `min..max` per channel.
@@ -42,20 +43,52 @@ pub struct CubeLut {
 /// Why a `.cube` file was refused. `Display` is safe to show users.
 #[derive(Clone, Debug, PartialEq)]
 pub enum CubeError {
-    TooLarge { bytes: usize },
+    TooLarge {
+        bytes: usize,
+    },
     NotUtf8,
-    LineTooLong { line: usize },
-    BadSize { line: usize, keyword: &'static str },
-    BadKeyword { line: usize, keyword: &'static str },
-    Duplicate { line: usize, keyword: &'static str },
-    Conflict { line: usize, why: &'static str },
-    DataBeforeSize { line: usize },
-    KeywordAfterData { line: usize },
-    BadRow { line: usize },
-    BadValue { line: usize },
+    LineTooLong {
+        line: usize,
+    },
+    TitleTooLong {
+        line: usize,
+    },
+    BadSize {
+        line: usize,
+        keyword: &'static str,
+    },
+    BadKeyword {
+        line: usize,
+        keyword: &'static str,
+    },
+    Duplicate {
+        line: usize,
+        keyword: &'static str,
+    },
+    Conflict {
+        line: usize,
+        why: &'static str,
+    },
+    DataBeforeSize {
+        line: usize,
+    },
+    KeywordAfterData {
+        line: usize,
+    },
+    BadRow {
+        line: usize,
+    },
+    BadValue {
+        line: usize,
+    },
     BadDomain,
     NoTable,
-    WrongCount { found: usize, n1: usize, n3: usize, expected: usize },
+    WrongCount {
+        found: usize,
+        n1: usize,
+        n3: usize,
+        expected: usize,
+    },
 }
 
 /// `35937` -> `35,937`.
@@ -63,7 +96,7 @@ fn group(n: usize) -> String {
     let s = n.to_string();
     let mut out = String::new();
     for (i, c) in s.chars().enumerate() {
-        if i > 0 && (s.len() - i) % 3 == 0 {
+        if i > 0 && (s.len() - i).is_multiple_of(3) {
             out.push(',');
         }
         out.push(c);
@@ -81,37 +114,76 @@ impl fmt::Display for CubeError {
                 bytes.div_ceil(1024 * 1024)
             ),
             NotUtf8 => f.write_str("This LUT isn't a text .cube file (it isn't valid UTF-8 text)."),
-            LineTooLong { line } => write!(f, "Line {line} of this LUT is longer than 1,024 characters."),
+            LineTooLong { line } => write!(
+                f,
+                "Line {line} of this LUT is longer than 1,024 characters."
+            ),
+            TitleTooLong { line } => {
+                write!(
+                    f,
+                    "Line {line}: the LUT's TITLE is longer than 256 characters."
+                )
+            }
             BadSize { line, keyword } => {
-                let range = if *keyword == "LUT_1D_SIZE" { "2 to 65,536" } else { "2 to 129" };
-                write!(f, "Line {line}: {keyword} must be a whole number from {range}.")
+                let range = if *keyword == "LUT_1D_SIZE" {
+                    "2 to 65,536"
+                } else {
+                    "2 to 129"
+                };
+                write!(
+                    f,
+                    "Line {line}: {keyword} must be a whole number from {range}."
+                )
             }
             BadKeyword { line, keyword } => {
                 write!(f, "Line {line}: {keyword} has missing or invalid numbers.")
             }
-            Duplicate { line, keyword } => write!(f, "Line {line}: {keyword} appears more than once."),
+            Duplicate { line, keyword } => {
+                write!(f, "Line {line}: {keyword} appears more than once.")
+            }
             Conflict { line, why } => write!(f, "Line {line}: {why}"),
             DataBeforeSize { line } => write!(
                 f,
                 "Line {line}: LUT values start before LUT_1D_SIZE or LUT_3D_SIZE says how many there are."
             ),
             KeywordAfterData { line } => {
-                write!(f, "Line {line}: a header keyword appears after the LUT values started.")
+                write!(
+                    f,
+                    "Line {line}: a header keyword appears after the LUT values started."
+                )
             }
             BadRow { line } => write!(f, "Line {line}: expected three numbers (red, green, blue)."),
             BadValue { line } => write!(
                 f,
                 "Line {line}: a value is not a finite number between -10,000 and 10,000."
             ),
-            BadDomain => f.write_str("This LUT's input range has a minimum that isn't below its maximum."),
-            NoTable => f.write_str("This file has no LUT_1D_SIZE or LUT_3D_SIZE, so it isn't a .cube LUT."),
-            WrongCount { found, n1, n3, expected } => {
-                write!(f, "This LUT has {} entries but its header says ", group(*found))?;
+            BadDomain => {
+                f.write_str("This LUT's input range has a minimum that isn't below its maximum.")
+            }
+            NoTable => {
+                f.write_str("This file has no LUT_1D_SIZE or LUT_3D_SIZE, so it isn't a .cube LUT.")
+            }
+            WrongCount {
+                found,
+                n1,
+                n3,
+                expected,
+            } => {
+                write!(
+                    f,
+                    "This LUT has {} entries but its header says ",
+                    group(*found)
+                )?;
                 let cube = format!("{n3}×{n3}×{n3}");
                 match (*n1, *n3) {
                     (0, _) => write!(f, "{cube} = {}.", group(*expected)),
                     (_, 0) => write!(f, "{}.", group(*expected)),
-                    _ => write!(f, "{} (shaper) + {cube} = {}.", group(*n1), group(*expected)),
+                    _ => write!(
+                        f,
+                        "{} (shaper) + {cube} = {}.",
+                        group(*n1),
+                        group(*expected)
+                    ),
                 }
             }
         }
@@ -127,10 +199,6 @@ fn locate(v: f32, min: f32, max: f32, n: usize) -> (usize, f32) {
     let t = if t.is_nan() { 0.0 } else { t };
     let i = (t as usize).min(n - 2);
     (i, t - i as f32)
-}
-
-fn lerp(a: [f32; 3], b: [f32; 3], t: f32) -> [f32; 3] {
-    [0, 1, 2].map(|c| a[c] + (b[c] - a[c]) * t)
 }
 
 impl Lut1d {
@@ -168,7 +236,10 @@ impl Lut3d {
     }
     fn at(&self, r: usize, g: usize, b: usize) -> [f32; 3] {
         let n = self.size;
-        self.data.get(r + g * n + b * n * n).copied().unwrap_or([0.0; 3])
+        self.data
+            .get(r + g * n + b * n * n)
+            .copied()
+            .unwrap_or([0.0; 3])
     }
     /// Tetrahedral interpolation (exact on linear tables); inputs outside the domain clamp.
     pub fn apply(&self, rgb: [f32; 3]) -> [f32; 3] {
@@ -290,7 +361,9 @@ pub fn parse_cube(bytes: &[u8]) -> Result<CubeLut, CubeError> {
             continue;
         }
         let toks: Vec<&str> = body.split_ascii_whitespace().collect();
-        let Some((&key, rest)) = toks.split_first() else { continue };
+        let Some((&key, rest)) = toks.split_first() else {
+            continue;
+        };
         let is_data = key.starts_with(|c: char| c.is_ascii_digit() || "+-.".contains(c))
             || key.eq_ignore_ascii_case("nan")
             || key.eq_ignore_ascii_case("inf");
@@ -306,7 +379,7 @@ pub fn parse_cube(bytes: &[u8]) -> Result<CubeLut, CubeError> {
                         why: "DOMAIN_MIN/MAX can't be mixed with LUT_*_INPUT_RANGE.",
                     });
                 }
-                if dmin.is_some() && n1.is_some() && n3.is_some() {
+                if (dmin.is_some() || dmax.is_some()) && n1.is_some() && n3.is_some() {
                     return Err(CubeError::Conflict {
                         line,
                         why: "a shaper + 3D LUT needs LUT_1D_INPUT_RANGE / LUT_3D_INPUT_RANGE, not DOMAIN_MIN/MAX.",
@@ -321,17 +394,25 @@ pub fn parse_cube(bytes: &[u8]) -> Result<CubeLut, CubeError> {
                 let cube = match n3 {
                     Some(n) => usize::checked_mul(n, n)
                         .and_then(|s| s.checked_mul(n))
-                        .ok_or(CubeError::BadSize { line, keyword: "LUT_3D_SIZE" })?,
+                        .ok_or(CubeError::BadSize {
+                            line,
+                            keyword: "LUT_3D_SIZE",
+                        })?,
                     None => 0,
                 };
                 expected = cube
                     .checked_add(n1.unwrap_or(0))
-                    .ok_or(CubeError::BadSize { line, keyword: "LUT_3D_SIZE" })?;
+                    .ok_or(CubeError::BadSize {
+                        line,
+                        keyword: "LUT_3D_SIZE",
+                    })?;
                 // Each row needs >= 6 bytes ("0 0 0\n"), so a short file can't force a big reservation.
                 data.reserve(expected.min(text.len() / 6 + 1));
                 first_data = Some(line);
             }
-            let [r, g, b] = toks[..] else { return Err(CubeError::BadRow { line }) };
+            let [r, g, b] = toks[..] else {
+                return Err(CubeError::BadRow { line });
+            };
             let rgb = [num(r, line)?, num(g, line)?, num(b, line)?];
             found += 1;
             if data.len() < expected {
@@ -344,16 +425,42 @@ pub fn parse_cube(bytes: &[u8]) -> Result<CubeLut, CubeError> {
         }
         match key {
             "TITLE" => {
-                let t = body["TITLE".len()..].trim();
-                let t = t.strip_prefix('"').and_then(|t| t.strip_suffix('"')).unwrap_or(t);
-                set(&mut title, t.to_string(), line, "TITLE")?;
+                let t = body.strip_prefix("TITLE").unwrap_or_default().trim();
+                let t = t
+                    .strip_prefix('"')
+                    .and_then(|t| t.strip_suffix('"'))
+                    .unwrap_or(t);
+                if t.chars().count() > MAX_TITLE {
+                    return Err(CubeError::TitleTooLong { line });
+                }
+                // Control characters never reach the UI.
+                let t = t.chars().filter(|c| !c.is_control()).collect();
+                set(&mut title, t, line, "TITLE")?;
             }
-            "LUT_1D_SIZE" => set(&mut n1, size(rest, line, "LUT_1D_SIZE", MAX_1D)?, line, key)
-                .map_err(|_| CubeError::Duplicate { line, keyword: "LUT_1D_SIZE" })?,
-            "LUT_3D_SIZE" => set(&mut n3, size(rest, line, "LUT_3D_SIZE", MAX_3D)?, line, key)
-                .map_err(|_| CubeError::Duplicate { line, keyword: "LUT_3D_SIZE" })?,
-            "DOMAIN_MIN" => set(&mut dmin, nums::<3>(rest, line, "DOMAIN_MIN")?, line, "DOMAIN_MIN")?,
-            "DOMAIN_MAX" => set(&mut dmax, nums::<3>(rest, line, "DOMAIN_MAX")?, line, "DOMAIN_MAX")?,
+            "LUT_1D_SIZE" => set(
+                &mut n1,
+                size(rest, line, "LUT_1D_SIZE", MAX_1D)?,
+                line,
+                "LUT_1D_SIZE",
+            )?,
+            "LUT_3D_SIZE" => set(
+                &mut n3,
+                size(rest, line, "LUT_3D_SIZE", MAX_3D)?,
+                line,
+                "LUT_3D_SIZE",
+            )?,
+            "DOMAIN_MIN" => set(
+                &mut dmin,
+                nums::<3>(rest, line, "DOMAIN_MIN")?,
+                line,
+                "DOMAIN_MIN",
+            )?,
+            "DOMAIN_MAX" => set(
+                &mut dmax,
+                nums::<3>(rest, line, "DOMAIN_MAX")?,
+                line,
+                "DOMAIN_MAX",
+            )?,
             "LUT_1D_INPUT_RANGE" => set(
                 &mut range1,
                 nums::<2>(rest, line, "LUT_1D_INPUT_RANGE")?,
@@ -374,13 +481,21 @@ pub fn parse_cube(bytes: &[u8]) -> Result<CubeLut, CubeError> {
 
     if first_data.is_none() {
         // Header only (or nothing): a declared size with zero rows is a count error.
-        let (Some(_), _) | (_, Some(_)) = (n1, n3) else { return Err(CubeError::NoTable) };
-        let cube = n3.map_or(0, |n| n * n * n);
-        expected = cube + n1.unwrap_or(0);
+        if n1.is_none() && n3.is_none() {
+            return Err(CubeError::NoTable);
+        }
+        // Sizes are already capped (129³ + 65536); saturating keeps this obviously overflow-free.
+        let cube = n3.map_or(0, |n| n.saturating_mul(n).saturating_mul(n));
+        expected = cube.saturating_add(n1.unwrap_or(0));
     }
     let (a, b) = (n1.unwrap_or(0), n3.unwrap_or(0));
     if found != expected {
-        return Err(CubeError::WrongCount { found, n1: a, n3: b, expected });
+        return Err(CubeError::WrongCount {
+            found,
+            n1: a,
+            n3: b,
+            expected,
+        });
     }
 
     let span = |r: Option<[f32; 2]>| r.map(|[lo, hi]| ([lo; 3], [hi; 3]));
@@ -392,11 +507,26 @@ pub fn parse_cube(bytes: &[u8]) -> Result<CubeLut, CubeError> {
             return Err(CubeError::BadDomain);
         }
     }
-    let mut d3 = data.split_off(a);
-    let t1 = (a > 0).then(|| Lut1d { min: min1, max: max1, data });
-    let t3 = (b > 0).then(|| Lut3d { size: b, min: min3, max: max3, data: std::mem::take(&mut d3) });
+    // found == expected == a + b³ here, so data.len() >= a and split_off can't panic.
+    let d3 = data.split_off(a.min(data.len()));
+    let t1 = (a > 0).then_some(Lut1d {
+        min: min1,
+        max: max1,
+        data,
+    });
+    let t3 = (b > 0).then_some(Lut3d {
+        size: b,
+        min: min3,
+        max: max3,
+        data: d3,
+    });
     let (shaper, lut1d) = if t3.is_some() { (t1, None) } else { (None, t1) };
-    Ok(CubeLut { title, shaper, lut3d: t3, lut1d })
+    Ok(CubeLut {
+        title,
+        shaper,
+        lut3d: t3,
+        lut1d,
+    })
 }
 
 #[cfg(test)]
@@ -428,7 +558,15 @@ mod tests {
 
     fn identity3(n: usize) -> Vec<[f32; 3]> {
         let s = (n - 1) as f32;
-        (0..n * n * n).map(|i| [(i % n) as f32 / s, (i / n % n) as f32 / s, (i / n / n) as f32 / s]).collect()
+        (0..n * n * n)
+            .map(|i| {
+                [
+                    (i % n) as f32 / s,
+                    (i / n % n) as f32 / s,
+                    (i / n / n) as f32 / s,
+                ]
+            })
+            .collect()
     }
 
     fn file3(n: usize, data: &[[f32; 3]], header: &str) -> String {
@@ -472,7 +610,9 @@ mod tests {
         let mut rng = Rng(42);
         for _ in 0..30 {
             let n = 2 + rng.below(8);
-            let data: Vec<[f32; 3]> = (0..n * n * n).map(|_| [rng.f(), rng.f() * 4.0 - 2.0, rng.f()]).collect();
+            let data: Vec<[f32; 3]> = (0..n * n * n)
+                .map(|_| [rng.f(), rng.f() * 4.0 - 2.0, rng.f()])
+                .collect();
             let lut = parse_cube(file3(n, &data, "").as_bytes()).unwrap();
             let t = lut.lut3d.as_ref().unwrap();
             assert_eq!(t.data(), &data[..]);
@@ -502,7 +642,10 @@ mod tests {
         let mut one = String::from("LUT_1D_SIZE 16\nDOMAIN_MAX 4 4 4\n");
         rows(&mut one, &shaper);
         let one = parse_cube(one.as_bytes()).unwrap().lut1d.unwrap();
-        let three = parse_cube(file3(5, &cube, "").as_bytes()).unwrap().lut3d.unwrap();
+        let three = parse_cube(file3(5, &cube, "").as_bytes())
+            .unwrap()
+            .lut3d
+            .unwrap();
         for _ in 0..500 {
             let x = [rng.f() * 4.0, rng.f() * 4.0, rng.f() * 4.0];
             assert_eq!(lut.apply(x), three.apply(one.apply(x)));
@@ -512,7 +655,9 @@ mod tests {
     #[test]
     fn adobe_and_resolve_dialects_agree() {
         let data = identity3(3);
-        let adobe = parse_cube(file3(3, &data, "DOMAIN_MIN -1 -1 -1\nDOMAIN_MAX 2 2 2\n").as_bytes()).unwrap();
+        let adobe =
+            parse_cube(file3(3, &data, "DOMAIN_MIN -1 -1 -1\nDOMAIN_MAX 2 2 2\n").as_bytes())
+                .unwrap();
         let resolve = parse_cube(file3(3, &data, "LUT_3D_INPUT_RANGE -1 2\n").as_bytes()).unwrap();
         assert_eq!(adobe, resolve);
         assert_eq!(adobe.lut3d.unwrap().domain(), ([-1.0; 3], [2.0; 3]));
@@ -531,37 +676,107 @@ mod tests {
         let mut missing = file3(33, &identity3(33), "");
         missing.truncate(missing.trim_end().rfind('\n').unwrap() + 1);
         let e = err(&missing);
-        assert_eq!(e.to_string(), "This LUT has 35,936 entries but its header says 33×33×33 = 35,937.");
-        assert!(matches!(err(&format!("{ok}0 0 0\n")), WrongCount { found: 9, .. }));
+        assert_eq!(
+            e.to_string(),
+            "This LUT has 35,936 entries but its header says 33×33×33 = 35,937."
+        );
+        assert!(matches!(
+            err(&format!("{ok}0 0 0\n")),
+            WrongCount { found: 9, .. }
+        ));
         assert!(matches!(err(&ok[..ok.len() - 3]), BadRow { .. }));
-        assert!(matches!(err("LUT_3D_SIZE 2\n"), WrongCount { found: 0, .. }));
+        assert!(matches!(
+            err("LUT_3D_SIZE 2\n"),
+            WrongCount { found: 0, .. }
+        ));
         // NaN / Inf / out of range values.
         for bad in ["nan", "NaN", "inf", "-inf", "1e5", "-10001", "1e39"] {
-            assert!(matches!(err(&ok.replacen("1 1 1", &format!("1 {bad} 1"), 1)), BadValue { .. }), "{bad}");
+            assert!(
+                matches!(
+                    err(&ok.replacen("1 1 1", &format!("1 {bad} 1"), 1)),
+                    BadValue { .. }
+                ),
+                "{bad}"
+            );
         }
-        assert!(matches!(err(&ok.replacen("1 1 1", "1 x 1", 1)), BadRow { .. }));
-        assert!(matches!(err(&ok.replacen("1 1 1", "1 1", 1)), BadRow { .. }));
-        // Out-of-domain / bad domain.
-        assert_eq!(err(&file3(2, &identity3(2), "DOMAIN_MIN 0 1 0\nDOMAIN_MAX 1 1 1\n")), BadDomain);
-        assert_eq!(err(&file3(2, &identity3(2), "LUT_3D_INPUT_RANGE 1 0\n")), BadDomain);
-        assert!(matches!(err(&file3(2, &identity3(2), "DOMAIN_MIN 0 0\n")), BadKeyword { .. }));
-        assert!(matches!(err(&file3(2, &identity3(2), "DOMAIN_MAX 1 inf 1\n")), BadKeyword { .. }));
-        // Header state machine.
-        assert!(matches!(err(&file3(2, &identity3(2), "LUT_3D_SIZE 2\n")), Duplicate { .. }));
-        assert!(matches!(err(&file3(2, &identity3(2), "TITLE \"x\"\n")), Duplicate { .. }));
-        assert!(matches!(err(&file3(2, &identity3(2), "DOMAIN_MAX 1 1 1\nDOMAIN_MAX 1 1 1\n")), Duplicate { .. }));
         assert!(matches!(
-            err(&file3(2, &identity3(2), "DOMAIN_MAX 2 2 2\nLUT_3D_INPUT_RANGE 0 2\n")),
+            err(&ok.replacen("1 1 1", "1 x 1", 1)),
+            BadRow { .. }
+        ));
+        assert!(matches!(
+            err(&ok.replacen("1 1 1", "1 1", 1)),
+            BadRow { .. }
+        ));
+        // Out-of-domain / bad domain.
+        assert_eq!(
+            err(&file3(
+                2,
+                &identity3(2),
+                "DOMAIN_MIN 0 1 0\nDOMAIN_MAX 1 1 1\n"
+            )),
+            BadDomain
+        );
+        assert_eq!(
+            err(&file3(2, &identity3(2), "LUT_3D_INPUT_RANGE 1 0\n")),
+            BadDomain
+        );
+        assert!(matches!(
+            err(&file3(2, &identity3(2), "DOMAIN_MIN 0 0\n")),
+            BadKeyword { .. }
+        ));
+        assert!(matches!(
+            err(&file3(2, &identity3(2), "DOMAIN_MAX 1 inf 1\n")),
+            BadKeyword { .. }
+        ));
+        // Header state machine.
+        assert!(matches!(
+            err(&file3(2, &identity3(2), "LUT_3D_SIZE 2\n")),
+            Duplicate { .. }
+        ));
+        assert!(matches!(
+            err(&file3(2, &identity3(2), "TITLE \"x\"\n")),
+            Duplicate { .. }
+        ));
+        assert!(matches!(
+            err(&file3(
+                2,
+                &identity3(2),
+                "DOMAIN_MAX 1 1 1\nDOMAIN_MAX 1 1 1\n"
+            )),
+            Duplicate { .. }
+        ));
+        assert!(matches!(
+            err(&file3(
+                2,
+                &identity3(2),
+                "DOMAIN_MAX 2 2 2\nLUT_3D_INPUT_RANGE 0 2\n"
+            )),
             Conflict { .. }
         ));
-        assert!(matches!(err(&file3(2, &identity3(2), "LUT_1D_INPUT_RANGE 0 2\n")), Conflict { .. }));
-        assert!(matches!(err("0 0 0\nLUT_3D_SIZE 2\n"), DataBeforeSize { line: 1 }));
-        assert!(matches!(err(&format!("{ok}LUT_1D_SIZE 2\n")), KeywordAfterData { .. }));
+        assert!(matches!(
+            err(&file3(2, &identity3(2), "LUT_1D_INPUT_RANGE 0 2\n")),
+            Conflict { .. }
+        ));
+        assert!(matches!(
+            err("0 0 0\nLUT_3D_SIZE 2\n"),
+            DataBeforeSize { line: 1 }
+        ));
+        assert!(matches!(
+            err(&format!("{ok}LUT_1D_SIZE 2\n")),
+            KeywordAfterData { .. }
+        ));
         assert_eq!(err("# just a comment\n"), NoTable);
         assert_eq!(err(""), NoTable);
         // Encoding, line length, file size.
         assert_eq!(parse_cube(b"LUT_3D_SIZE 2\n\xff\xfe 0 0\n"), Err(NotUtf8));
-        assert!(matches!(err(&format!("# {}\n{ok}", "x".repeat(1100))), LineTooLong { line: 1 }));
+        assert!(matches!(
+            err(&format!("# {}\n{ok}", "x".repeat(1100))),
+            LineTooLong { line: 1 }
+        ));
+        let long_title = format!("TITLE \"{}\"\n{ok}", "a".repeat(MAX_TITLE + 1));
+        assert!(matches!(err(&long_title), TitleTooLong { line: 1 }));
+        let ctl = parse_cube(format!("TITLE \"a\u{7}b\"\n{}", &ok[10..]).as_bytes()).unwrap();
+        assert_eq!(ctl.title.as_deref(), Some("ab"));
         let huge = vec![0u8; CUBE_MAX_BYTES + 1]; // zeroed alloc: cheap, never touched
         assert!(matches!(parse_cube(&huge), Err(TooLarge { .. })));
         assert!(parse_cube(&huge[..CUBE_MAX_BYTES]).is_err());
@@ -571,7 +786,8 @@ mod tests {
 
     #[test]
     fn mini_fuzz_never_panics() {
-        let mut base = String::from("TITLE \"fuzz\"\nLUT_1D_SIZE 3\nLUT_1D_INPUT_RANGE 0 1\nLUT_3D_SIZE 2\n");
+        let mut base =
+            String::from("TITLE \"fuzz\"\nLUT_1D_SIZE 3\nLUT_1D_INPUT_RANGE 0 1\nLUT_3D_SIZE 2\n");
         rows(&mut base, &[[0.0; 3], [0.5; 3], [1.0; 3]]);
         rows(&mut base, &identity3(2));
         let base = base.into_bytes();

@@ -713,6 +713,10 @@ fn plan(id: &str) -> Option<(Vec<Act>, &'static str)> {
             vec![GpuTest("grade_cost_1080p", true)],
             "partial: synthetic 1080p frame, Sunlit Film 100 % incl. film, p95 <= 5 ms",
         ),
+        "A-COL-06" => (
+            vec![core(&["test", "-p", "editelier-core", "--lib", "cube::"])],
+            "partial: CPU parser + tetrahedral reference, malformed corpus, 10k-mutation mini fuzz; no GPU sampling or cargo-fuzz run yet",
+        ),
         "A-PERF-01" => (
             vec![Measure60],
             "partial: 60 s, uploaded fps >= 29.5; no PresentMon drop count or render p95",
