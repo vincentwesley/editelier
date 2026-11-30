@@ -14,7 +14,7 @@ Easy, really good colour-graded cinematic video AND photos (vibrant, film-like, 
 - Builders sometimes switch the main checkout's branch; check `git branch --show-current` is `main` before merging.
 - Usage limits hit often with 4 parallel Opus builders: resume them with SendMessage after the reset instead of re-dispatching.
 - Tests: always `EDITELIER_AUDIO=null` (silent sink; the owner heard a test beep once). MF encoder tests run serially (`--test-threads=1`). Never leave windows open: app runs use `--measure` (auto-exits) or the off-screen e2e (`EDITELIER_TEST_OFFSCREEN=1`). Kill `tauri-driver`/`msedgedriver` by PID after e2e.
-- Memory (16 GB) is the limit: builders share `CARGO_TARGET_DIR="C:/Coding Projects/editelier/target"` with `CARGO_BUILD_JOBS=2` (cargo's lock serialises them); max 2 builders at once; worktrees lack `third_party/` and `test-media/`, so set `EDITELIER_FFMPEG_DIR` to the main checkout's `third_party/ffmpeg-lgpl/bin`.
+- Memory (16 GB) is the limit: `CARGO_BUILD_JOBS=2`, max 2 builders at once, and **each concurrent builder gets its own target dir** (`target`, `target-m4`, …): a shared one mixes worktrees' artifacts, so tests run another builder's code; worktrees lack `third_party/` and `test-media/`, so set `EDITELIER_FFMPEG_DIR` to the main checkout's `third_party/ffmpeg-lgpl/bin`.
 - `cargo xtask check | layers | fetch-media | package [--dev-cert] | accept <id>|--milestone m1`.
 - Security review is required whenever file input, the agent channel (`src-tauri/src/agent.rs`, debug + `agent` feature only) or network/CSP code changes.
 

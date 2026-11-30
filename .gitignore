@@ -20,7 +20,7 @@ qa-output/
 .playwright-mcp/
 
 # --- Editelier ---
-target/
+/target*/
 ui/dist/
 proxies/
 test-media/*
