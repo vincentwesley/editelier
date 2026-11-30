@@ -200,15 +200,22 @@ pub enum Fit {
 const SHADERS: &str = include_str!("shaders.wgsl");
 const CANVAS_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
 
-fn shader(device: &wgpu::Device, section: &str) -> wgpu::ShaderModule {
-    let common = SHADERS.split("\n//#").next().unwrap_or_default();
-    let body = SHADERS
+fn section(name: &str) -> &'static str {
+    SHADERS
         .split("\n//#")
-        .find(|s| s.starts_with(section))
-        .unwrap_or_default();
+        .find(|s| s.starts_with(name))
+        .unwrap_or_default()
+}
+
+fn shader(device: &wgpu::Device, name: &str) -> wgpu::ShaderModule {
+    module(device, name, &format!("//{}", section(name)))
+}
+
+fn module(device: &wgpu::Device, label: &str, body: &str) -> wgpu::ShaderModule {
+    let common = SHADERS.split("\n//#").next().unwrap_or_default();
     device.create_shader_module(wgpu::ShaderModuleDescriptor {
-        label: Some(section),
-        source: wgpu::ShaderSource::Wgsl(format!("{common}\n//{body}").into()),
+        label: Some(label),
+        source: wgpu::ShaderSource::Wgsl(format!("{common}\n{body}").into()),
     })
 }
 
@@ -464,6 +471,8 @@ pub struct Renderer {
     clip_pipe: wgpu::RenderPipeline,
     /// The input pass with a neutral grade fused in: writes the scene and the out texture.
     clip_neutral_pipe: wgpu::RenderPipeline,
+    /// The input pass with a glow-free grade fused in (grade bindings in group 1).
+    clip_graded_pipe: wgpu::RenderPipeline,
     grade_pipes: GradePipes,
     trans_pipe: wgpu::RenderPipeline,
     /// Canvas-size scratch pairs (outgoing, incoming), one pair per transition in a frame.
@@ -491,6 +500,16 @@ impl Renderer {
     pub fn new(gpu: &Gpu, fonts: Fonts) -> Self {
         let device = &gpu.device;
         let clip_mod = shader(device, "clip");
+        let clip_grade_mod = module(
+            device,
+            "clipgrade",
+            &format!(
+                "//{}\n//{}\n//{}",
+                section("clip"),
+                section("grade").replace("@group(0)", "@group(1)"),
+                section("clipgrade")
+            ),
+        );
         let grade_mod = shader(device, "grade");
         let quad_module = shader(device, "quad");
         let nv_mod = shader(device, "nv12");
@@ -532,8 +551,18 @@ impl Renderer {
             &target(CANVAS_FORMAT, None),
         );
         let [one] = target(CANVAS_FORMAT, None);
-        let clip_neutral_pipe =
-            render(&clip_mod, "vs_full", "fs_clip_neutral", &[one.clone(), one]);
+        let clip_neutral_pipe = render(
+            &clip_mod,
+            "vs_full",
+            "fs_clip_neutral",
+            &[one.clone(), one.clone()],
+        );
+        let clip_graded_pipe = render(
+            &clip_grade_mod,
+            "vs_full",
+            "fs_clip_graded",
+            &[one.clone(), one],
+        );
         let glow_blend = wgpu::BlendComponent {
             src_factor: wgpu::BlendFactor::Constant,
             dst_factor: wgpu::BlendFactor::OneMinusConstant,
@@ -620,6 +649,7 @@ impl Renderer {
             gpu: gpu.clone(),
             clip_pipe,
             clip_neutral_pipe,
+            clip_graded_pipe,
             grade_pipes,
             trans_pipe,
             trans_tex: Vec::new(),
@@ -851,15 +881,31 @@ impl Renderer {
             _ if kind == 2 => (Self::view(&clip.a), Self::view(&self.dummy)),
             _ => (Self::view(&clip.a), Self::view(&clip.b)),
         };
-        // A neutral grade (no flag bits) is fused into the input pass; timing wants the real pass.
-        let neutral = self.timer.is_none()
-            && grade::uniform(
-                &s.grade,
-                &Self::grade_target(s, clip, self.bypass, self.skin_view),
-            )
-            .1 == 0;
+        // Grades without halation/bloom (the glow pyramid needs the whole scene first) are fused
+        // into the input pass, the neutral one without a grade uniform; timing wants the real pass.
+        let (gbytes, gflags) = grade::uniform(
+            &s.grade,
+            &Self::grade_target(s, clip, self.bypass, self.skin_view),
+        );
+        let fused = self.timer.is_none() && gflags & grade::F_GLOW == 0;
+        let neutral = fused && gflags == 0;
+        let views = [Self::view(&clip.scene), Self::view(&clip.out)];
+        let (size, g) = (clip.size, s.grade.clone());
+        let device = self.gpu.device.clone();
+        let mut enc = device.create_command_encoder(&Default::default());
+        let graded = (fused && !neutral).then(|| {
+            let gbuf = uniform(&device, &gbytes);
+            let grain = if gflags & grade::F_GRAIN != 0 {
+                self.encode_grain(&mut enc, &g, &gbuf, size, None)
+            } else {
+                Self::view(&self.dummy)
+            };
+            (gbuf, grain)
+        });
         let pipe = if neutral {
             &self.clip_neutral_pipe
+        } else if fused {
+            &self.clip_graded_pipe
         } else {
             &self.clip_pipe
         };
@@ -885,9 +931,27 @@ impl Renderer {
                 },
             ],
         });
-        let mut enc = device.create_command_encoder(&Default::default());
+        let gbind = graded.as_ref().map(|(gbuf, grain)| {
+            device.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some("clip-grade"),
+                layout: &pipe.get_bind_group_layout(1),
+                entries: &[
+                    wgpu::BindGroupEntry {
+                        binding: 1,
+                        resource: wgpu::BindingResource::Sampler(&self.linear),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 2,
+                        resource: gbuf.as_entire_binding(),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 4,
+                        resource: wgpu::BindingResource::TextureView(grain),
+                    },
+                ],
+            })
+        });
         {
-            let views = [Self::view(&clip.scene), Self::view(&clip.out)];
             let attach = |v| {
                 Some(wgpu::RenderPassColorAttachment {
                     view: v,
@@ -899,7 +963,7 @@ impl Renderer {
                     },
                 })
             };
-            let n = if neutral { 2 } else { 1 };
+            let n = if fused { 2 } else { 1 };
             let color: Vec<_> = views[..n].iter().map(attach).collect();
             let mut pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
                 color_attachments: &color,
@@ -907,9 +971,12 @@ impl Renderer {
             });
             pass.set_pipeline(pipe);
             pass.set_bind_group(0, &bind, &[]);
+            if let Some(gb) = &gbind {
+                pass.set_bind_group(1, gb, &[]);
+            }
             pass.draw(0..3, 0..1);
         }
-        if neutral {
+        if fused {
             self.slots[slot].regrade = false;
         } else {
             // Input pass alone: the decode slot goes back to D3D11 as soon as it is read, not
@@ -923,7 +990,7 @@ impl Renderer {
         }
         match f.pixels {
             #[cfg(windows)]
-            Pixels::Gpu(img) if neutral => img.submit(enc.finish())?,
+            Pixels::Gpu(img) if fused => img.submit(enc.finish())?,
             _ => {
                 self.gpu.queue.submit([enc.finish()]);
             }
@@ -1097,25 +1164,7 @@ impl Renderer {
         let mut grain = glow.clone();
         let mut first = true;
         if flags & grade::F_GRAIN != 0 {
-            // One texel per grain cell (+1 for the far neighbour), hashed once per frame.
-            let cells = |n: u32| (n as f32 / g.film.grain_size) as u32 + 2;
-            let t = self.targets((cells(size.0), cells(size.1)), 0..=0, GRAIN_FORMAT);
-            grain = Self::view(&t[0]);
-            let bind = self
-                .gpu
-                .device
-                .create_bind_group(&wgpu::BindGroupDescriptor {
-                    label: None,
-                    layout: &self.grade_pipes.grain.get_bind_group_layout(0),
-                    entries: &[wgpu::BindGroupEntry {
-                        binding: 2,
-                        resource: ubuf.as_entire_binding(),
-                    }],
-                });
-            let mut pass = begin_timed(enc, &grain, None, stamp(true, false));
-            pass.set_pipeline(&self.grade_pipes.grain);
-            pass.set_bind_group(0, &bind, &[]);
-            pass.draw(0..3, 0..1);
+            grain = self.encode_grain(enc, g, &ubuf, size, stamp(true, false));
             first = false;
         }
         let samp = wgpu::BindingResource::Sampler(&self.linear);
@@ -1196,6 +1245,38 @@ impl Renderer {
         pass.set_pipeline(&self.grade_pipes.grade);
         pass.set_bind_group(0, &bind, &[]);
         pass.draw(0..3, 0..1);
+    }
+
+    /// Hashes the grain cells of `g` for a `size` target into a cached texture, one texel per
+    /// cell (+1 for the far neighbour), once per frame.
+    fn encode_grain(
+        &mut self,
+        enc: &mut wgpu::CommandEncoder,
+        g: &ResolvedGrade,
+        ubuf: &wgpu::Buffer,
+        size: (u32, u32),
+        ts: Option<wgpu::RenderPassTimestampWrites<'_>>,
+    ) -> wgpu::TextureView {
+        let cells = |n: u32| (n as f32 / g.film.grain_size) as u32 + 2;
+        let t = self.targets((cells(size.0), cells(size.1)), 0..=0, GRAIN_FORMAT);
+        let grain = Self::view(&t[0]);
+        let bind = self
+            .gpu
+            .device
+            .create_bind_group(&wgpu::BindGroupDescriptor {
+                label: None,
+                layout: &self.grade_pipes.grain.get_bind_group_layout(0),
+                entries: &[wgpu::BindGroupEntry {
+                    binding: 2,
+                    resource: ubuf.as_entire_binding(),
+                }],
+            });
+        let mut pass = begin_timed(enc, &grain, None, ts);
+        pass.set_pipeline(&self.grade_pipes.grain);
+        pass.set_bind_group(0, &bind, &[]);
+        pass.draw(0..3, 0..1);
+        drop(pass);
+        grain
     }
 
     /// Look thumbnails (D24 strip, e.g. 192x108): the current clip frame graded with each of

@@ -734,20 +734,15 @@ impl Decoders {
     }
 }
 
-/// Proxies are encoded BT.709 limited by Media Foundation. An Apple Log source's proxy still
-/// holds log pixels (no tone mapping on the way), so it keeps the log transfer.
-// ponytail: HLG/PQ proxies stay on the SDR path as before; verify their pixels and carry the
-// transfer too if they turn out untouched.
+/// Proxies are untagged 8-bit H.264 from Media Foundation, which copies the source's code values
+/// (no tone mapping or matrix conversion; `hlg_proxy_previews_like_the_original`). HLG, PQ and
+/// Apple Log proxies keep the source's matrix, range and transfer so they take the same HDR/log
+/// input transform; SDR proxies read as BT.709 limited.
 fn proxy_color(e: &MediaEntry, height: u32) -> SourceColor {
-    let c = SourceColor::from_tags(Some("bt709"), Some("tv"), height);
-    if e.color.transfer == Transfer::AppleLog {
-        SourceColor {
-            transfer: Transfer::AppleLog,
-            ..c
-        }
-    } else {
-        c
+    if e.color.transfer != Transfer::Sdr {
+        return e.color;
     }
+    SourceColor::from_tags(Some("bt709"), Some("tv"), height)
 }
 
 fn own(f: Frame, color: SourceColor, proxy: bool, orient: Orient) -> ApiResult<OwnedFrame> {
@@ -869,6 +864,66 @@ mod tests {
             -i32::from_le_bytes(bmp[22..26].try_into().unwrap()),
         );
         assert!(th > tw, "thumbnail {tw}x{th}");
+    }
+
+    /// An HLG clip's proxy previews like the original: MF copies the HLG/BT.2020 code values into
+    /// the (untagged) proxy, so it must take the same HDR input transform. A-QUAL-03's luma SSIM
+    /// (at least 0.995) plus a colour bias <= 1 code value per channel; its per-pixel 2/255 can't hold
+    /// for any lossy 8-bit proxy (an SDR clip's proxy misses it on ~4 % of pixels). On the SDR
+    /// path this clip's proxy scored SSIM 0.97.
+    #[test]
+    fn hlg_proxy_previews_like_the_original() {
+        use editelier_render::{Fonts, Gpu, Renderer};
+        let Some((tools, path, cache)) = fixture("hlg10_720p_hevc.mp4") else {
+            return;
+        };
+        let Ok(gpu) = Gpu::headless() else {
+            return eprintln!("SKIP: no GPU");
+        };
+        let mut e = load(&tools, &cache, &path).unwrap();
+        assert_eq!(e.color.transfer, Transfer::Hlg);
+        let v = e.probe.video[0].clone();
+        let dur = e.probe.duration_us.unwrap();
+        let proxy = match win::make_proxy(&path, &v, dur, &cache, None, &mut |_| true) {
+            Ok(p) => p,
+            Err(err) => return eprintln!("SKIP: no HEVC decode for the proxy ({err})"),
+        };
+        let pv = editelier_media::probe(&tools, &proxy).unwrap().video[0].clone();
+        let index = ffmpeg::index(&tools, &proxy, &pv, &cache).unwrap();
+        e.proxy = Proxy::Ready {
+            path: proxy,
+            video: Box::new(pv),
+            index,
+        };
+        let mut dec = Decoders::new(tools, None);
+        let (w, h) = (v.width, v.height);
+        let mut frame = |proxy: bool| {
+            let f = dec.decode(&e, Tick(TICKS_PER_SECOND / 3), proxy).unwrap();
+            assert_eq!(f.key.1, proxy);
+            let mut r = Renderer::new(&gpu, Fonts::bundled());
+            r.upload(&f.source()).unwrap();
+            r.compose((w, h), &[], 1.0);
+            r.read_rgba8().unwrap()
+        };
+        let (orig, prox) = (frame(false), frame(true));
+        let luma = |v: &[u8]| -> Vec<u8> {
+            v.chunks(4)
+                .map(|p| (0.2126 * p[0] as f32 + 0.7152 * p[1] as f32 + 0.0722 * p[2] as f32) as u8)
+                .collect()
+        };
+        let ssim = editelier_render::ssim(&luma(&orig), &luma(&prox), w as usize, h as usize);
+        let bias: Vec<f64> = (0..3)
+            .map(|c| {
+                orig.chunks(4)
+                    .zip(prox.chunks(4))
+                    .map(|(a, b)| b[c] as f64 - a[c] as f64)
+                    .sum::<f64>()
+                    / (w * h) as f64
+            })
+            .collect();
+        eprintln!("HLG proxy vs original: luma SSIM {ssim:.4}, bias {bias:.2?}");
+        assert!(ssim >= 0.995, "SSIM {ssim:.4}");
+        assert!(bias.iter().all(|b| b.abs() <= 1.0), "bias {bias:?}");
     }
 
     /// A-CUT-09 video part: at 2x and 1/2x, clip frame k shows source frame floor(k * r) through

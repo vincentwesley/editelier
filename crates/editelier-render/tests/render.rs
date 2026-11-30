@@ -416,6 +416,33 @@ fn fused_neutral_upload_matches_the_grade_pass() {
     assert_eq!(fused, pass);
 }
 
+/// Every look without halation/bloom, fused into the upload, draws the same linear canvas as
+/// the separate grade pass (grain, vignette, matte and mono included).
+#[test]
+fn fused_look_upload_matches_the_grade_pass() {
+    let Some(gpu) = gpu() else { return };
+    let mut r = chart_renderer(&gpu);
+    let img = chart();
+    let kick = ResolvedGrade {
+        skin_protect: -1.0,
+        ..neutral_grade()
+    };
+    for l in Library::builtin().looks() {
+        let mut g = look(&l.id, 1.0, 0.7);
+        g.film.halation = 0.0;
+        g.film.bloom = 0.0;
+        g.film.matte = Some(2.39);
+        r.set_grade(&g, 7);
+        upload_still(&mut r, 0, &img, CW, CH);
+        r.compose((CW as u32, CH as u32), &[], 1.0);
+        let fused = r.read_linear().unwrap();
+        r.set_grade(&kick, 7);
+        r.set_grade(&g, 7);
+        r.compose((CW as u32, CH as u32), &[], 1.0);
+        assert_eq!(fused, r.read_linear().unwrap(), "{}", l.id);
+    }
+}
+
 fn look(id: &str, strength: f32, skin_protect: f32) -> ResolvedGrade {
     Grade {
         look: Some(id.into()),
