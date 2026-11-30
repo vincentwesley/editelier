@@ -1,6 +1,6 @@
 # Handover
 
-Updated at each stopping point. Current: **v0.2.0 released; site live; M3 multi-track mostly merged on local `main` (unpushed); `m3-audio-fixes` + `m3-ui` WIP** (see docs/next-session.md).
+Updated at each stopping point. Current: **v0.3.0 (M3 multi-track) released; site live; next: colour-quality pass** (see docs/next-session.md).
 
 ## Done + verified
 - M0: research `docs/research/01–06`, decisions D1–D24, plan, acceptance, legal review, privacy, needs-Vin. Public repo `vincentwesley/editelier`.
@@ -10,6 +10,7 @@ Updated at each stopping point. Current: **v0.2.0 released; site live; M3 multi-
 - Legal review 2026-11-28: portable ZIP + FFmpeg swap steps, not-affiliated note, MPL notices, external links open in the browser (allow-listed, only app schemes navigate the window), privacy wording.
 - **Release:** https://github.com/vincentwesley/editelier/releases/tag/v0.1.0 (portable ZIP, test-signed MSIX + .cer, FFmpeg source zip, SHA256SUMS).
 - **M2 Looks (on main, not tagged):** D24 grade model (core), 12 built-in looks (MIT JSON), strength 0–150 %, skin protect, fused WGSL grade (Fix → ACEScct Look → DRT → film: halation/bloom/grain/vignette/matte), HLG/PQ input, before/after, look thumbnails, grade commands (Tauri + agent), Looks panel UI. Auto Fix, Apple Log input, skin mask overlay. Grade cost 3.36 ms p95 at 1080p on Iris Xe (A-COL-01..05 pass). Security review clean.
+- **M3 multi-track (tagged `v0.3.0`)**: free tracks + anchors, keyframes, transitions, rational speed (keep-pitch), mixer (balance pan, meters, Broadcast −23), AV1/Opus export via our LGPL FFmpeg, crash journal + recovery, multi-track UI. M3 accept: `docs/ACCEPTANCE.md` Last run (M3).
 
 ## Not done + why
 - MSIX install checks A-MSIX-02..04: dev cert not trusted (owner admin step).

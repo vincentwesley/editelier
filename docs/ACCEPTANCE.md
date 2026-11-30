@@ -6,6 +6,18 @@ Perf ids run on the reference laptop (i5-1335U / Iris Xe / 16 GB, plugged in, ba
 
 Fixtures: `F-*` are self-generated and committed (`test-media/synthetic/`); `C-*` are fetched corpus files (see Import corpus).
 
+## Last run (M3, 2026-11-30, v0.3.0)
+
+M3 exit = M2 ids + A-CUT-08/09, A-PERF-10, A-UI-07, run on the M3 code in groups (`--milestone m3`).
+
+| Group | Result | Notes |
+|---|---|---|
+| A-CUT-01..09, A-QUAL-01/02/03/06/07 | 14 pass | 08 partial (model + GPU goldens, no full multi-track framemd5); 09 partial (audio: count, pitch, mean A/V ≤ 1 ms, per-onset ≤ 15 ms from atempo's window); QUAL-06 Social + Broadcast |
+| A-IMPORT-01/02, A-LEGAL-01/04/05, A-COL-01..05 | 10 pass | same partials as M2 |
+| A-PERF-01..04, 10 | 5 pass | export 1080p 3.48×, 4K 1.59× realtime (QSV; first run under heat 2.28×/1.49×); 2 layers + dissolve 60 s ≥ 29.5 fps |
+| A-UI-01..07 | 7 specs pass | per spec file: welcome 3, flows 9, looks 1, multitrack 7, walkthrough 3, recovery 11 (10 kills) |
+| A-MSIX-02..04 | blocked | dev cert not trusted |
+
 ## Last run (M2, 2026-11-28/29, v0.2.0)
 
 M2 exit = A-COL-01..05 + M1 ids still green, all run on the M2 code in groups.

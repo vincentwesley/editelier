@@ -235,7 +235,7 @@ pub fn run(app: &AppHandle) -> bool {
     ) {
         ok &= f >= 30.0;
     }
-    // A-PERF-10 asks >= 29.5; reported only until its xtask row exists.
+    // A-PERF-10 asks >= 29.5 (judged by `cargo xtask accept A-PERF-10`).
     phase(
         "1080p30 2 layers",
         "cfr30_1080p_h264_aac.mp4",

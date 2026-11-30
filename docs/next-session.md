@@ -18,13 +18,10 @@ Easy, really good colour-graded cinematic video AND photos (vibrant, film-like, 
 - `cargo xtask check | layers | fetch-media | package [--dev-cert] | accept <id>|--milestone m1`.
 - Security review is required whenever file input, the agent channel (`src-tauri/src/agent.rs`, debug + `agent` feature only) or network/CSP code changes.
 
-## Current state (2026-11-30, end of session 5)
-- **Released:** v0.1.0 (M1) and **v0.2.0 (M2 Looks)**, GitHub pre-releases. Landing page live: https://editelier.pages.dev (`site/`, CF Pages project `editelier`; redeploy `cd site && npm run build && npx wrangler pages deploy dist --project-name editelier --branch main`; wrangler is logged in).
-- **M3 multi-track on local `main` (NOT pushed), merged so far:** S1 core v3 model (tracks, anchors, keyframes, transitions, speed, mixer state, format v3), S5 AV1+Opus export (our LGPL FFmpeg 8.1.3 + SVT-AV1 4.3.0 + libopus 1.6.1; security-reviewed), S3 multi-layer compose + transitions (2 layers 1080p 29.9 fps), S2 journal/autosave/crash recovery (security review found a junction→deletion bug; fixed + tested), S4 mixer (rubato, ebur128 meters, Broadcast −23 preset; A-QUAL-06 passes).
-- **Two unfinished branches (WIP commits, unverified; resume them first):**
-  - `m3-audio-fixes` (worktree `.claude/worktrees/agent-ac1411d4725c74c08`): f32le/s16le muxers added to the FFmpeg build (new build ALREADY installed in `third_party/ffmpeg-lgpl`, verify with `ffmpeg -muxers`), drop the WAV-header workaround, atempo keep-pitch A/V sync (was 8–15 ms early; target ≤ 1 ms). Was about to update docs and run checks.
-  - `m3-ui` (worktree `.claude/worktrees/agent-a46c35eff711a6917`): S6 shell wiring committed (mix_live, prepare_speeds, meters invoke, new edit commands); multi-track timeline/inspector/mixer UI half done (api, mock, state, timeline, keymap edited). Also owes the stereo balance-law fix (centre = 0 dB) in mix.rs. Needs a security review (new IPC: meters + multitrack edits) before merge.
-- `third_party/ffmpeg-lgpl.bak-8.1.3` and `ffmpeg-lgpl-src.bak-8.1.3` are the pre-M3 builds (keep until v0.3.0 ships).
+## Current state (2026-11-30, session 6)
+- **Released:** v0.1.0 (M1), v0.2.0 (M2 Looks), **v0.3.0 (M3 multi-track)**, GitHub pre-releases. Landing page live: https://editelier.pages.dev (`site/`, CF Pages project `editelier`; redeploy `cd site && npm run build && npx wrangler pages deploy dist --project-name editelier --branch main`; wrangler is logged in).
+- M3 on main: core v3 model, AV1+Opus export (FFmpeg 8.1.3 + SVT-AV1 4.3.0 + libopus 1.6.1 + f32le/s16le muxers), multi-layer compose + transitions, crash journal + recovery, mixer (balance pan law, meters, Broadcast), keep-pitch speed, multi-track UI (tracks, inspector keyframes, transitions, speed dialog, mixer tab). Security reviews clean.
+- `third_party/ffmpeg-lgpl.bak-8.1.3` and `ffmpeg-lgpl-src.bak-8.1.3` (pre-M3 builds) can be deleted.
 
 ## Direction check (2026-11-30): on track?
 Goal: anyone can easily make really good cinematic colour on video **and photos**, free, on the Microsoft Store.
@@ -36,10 +33,11 @@ Goal: anyone can easily make really good cinematic colour on video **and photos*
 - **Cost/limits:** Opus usage limits and 16 GB RAM are the bottleneck. Run at most 2 builders, give each a whole step, skip duplicate verification, and run e2e per spec file.
 
 ## Next (in order)
-1. Resume `m3-audio-fixes` and `m3-ui` (SendMessage won't work after a compact: dispatch a builder per branch with "checkout <branch>, read the WIP commit, finish, run the checks"). Security review m3-ui. Merge both.
-2. M3 exit: accept groups (CUT incl. 08/09, QUAL-06, PERF-01..04 + 2-layer phase, COL, UI per spec file incl. multitrack + recovery with `EDITELIER_E2E_KILLS=10`); update the Last run table; push main; tag v0.3.0; pre-release like v0.2.0 (bump version in src-tauri/Cargo.toml, tauri.conf.json, ui/package.json + lock); update the site's feature text and redeploy.
-3. Colour-quality pass (see Direction check), then M4 photos, then M5 pro colour.
+1. **Colour-quality pass** (see Direction check; footage + photo stack research in `docs/research/08-footage-and-photos.md`): fetch CC BY segments (Tears of Steel PNG frames, Netflix Open Content from Netflix's own S3 only, EBU HLG), tune the 12 looks on contact sheets, fuse non-film looks into the input pass (graded export speed), fix HLG/PQ proxies, re-shoot site screenshots from real footage, redeploy.
+2. M4 photos (stack in research 08: `image`, WIC for HEIC/RAW, kamadak-exif, moxcms), decisions D27+.
+3. M5 pro colour (wheels, curves, LUT import A-COL-06, scopes).
 4. Dependabot PRs (windows-core 0.100 major fails CI: leave; wdio 10.2 + ui minor/patch: verify locally, merge).
+5. M3 leftovers: track lock isn't saved (no core field); sliders commit on release; A-CUT-08 has no full multi-track framemd5; A-CUT-09 per-onset ≤ 15 ms (atempo window).
 
 ## Known gaps
 - 10-bit (P010) frames still go through the CPU on the zero-copy path.
