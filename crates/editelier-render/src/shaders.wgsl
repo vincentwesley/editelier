@@ -33,14 +33,67 @@ fn scale_norm(c: vec3<f32>, f: f32) -> vec3<f32> {
     return c * (f / n);
 }
 
+// Oklab (Bjorn Ottosson's published matrices), from linear Rec.709.
+fn cbrt3(v: vec3<f32>) -> vec3<f32> {
+    return sign(v) * pow(abs(v), vec3<f32>(1.0 / 3.0));
+}
+
+fn to_oklab(c: vec3<f32>) -> vec3<f32> {
+    let lms = cbrt3(vec3<f32>(
+        dot(vec3<f32>(0.4122214708, 0.5363325363, 0.0514459929), c),
+        dot(vec3<f32>(0.2119034982, 0.6806995451, 0.1073969566), c),
+        dot(vec3<f32>(0.0883024619, 0.2817188376, 0.6299787005), c),
+    ));
+    return vec3<f32>(
+        dot(vec3<f32>(0.2104542553, 0.7936177850, -0.0040720468), lms),
+        dot(vec3<f32>(1.9779984951, -2.4285922050, 0.4505937099), lms),
+        dot(vec3<f32>(0.0259040371, 0.7827717662, -0.8086757660), lms),
+    );
+}
+
+fn from_oklab(lab: vec3<f32>) -> vec3<f32> {
+    let l = vec3<f32>(
+        dot(vec3<f32>(1.0, 0.3963377774, 0.2158037573), lab),
+        dot(vec3<f32>(1.0, -0.1055613458, -0.0638541728), lab),
+        dot(vec3<f32>(1.0, -0.0894841775, -1.2914855480), lab),
+    );
+    let lms = l * l * l;
+    return vec3<f32>(
+        dot(vec3<f32>(4.0767416621, -3.3077115913, 0.2309699292), lms),
+        dot(vec3<f32>(-1.2684380046, 2.6097574011, -0.3413193965), lms),
+        dot(vec3<f32>(-0.0041960863, -0.7034186147, 1.7076147010), lms),
+    );
+}
+
+// Path to white: past a start norm n0, chroma is compressed toward the achromatic axis at
+// constant Oklab hue (chroma scaled at fixed L, then max(R,G,B) restored), so bright saturated
+// values bleach instead of clipping neon. Kept chroma 1 / (1 + k s^2), s = stops above n0.
+// SDR starts at W: the inverse DRT never produces a scene norm above W, so a neutral SDR round
+// trip stays exact (A-COL-01) and only grades that push past W bleach. HDR and log sources have no
+// inverse to honour and start at their reference white (PTW_HDR_N0).
+const PTW_K: f32 = 0.15;
+const PTW_SDR_N0: f32 = 8.0;
+const PTW_HDR_N0: f32 = 2.0;
+
+// Oklab chroma times `a` at the same L and hue, then rescaled to the input's max(R,G,B).
+fn chroma_scale(d: vec3<f32>, a: f32) -> vec3<f32> {
+    let lab = to_oklab(d);
+    return scale_norm(from_oklab(vec3<f32>(lab.x, lab.yz * a)), max(d.r, max(d.g, d.b)));
+}
+
 fn inverse_drt(display: vec3<f32>) -> vec3<f32> {
     let n = clamp(max(display.r, max(display.g, display.b)), 0.0, 1.0);
     return scale_norm(display, drt_curve_inv(n));
 }
 
-fn drt(scene: vec3<f32>) -> vec3<f32> {
-    let n = clamp(max(scene.r, max(scene.g, scene.b)), 0.0, 8.0);
-    return scale_norm(scene, drt_curve(n));
+fn drt(scene: vec3<f32>, n0: f32) -> vec3<f32> {
+    let n = max(scene.r, max(scene.g, scene.b));
+    let d = scale_norm(scene, drt_curve(clamp(n, 0.0, 8.0)));
+    if (n > n0) {
+        let st = log2(n / n0);
+        return chroma_scale(d, 1.0 / (1.0 + PTW_K * st * st));
+    }
+    return d;
 }
 
 // BT.1886 with Lw = 1, Lb = 0: code value <-> display light (sign-preserving on the way in).
@@ -160,7 +213,8 @@ struct ClipOut {
 @fragment fn fs_clip_neutral(in: VsOut) -> ClipOut {
     let s = clip_scene(in);
     let q = f16_round(s);
-    return ClipOut(s, vec4<f32>(drt(q.rgb) * q.a, q.a));
+    let n0 = select(PTW_HDR_N0, PTW_SDR_N0, clip_u.transfer == 0u);
+    return ClipOut(s, vec4<f32>(drt(q.rgb, n0) * q.a, q.a));
 }
 
 // What the grade reads back from the f16 scene texture.
@@ -340,7 +394,7 @@ struct GradeU {
     col: vec4<f32>,
     // Oklab a/b offsets: shadows (xy), highlights (zw).
     split: vec4<f32>,
-    // split balance, display aspect, -, -.
+    // split balance, display aspect, path-to-white start norm (PTW_*_N0), -.
     split2: vec4<f32>,
     // mono weights (rgb), -.
     mixw: vec4<f32>,
@@ -381,49 +435,17 @@ fn luma709(c: vec3<f32>) -> f32 {
 }
 
 // ACEScct (Academy S-2016-001, Apache-2.0; see THIRD_PARTY_NOTICES.md): linear <-> log grading
-// space.
-fn lin_to_cct(x: vec3<f32>) -> vec3<f32> {
+// space. vec4: the tone curve runs on rgb and luminance in one go.
+fn lin_to_cct(x: vec4<f32>) -> vec4<f32> {
     let lo = 10.5402377416545 * x + 0.0729055341958355;
-    let hi = (log2(max(x, vec3<f32>(1e-10))) + 9.72) / 17.52;
-    return select(hi, lo, x <= vec3<f32>(0.0078125));
+    let hi = (log2(max(x, vec4<f32>(1e-10))) + 9.72) / 17.52;
+    return select(hi, lo, x <= vec4<f32>(0.0078125));
 }
 
-fn cct_to_lin(y: vec3<f32>) -> vec3<f32> {
+fn cct_to_lin(y: vec4<f32>) -> vec4<f32> {
     let lo = (y - 0.0729055341958355) / 10.5402377416545;
-    let hi = exp2(min(y, vec3<f32>(1.468)) * 17.52 - 9.72);
-    return select(hi, lo, y <= vec3<f32>(0.155251141552511));
-}
-
-// Oklab (Bjorn Ottosson's published matrices), from linear Rec.709.
-fn cbrt3(v: vec3<f32>) -> vec3<f32> {
-    return sign(v) * pow(abs(v), vec3<f32>(1.0 / 3.0));
-}
-
-fn to_oklab(c: vec3<f32>) -> vec3<f32> {
-    let lms = cbrt3(vec3<f32>(
-        dot(vec3<f32>(0.4122214708, 0.5363325363, 0.0514459929), c),
-        dot(vec3<f32>(0.2119034982, 0.6806995451, 0.1073969566), c),
-        dot(vec3<f32>(0.0883024619, 0.2817188376, 0.6299787005), c),
-    ));
-    return vec3<f32>(
-        dot(vec3<f32>(0.2104542553, 0.7936177850, -0.0040720468), lms),
-        dot(vec3<f32>(1.9779984951, -2.4285922050, 0.4505937099), lms),
-        dot(vec3<f32>(0.0259040371, 0.7827717662, -0.8086757660), lms),
-    );
-}
-
-fn from_oklab(lab: vec3<f32>) -> vec3<f32> {
-    let l = vec3<f32>(
-        dot(vec3<f32>(1.0, 0.3963377774, 0.2158037573), lab),
-        dot(vec3<f32>(1.0, -0.1055613458, -0.0638541728), lab),
-        dot(vec3<f32>(1.0, -0.0894841775, -1.2914855480), lab),
-    );
-    let lms = l * l * l;
-    return vec3<f32>(
-        dot(vec3<f32>(4.0767416621, -3.3077115913, 0.2309699292), lms),
-        dot(vec3<f32>(-1.2684380046, 2.6097574011, -0.3413193965), lms),
-        dot(vec3<f32>(-0.0041960863, -0.7034186147, 1.7076147010), lms),
-    );
+    let hi = exp2(min(y, vec4<f32>(1.468)) * 17.52 - 9.72);
+    return select(hi, lo, y <= vec4<f32>(0.155251141552511));
 }
 
 // Soft skin qualifier in OKLCh (R06 4.2): hue 55 +-25 deg feathered, chroma 0.02-0.15, not
@@ -463,19 +485,20 @@ fn band_at(h: f32) -> vec3<f32> {
 
 // Tone in ACEScct: contrast around the pivot, then toe (below) / shoulder (above) as
 // d * e^(k s d), clamped where it would stop being monotonic.
-fn tone(x: vec3<f32>) -> vec3<f32> {
+fn tone(x: vec4<f32>) -> vec4<f32> {
     let p = gu.tone.y;
     var d = (lin_to_cct(x) - p) * gu.tone.x;
-    let s = select(vec3<f32>(-gu.tone.z), vec3<f32>(gu.tone.w), d > vec3<f32>(0.0));
-    d = d * exp(max(s * 1.5 * d, vec3<f32>(-0.9)));
-    return max(cct_to_lin(p + d), vec3<f32>(0.0));
+    let s = select(vec4<f32>(-gu.tone.z), vec4<f32>(gu.tone.w), d > vec4<f32>(0.0));
+    d = d * exp(max(s * 1.5 * d, vec4<f32>(-0.9)));
+    return max(cct_to_lin(p + d), vec4<f32>(0.0));
 }
 
 // Half per channel (film-like, contrast adds saturation), half on luminance (ratio and hue
 // preserving), so a contrasty look doesn't also push skin and reds far past its own sat.
 fn toned(lin_in: vec3<f32>) -> vec3<f32> {
     let y_in = max(luma709(lin_in), 1e-6);
-    return mix(tone(lin_in), lin_in * (tone(vec3<f32>(y_in)).x / y_in), 0.5);
+    let t = tone(vec4<f32>(lin_in, y_in));
+    return mix(t.rgb, lin_in * (t.w / y_in), 0.5);
 }
 
 // The skin-protect mask of a linear colour (what look() attenuates).
@@ -583,7 +606,7 @@ fn grade_px(src: vec4<f32>, glow: vec4<f32>, uv: vec2<f32>, pos: vec2<f32>) -> v
     let f = gu.flags.x;
     let duv = orient_uv(uv, gu.flags.z);
     if (duv.x < gu.film2.w) {
-        return vec4<f32>(drt(src.rgb) * src.a, src.a);
+        return vec4<f32>(drt(src.rgb, gu.split2.z) * src.a, src.a);
     }
     var lin = src.rgb;
     if ((f & F_FIX) != 0u) {
@@ -607,7 +630,7 @@ fn grade_px(src: vec4<f32>, glow: vec4<f32>, uv: vec2<f32>, pos: vec2<f32>) -> v
         let r2 = dot(q, q) * 0.5;
         lin *= exp2(-gu.film2.x * 2.5 * r2 * r2);
     }
-    var out = drt(lin);
+    var out = drt(lin, gu.split2.z);
     if ((f & (F_LIFT | F_GRAIN)) != 0u) {
         var code = to_code(out);
         if ((f & F_LIFT) != 0u) {
