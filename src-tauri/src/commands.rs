@@ -632,14 +632,21 @@ impl Core {
     /// Validates an export destination: `.mp4`, an existing folder (or one under the user's
     /// Videos folder, created), never overwriting.
     pub fn export_path(&self, raw: &str) -> ApiResult<PathBuf> {
+        self.out_path(raw, &["mp4"], "Exports are .mp4 files with a plain name.")
+    }
+
+    /// [`export_path`](Self::export_path) for any of `exts` (the file keeps its extension).
+    fn out_path(&self, raw: &str, exts: &[&str], why: &str) -> ApiResult<PathBuf> {
         if bad_path(raw) {
             return Err(invalid("That is not a file path."));
         }
         let p = Path::new(raw);
         let name = p.file_name().and_then(|n| n.to_str()).unwrap_or("");
-        if !ext_is(p, "mp4") || !file_name_ok(name) {
-            return Err(invalid("Exports are .mp4 files with a plain name."));
-        }
+        let ext = exts
+            .iter()
+            .find(|e| ext_is(p, e))
+            .filter(|_| file_name_ok(name))
+            .ok_or_else(|| invalid(why))?;
         let parent = p.parent().unwrap_or(Path::new(""));
         let dir = if parent.is_absolute() {
             existing_dir(parent)?
@@ -669,7 +676,87 @@ impl Core {
             .file_stem()
             .and_then(|s| s.to_str())
             .unwrap_or("Export");
-        Ok(unique(&dir, stem, "mp4"))
+        Ok(unique(&dir, stem, ext))
+    }
+
+    /// Still export (D27): the timeline frame at `at` (default: the playhead) at the project's
+    /// canvas size, or with `clip` that clip's own picture (crop, straighten, pan/zoom and grade
+    /// applied) at its framed resolution, up to the decode limit. Writes `.jpg` (quality 1..=100,
+    /// default 92) or `.png`: upright sRGB with an embedded sRGB profile. Never overwrites;
+    /// returns the path written.
+    pub fn export_still(
+        &self,
+        raw: &str,
+        at: Option<f64>,
+        clip: Option<&str>,
+        quality: Option<u32>,
+    ) -> ApiResult<PathBuf> {
+        use editelier_media::still::{self, Encode};
+        if at.is_some_and(|a| !a.is_finite()) {
+            return Err(invalid("That is not a time."));
+        }
+        let format = match quality {
+            Some(q) if !(1..=100).contains(&q) => {
+                return Err(invalid("JPEG quality is 1 to 100."));
+            }
+            q => q.map_or(92, |q| q as u8),
+        };
+        let path = self.out_path(
+            raw,
+            &["jpg", "jpeg", "png"],
+            "Stills are .jpg or .png files with a plain name.",
+        )?;
+        let format = if ext_is(&path, "png") {
+            Encode::Png
+        } else {
+            Encode::Jpeg(format)
+        };
+        let gpu = self
+            .gpu
+            .clone()
+            .ok_or_else(|| ApiError::new("no_gpu", "Exports need a DirectX 12 graphics card."))?;
+        let tools = self.tools()?.clone();
+        let p = self.engine.project();
+        let fps = p.settings.fps;
+        let gone = || ApiError::new("not_found", "That clip is gone.");
+        let id: Option<Id> = clip.map(|c| c.parse().map_err(|_| gone())).transpose()?;
+        let mut t = at.map_or_else(|| self.engine.position().0, |a| Tick(a as i64));
+        if let Some(id) = id {
+            let c = p.clip(id).ok_or_else(gone)?;
+            let start = p
+                .start_of(id)
+                .or_else(|| {
+                    let (ti, ii) = p.find_item(id)?;
+                    p.resolve(p.timeline.tracks[ti].items[ii].at)
+                })
+                .ok_or_else(gone)?;
+            let last = start + c.len(fps) - fps.frame_duration();
+            t = t.clamp(start, last.max(start));
+        }
+        let t = fps.snap(t.max(Tick::ZERO));
+        let layers = p.layers_at(t);
+        let lib = self.lib.read().unwrap().clone();
+        let mut dec = Decoders::new(tools, None);
+        let pics: Vec<_> =
+            crate::engine::decode_pics(&mut dec, &layers, |m| lib.get(&m).cloned(), false)
+                .into_iter()
+                .collect::<ApiResult<_>>()?;
+        let mut c = crate::engine::Composer::new(Renderer::new(&gpu, Fonts::bundled()));
+        let size = match id {
+            None => {
+                let size = (p.settings.width, p.settings.height);
+                c.draw(&p, t, &pics, size, 1.0).map_err(render_err)?;
+                size
+            }
+            Some(id) => c
+                .draw_clip(&p, t, id, &pics)
+                .map_err(render_err)?
+                .ok_or_else(|| ApiError::new("media_offline", "That clip's media is offline."))?,
+        };
+        let rgba = c.renderer.read_rgba8().map_err(render_err)?;
+        let bytes = still::encode(&rgba, size, format)?;
+        cache::write_atomic(&path, &bytes)?;
+        Ok(path)
     }
 
     pub fn export_start(
@@ -1226,6 +1313,23 @@ pub async fn grade_auto_fix(
     blocking(move || c.grade_auto_fix(&clip, at)).await
 }
 
+/// Still export (D27); returns the path written. No UI yet (M4 wave 2).
+#[tauri::command]
+pub async fn export_still(
+    state: State<'_, crate::AppState>,
+    path: String,
+    at: Option<f64>,
+    clip: Option<String>,
+    quality: Option<u32>,
+) -> Res<String> {
+    let c = core(&state);
+    blocking(move || {
+        c.export_still(&path, at, clip.as_deref(), quality)
+            .map(|p| p.display().to_string())
+    })
+    .await
+}
+
 #[tauri::command]
 pub async fn preview_show_skin_mask(state: State<'_, crate::AppState>, on: bool) -> Res<()> {
     core(&state).show_skin_mask(on);
@@ -1338,6 +1442,94 @@ mod tests {
         let p = c.export_path(&format!("{}\\x.mp4", dir.display())).unwrap();
         assert!(
             p.ends_with("x.mp4") || p.file_name().unwrap().to_str().unwrap().starts_with("x (")
+        );
+    }
+
+    /// A-IMPORT-04 export: a framed still exports at its crop resolution, the timeline frame at
+    /// the canvas size; both are upright sRGB-tagged files; bad paths and qualities are refused.
+    #[test]
+    fn still_export_writes_framed_srgb_photos() {
+        use editelier_media::still::{self, Encode};
+        let Ok(gpu) = Gpu::headless() else {
+            return eprintln!("SKIP: no GPU");
+        };
+        let tmp = std::env::temp_dir().join("editelier-still-export");
+        let _ = std::fs::remove_dir_all(&tmp);
+        std::fs::create_dir_all(&tmp).unwrap();
+        let c = Core::new(
+            Dirs {
+                cache: tmp.join("cache"),
+                data: tmp.join("data"),
+                videos: Some(tmp.join("videos")),
+                documents: Some(tmp.join("docs")),
+            },
+            Some(gpu),
+        );
+        if c.tools.is_none() {
+            return eprintln!("SKIP: no FFmpeg helper");
+        }
+        let rgba: Vec<u8> = (0..300 * 200)
+            .flat_map(|i| [(i % 300) as u8, 90, 200, 255])
+            .collect();
+        let photo = tmp.join("photo.png");
+        std::fs::write(
+            &photo,
+            still::encode(&rgba, (300, 200), Encode::Png).unwrap(),
+        )
+        .unwrap();
+        c.project_new("Stills", "16:9", "master", "editelier")
+            .unwrap();
+        c.import(None, &[photo.display().to_string()]).unwrap();
+        let p = c.engine.project();
+        let media = p.media[0].id.to_string();
+        c.run_command("timeline.append", &serde_json::json!({ "media_id": media }))
+            .unwrap();
+        let clip = c.engine.project().timeline.main[0].id.to_string();
+        let f = serde_json::json!({"aspect": "1:1", "angle": 5.0});
+        c.run_command(
+            "framing.set",
+            &serde_json::json!({"clip_id": clip, "framing": f}),
+        )
+        .unwrap();
+        let want = c.engine.project().timeline.main[0]
+            .framing
+            .window(0.0, (300, 200))
+            .pixels();
+        let out = |name: &str| tmp.join(name).display().to_string();
+        let a = c
+            .export_still(&out("a.png"), Some(0.0), Some(&clip), None)
+            .unwrap();
+        let s = still::decode(&a, 8192).unwrap();
+        assert_eq!((s.frame.width, s.frame.height), want);
+        assert_eq!((s.orientation, want.0), (1, want.1), "square, upright");
+        let b = c
+            .export_still(&out("b.jpg"), Some(0.0), None, Some(80))
+            .unwrap();
+        let s = still::decode(&b, 8192).unwrap();
+        let p = c.engine.project();
+        assert_eq!(
+            (s.frame.width, s.frame.height),
+            (p.settings.width, p.settings.height)
+        );
+        let again = c
+            .export_still(&out("a.png"), None, Some(&clip), None)
+            .unwrap();
+        assert_ne!(again, a, "never overwrites");
+        for (path, q, id) in [
+            (out("x.exe"), None, None),
+            (out("x.jpg"), Some(0), None),
+            (out("x.jpg"), Some(101), None),
+            (out("x.png"), None, Some("999")),
+            (r"C:\nowhere-at-all\x.png".to_string(), None, None),
+        ] {
+            assert!(
+                c.export_still(&path, Some(0.0), id, q).is_err(),
+                "{path} {q:?} {id:?}"
+            );
+        }
+        assert!(
+            c.export_still(&out("x.png"), Some(f64::NAN), None, None)
+                .is_err()
         );
     }
 

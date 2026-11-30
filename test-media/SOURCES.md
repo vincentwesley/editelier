@@ -12,6 +12,7 @@ Everything here except this file is gitignored and **self-generated**: run `scri
 | `rot90_h264.mov` | MOV with a 90° display matrix |
 | `vp9_opus_360p.mkv` | VP9 + Opus (royalty-free path) |
 | `still_alpha.png`, `still.jpg` | stills (PNG with alpha) |
+| `still16.png`, `still16.tif`, `still.webp`, `still_9000x3000.jpg` | M4 stills (A-IMPORT-04): `testsrc2` as 16-bit PNG and TIFF, lossless WebP, and a 27 MP JPEG wider than the 8192 px upload limit; all self-made, CC0 |
 | `tone_48k.wav`, `tone_44k.mp3` | PCM 48 kHz stereo, MP3 44.1 kHz (resample path) |
 | `marker_360p_h264_aac.mp4` | 640x360 H.264 with an asymmetric corner marker (red top-left, lime top-right, blue bottom-left) |
 | `phone_rot90cw_h264.mp4` | the marker clip remuxed with a phone-style display matrix: rotate 90° clockwise (ffprobe rotation −90) |

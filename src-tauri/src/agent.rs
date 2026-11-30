@@ -53,7 +53,7 @@ use windows::Win32::UI::WindowsAndMessaging::GetWindowRect;
 use windows::core::{HSTRING, PWSTR};
 
 /// The fixed allow-list. Anything else is "method not found".
-pub const METHODS: [&str; 16] = [
+pub const METHODS: [&str; 17] = [
     "mixer_meters",
     "run_command",
     "snapshot",
@@ -64,6 +64,7 @@ pub const METHODS: [&str; 16] = [
     "frame_hash",
     "export_start",
     "export_status",
+    "export_still",
     "screenshot",
     "looks_list",
     "grade_thumbnails",
@@ -106,6 +107,16 @@ pub enum Call {
     },
     ExportStatus {
         job: String,
+    },
+    /// `.jpg`/`.png` path validated like an export path (never overwrites).
+    ExportStill {
+        path: String,
+        #[serde(default)]
+        at: Option<f64>,
+        #[serde(default)]
+        clip: Option<String>,
+        #[serde(default)]
+        quality: Option<u32>,
     },
     Screenshot {
         path: String,
@@ -443,6 +454,15 @@ fn exec(app: &AppHandle, jobs: &Jobs, call: Call) -> ApiResult<Value> {
             .get(&job)
             .cloned()
             .unwrap_or_else(|| json!({"job": job, "state": "unknown"})),
+        Call::ExportStill {
+            path,
+            at,
+            clip,
+            quality,
+        } => {
+            let p = core.export_still(&path, at, clip.as_deref(), quality)?;
+            json!({"path": p.display().to_string()})
+        }
         Call::LooksList {} => to_json(&crate::commands::looks()),
         Call::GradeThumbnails { clip, at } => to_json(&core.grade_thumbnails(&clip, at)?),
         Call::GradeAutoFix { clip, at } => to_json(&core.grade_auto_fix(&clip, at)?),
@@ -662,6 +682,9 @@ mod tests {
             ("preview_before_after", json!({"mode": "split", "x": "0.5"})),
             ("grade_auto_fix", json!({"clip": 3})),
             ("preview_show_skin_mask", json!({"on": "yes"})),
+            ("export_still", json!({})),
+            ("export_still", json!({"path": "a.png", "quality": "high"})),
+            ("export_still", json!({"path": "a.png", "shell": true})),
         ] {
             let (v, _, seen) = run(&req(TOKEN, m, p));
             assert_eq!(v["error"]["code"], -32602, "{m}");

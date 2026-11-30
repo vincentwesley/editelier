@@ -9,7 +9,9 @@ use std::sync::Arc;
 /// 2 added clip and project grades (D24), which default to neutral when a v1 file lacks them.
 /// 3 added free tracks, keyframes, transitions, speed and the mixer (D26): v1/v2 `titles` and
 /// `music` migrate into a "Titles" video track and a "Music" audio track.
-pub const FORMAT_VERSION: u32 = 3;
+/// 4 added per-clip crop, straighten and pan/zoom (`framing`, D27); older files have none, so
+/// they read unchanged. The bump keeps older builds from opening (and silently dropping) it.
+pub const FORMAT_VERSION: u32 = 4;
 
 #[derive(Serialize)]
 struct Out<'a> {

@@ -140,6 +140,8 @@ Every corpus file: probe succeeds, thumbnail + waveform produced, VFR flag corre
 | A-IMPORT-03 | Stills + RAW in M1: graceful (still as image clip or clear error); full support M4/M9 |
 | A-IMPORT-04 (M4), A-IMPORT-05 (M9) | Stills and RAW fully supported |
 
+A-IMPORT-04 (M4, D27) runner: `cargo xtask accept A-IMPORT-04`, partial. media `still::` unit tests (8/16-bit + float decode, EXIF orientation + camera fields, ICC → sRGB, downscale, malformed corpus: truncated JPEG, PNG declaring 100000², bad EXIF, bad ICC, non-images; still export encode) and `stills_corpus` (JPEG/PNG/16-bit PNG/16-bit TIFF/WebP/27 MP JPEG, EXIF orientation 1..8 + PNG `eXIf`); core `v3_projects_load_and_still_framing_is_undoable` (format v4 migration, crop/straighten/pan-zoom undo + validation); app `still_export_writes_framed_srgb_photos` (framed clip and timeline frame to PNG/JPEG, sRGB-tagged, upright, path/quality refusals); render `half_float_stills_enter_the_grade_path` + `photo_crop_straighten_golden` (GPU, SKIP flagged). Not covered: HEIC/AVIF (need the Store extensions; WIC path with the D23-style message), CC0 camera photos.
+
 | Corpus id | Content | Source |
 |---|---|---|
 | C-phone-hevc | Phone HEVC 10-bit HLG, 4K | owner-shot, no people (NEEDS-VIN) |

@@ -51,6 +51,12 @@ Make 'vp9_opus_360p.mkv' (@('-f', 'lavfi', '-i', "testsrc2=size=640x360:rate=30:
 # Stills and audio
 Make 'still_alpha.png' @('-f', 'lavfi', '-i', 'testsrc2=size=640x480,format=rgba,geq=r=r(X\,Y):g=g(X\,Y):b=b(X\,Y):a=X/3', '-frames:v', '1')
 Make 'still.jpg' @('-f', 'lavfi', '-i', 'testsrc2=size=800x600', '-frames:v', '1', '-q:v', '3')
+# M4 stills (A-IMPORT-04, D27): 16-bit PNG and TIFF, lossless WebP, and a 27 MP JPEG wider than the
+# 8192 px upload limit (decoded downscaled).
+Make 'still16.png' @('-f', 'lavfi', '-i', 'testsrc2=size=640x480', '-frames:v', '1', '-pix_fmt', 'rgb48be')
+Make 'still16.tif' @('-f', 'lavfi', '-i', 'testsrc2=size=640x480', '-frames:v', '1', '-pix_fmt', 'rgb48le')
+Make 'still.webp' @('-f', 'lavfi', '-i', 'testsrc2=size=640x480', '-frames:v', '1', '-c:v', 'libwebp', '-lossless', '1')
+Make 'still_9000x3000.jpg' @('-f', 'lavfi', '-i', 'testsrc2=size=9000x3000', '-frames:v', '1', '-q:v', '5')
 Make 'tone_48k.wav' @('-f', 'lavfi', '-i', 'sine=frequency=440:sample_rate=48000:duration=3', '-ac', '2', '-c:a', 'pcm_s16le')
 Make 'tone_44k.mp3' @('-f', 'lavfi', '-i', 'sine=frequency=1000:sample_rate=44100:duration=3', '-c:a', 'libmp3lame', '-b:a', '128k')
 

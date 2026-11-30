@@ -3,9 +3,9 @@
 
 use crate::library::{Library, Proxy};
 use editelier_core::{
-    Anim, Body, Command, Ease, Error as CoreError, FrameRate, Grade, GradeParts, Id, MediaKind,
-    NewItem, Place, Project, Prop, Session, Speed, Strip, TICKS_PER_SECOND, Tick, TitleClip,
-    TitleStyle, TrackKind, Transition,
+    Anim, Body, Command, Ease, Error as CoreError, FrameRate, Framing, Grade, GradeParts, Id,
+    MediaKind, NewItem, Place, Project, Prop, Session, Speed, Strip, TICKS_PER_SECOND, Tick,
+    TitleClip, TitleStyle, TrackKind, Transition,
 };
 use serde::Serialize;
 use serde::de::DeserializeOwned;
@@ -278,6 +278,7 @@ pub fn label(name: &'static str) -> &'static str {
         "set_speed" => "Speed",
         "set_track_mix" => "Mixer",
         "set_master_gain" => "Master volume",
+        "set_framing" => "Crop and straighten",
         other => other,
     }
 }
@@ -1068,6 +1069,23 @@ pub fn translate(p: &Project, name: &str, a: &Value) -> ApiResult<Vec<Command>> 
             mix: de::<Strip>(a, "mix", "That mixer setting isn't valid.")?,
             drag: drag(a)?,
         }],
+        "framing.set" => {
+            let framing: Framing = de(a, "framing", "That crop isn't valid.")?;
+            let p = &framing.pan;
+            let nums = framing
+                .crop
+                .iter()
+                .chain(p.iter().flat_map(|p| p.from.iter().chain(&p.to)))
+                .chain([&framing.angle]);
+            if !nums.into_iter().all(|v| v.is_finite()) {
+                return Err(invalid("crop values must be numbers"));
+            }
+            vec![Command::SetFraming {
+                id: id_of(a, "clip_id")?,
+                framing,
+                drag: drag(a)?,
+            }]
+        }
         "mix.master" => vec![Command::SetMasterGain {
             gain_db: value(a, "gain_db")?,
             drag: drag(a)?,
@@ -1287,6 +1305,50 @@ mod tests {
         for bad in [json!({"media_id": "1"}), json!({"media_id": "1", "on": 1})] {
             assert!(translate(s.project(), "media.set_apple_log", &bad).is_err());
         }
+    }
+
+    #[test]
+    fn framing_edits_are_strict_and_undoable() {
+        let mut s = session();
+        run(&mut s, "timeline.append", json!({"media_id": "1"}));
+        let id = s.project().timeline.main[0].id.to_string();
+        let f = json!({"crop": [0.1, 0.0, 0.8, 1.0], "aspect": "4:5", "angle": -2.0,
+            "pan": {"from": [0.0, 0.0, 1.0, 1.0], "to": [0.2, 0.2, 0.6, 0.6]}});
+        run(
+            &mut s,
+            "framing.set",
+            json!({"clip_id": id, "framing": f, "drag": 9}),
+        );
+        let fr = s.project().timeline.main[0].framing;
+        assert_eq!(
+            (fr.aspect, fr.angle),
+            (editelier_core::Aspect::Portrait, -2.0)
+        );
+        assert_eq!(fr.pan.unwrap().ease, Ease::InOut);
+        assert_eq!(label(s.undo_label().unwrap()), "Crop and straighten");
+        for bad in [
+            json!({"clip_id": id, "framing": {"angle": 1e40}}),
+            json!({"clip_id": id, "framing": {"crop": [0, 0, 1]}}),
+            json!({"clip_id": id, "framing": {"crop": [0, 0, 1, 1], "zoom": 2}}),
+            json!({"clip_id": id, "framing": {"aspect": "3:2"}}),
+            json!({"clip_id": id, "framing": "full"}),
+            json!({"framing": {}}),
+        ] {
+            assert!(
+                translate(s.project(), "framing.set", &bad).is_err(),
+                "{bad}"
+            );
+        }
+        // In range for JSON but not for the core command.
+        let c = translate(
+            s.project(),
+            "framing.set",
+            &json!({"clip_id": id, "framing": {"angle": 50}}),
+        )
+        .unwrap();
+        assert!(s.execute(&c[0]).is_err());
+        s.undo();
+        assert!(s.project().timeline.main[0].framing.is_identity());
     }
 
     #[test]

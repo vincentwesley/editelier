@@ -747,6 +747,36 @@ fn plan(id: &str) -> Option<(Vec<Act>, &'static str)> {
             ])],
             "partial",
         ),
+        "A-IMPORT-04" => (
+            vec![
+                core(&["test", "-p", "editelier-media", "--lib", "still::"]),
+                core(&[
+                    "test",
+                    "-p",
+                    "editelier-media",
+                    "--test",
+                    "media",
+                    "stills_corpus",
+                ]),
+                core(&[
+                    "test",
+                    "-p",
+                    "editelier-core",
+                    "--test",
+                    "core",
+                    "v3_projects_load_and_still_framing_is_undoable",
+                ]),
+                core(&[
+                    "test",
+                    "-p",
+                    "editelier",
+                    "still_export_writes_framed_srgb_photos",
+                ]),
+                gpu("half_float_stills_enter_the_grade_path"),
+                gpu("photo_crop_straighten_golden"),
+            ],
+            "partial: synthetic stills (8/16-bit, float, EXIF, ICC, malformed corpus), model v4, crop/straighten golden, still export; HEIC/AVIF only with the Store extensions; no CC0 camera photos yet",
+        ),
         "A-UI-01" => (vec![E2e], "full (Short and YouTube paths)"),
         "A-UI-02" => (
             vec![E2e],

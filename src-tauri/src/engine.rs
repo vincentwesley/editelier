@@ -12,7 +12,7 @@
 use crate::api::ApiResult;
 use crate::library::{Decoders, Library, MediaEntry, OwnedFrame};
 use crate::mix;
-use editelier_core::{Id, Layer, Project, Tick};
+use editelier_core::{Id, Layer, Project, Tick, Xf};
 use editelier_media::Tools;
 use editelier_render::{BeforeAfter, Draw, Interop, RenderError, Renderer, neutral_grade};
 use std::collections::BTreeMap;
@@ -118,9 +118,13 @@ impl Composer {
         for l in &layers {
             match l {
                 Layer::Video {
-                    clip, xf, opacity, ..
+                    clip,
+                    source_time,
+                    xf,
+                    opacity,
+                    ..
                 } => {
-                    if self.fill(slot, p, *clip, pics, frame, &mut done)? {
+                    if self.fill(slot, p, (*clip, *source_time), pics, frame, &mut done)? {
                         draws.push(Draw::Clip {
                             slot,
                             xf: *xf,
@@ -135,8 +139,9 @@ impl Composer {
                     kind,
                     progress,
                 } => {
-                    let sa = self.fill(slot, p, a.clip, pics, frame, &mut done)?;
-                    let sb = self.fill(slot + 1, p, b.clip, pics, frame, &mut done)?;
+                    let sa = self.fill(slot, p, (a.clip, a.source_time), pics, frame, &mut done)?;
+                    let sb =
+                        self.fill(slot + 1, p, (b.clip, b.source_time), pics, frame, &mut done)?;
                     draws.push(Draw::Transition {
                         a: sa.then_some((slot, a.xf, a.opacity)),
                         b: sb.then_some((slot + 1, b.xf, b.opacity)),
@@ -157,12 +162,51 @@ impl Composer {
         Ok(done)
     }
 
-    /// Puts clip `clip`'s picture and grade into slot `i`; false when it has no picture.
+    /// Draws only clip `clip` at timeline time `t` (still export): its picture, grade and
+    /// framing at its own framed resolution, no other layers or titles. Returns that size;
+    /// `None` when the clip isn't shown at `t` or has no picture in `pics`.
+    pub fn draw_clip(
+        &mut self,
+        p: &Project,
+        t: Tick,
+        clip: Id,
+        pics: &[Pic],
+    ) -> Result<Option<(u32, u32)>, RenderError> {
+        let Some(st) = video_sources(&p.layers_at(t))
+            .into_iter()
+            .find(|s| s.0 == clip)
+            .map(|s| s.2)
+        else {
+            return Ok(None);
+        };
+        let Some(pic) = pics.iter().find(|x| x.clip == clip) else {
+            return Ok(None);
+        };
+        let f = &pic.frame;
+        let upright = f.orient.size((f.width, f.height));
+        let size = p
+            .framing_at(clip, st)
+            .map_or(upright, |(fr, u)| fr.window(u, upright).pixels());
+        let frame = p.settings.fps.frame_at(t).max(0) as u64;
+        if !self.fill(0, p, (clip, st), pics, frame, &mut Drawn::default())? {
+            return Ok(None);
+        }
+        let only = Draw::Clip {
+            slot: 0,
+            xf: Xf::IDENTITY,
+            opacity: 1.0,
+        };
+        self.renderer.compose_layers(size, &[only], 1.0);
+        Ok(Some(size))
+    }
+
+    /// Puts clip `clip`'s picture, grade and framing at `source_time` into slot `i`; false when
+    /// it has no picture.
     fn fill(
         &mut self,
         i: usize,
         p: &Project,
-        clip: Id,
+        (clip, source_time): (Id, Tick),
         pics: &[Pic],
         frame: u64,
         done: &mut Drawn,
@@ -175,6 +219,8 @@ impl Composer {
             .or_else(|| p.clip(clip).map(|c| c.grade.resolve(lib)))
             .unwrap_or_else(neutral_grade);
         self.renderer.set_slot_grade(i, &grade, frame);
+        self.renderer
+            .set_slot_framing(i, p.framing_at(clip, source_time));
         if self.shown.len() <= i {
             self.shown.resize(i + 1, None);
         }

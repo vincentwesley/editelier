@@ -5,7 +5,7 @@
 //! lengths); free `tracks` hold items placed at an absolute time or anchored to a main clip, so a
 //! ripple edit on main moves anchored items without rewriting anything.
 
-use crate::{Anim, Ease, Grade, Prop, Xf};
+use crate::{Anim, Ease, Framing, Grade, Prop, Xf};
 use craft_time::{FrameRate, Tick};
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
@@ -148,6 +148,9 @@ pub struct Clip {
     /// Main track only: the transition into the next clip, centred on the cut.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub out: Option<Transition>,
+    /// Crop, straighten and pan/zoom (format v4); absent = the whole picture.
+    #[serde(default, skip_serializing_if = "Framing::is_identity")]
+    pub framing: Framing,
 }
 
 impl Clip {
@@ -161,6 +164,7 @@ impl Clip {
             speed: Speed::default(),
             anim: Anim::default(),
             out: None,
+            framing: Framing::default(),
         }
     }
 
@@ -543,6 +547,19 @@ impl Project {
                 _ => None,
             }
         })
+    }
+
+    /// Framing of video clip `id` and its pan/zoom progress (0 on the first frame, 1 on the last)
+    /// at `source_time`; `None` when the clip shows its whole picture.
+    pub fn framing_at(&self, id: Id, source_time: Tick) -> Option<(Framing, f64)> {
+        let c = self.clip(id).filter(|c| !c.framing.is_identity())?;
+        let span = (c.duration() - self.settings.fps.frame_duration()).0;
+        let u = if span > 0 {
+            (source_time - c.source_in).0 as f64 / span as f64
+        } else {
+            0.0
+        };
+        Some((c.framing, u.clamp(0.0, 1.0)))
     }
 
     /// Free-track items with their resolved start, track by track.

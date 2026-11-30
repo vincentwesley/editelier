@@ -18,7 +18,8 @@ use windows::Win32::Graphics::Direct3D11::ID3D11Device;
 pub const MEDIA_EXTS: &[&str] = &[
     "mp4", "m4v", "mov", "mkv", "webm", "avi", "mts", "m2ts", "wmv", // video
     "mp3", "wav", "m4a", "aac", "flac", "ogg", "opus", "wma", // audio
-    "jpg", "jpeg", "png", "heic", "heif", "bmp", "tif", "tiff", "gif", "webp", // stills
+    "jpg", "jpeg", "png", "heic", "heif", "avif", "bmp", "tif", "tiff", "gif",
+    "webp", // stills
 ];
 
 /// A still's default length on the timeline.
@@ -534,6 +535,11 @@ impl OwnedFrame {
                 (None, PixelFormat::Nv12) => Pixels::Nv12 { data, stride },
                 (None, PixelFormat::P010) => Pixels::P010 { data, stride },
                 (None, PixelFormat::Rgba8) => Pixels::Rgba8 { data, stride },
+                (None, PixelFormat::RgbaF16 | PixelFormat::RgbaF16Linear) => Pixels::RgbaF16 {
+                    data,
+                    stride,
+                    linear: self.format == PixelFormat::RgbaF16Linear,
+                },
             },
             color: self.color,
             orient: self.orient,
@@ -566,8 +572,13 @@ pub struct Decoders {
     interop: Option<Interop>,
     open: Vec<Open>,
     generation: u64,
-    stills: HashMap<PathBuf, Arc<OwnedFrame>>,
+    /// Recently shown stills, newest last (decoded once, reused for every frame of the clip).
+    stills: Vec<(PathBuf, Arc<OwnedFrame>)>,
 }
+
+/// Decoded stills kept per thread: a photo can be 8192 px a side (up to ~400 MB as half floats).
+// ponytail: count-based cap; switch to a byte budget if carousel projects keep many on screen.
+const MAX_STILLS: usize = 3;
 
 /// Open decoders per thread (oldest dropped first).
 const MAX_DECODERS: usize = 8;
@@ -580,7 +591,7 @@ impl Decoders {
             interop: None,
             open: Vec::new(),
             generation: 0,
-            stills: HashMap::new(),
+            stills: Vec::new(),
         }
     }
 
@@ -621,13 +632,16 @@ impl Decoders {
         proxy: bool,
     ) -> ApiResult<Arc<OwnedFrame>> {
         if e.probe.kind == editelier_media::MediaKind::Image {
-            if let Some(s) = self.stills.get(&e.path) {
-                return Ok(s.clone());
+            if let Some(i) = self.stills.iter().position(|(p, _)| *p == e.path) {
+                let s = self.stills.remove(i);
+                self.stills.push(s.clone());
+                return Ok(s.1);
             }
-            let f = win::wic::decode_image(&e.path)?;
-            // WIC already turned the still upright.
-            let still = Arc::new(own(f, e.color, false, Orient::default())?);
-            self.stills.insert(e.path.clone(), still.clone());
+            let still = Arc::new(decode_still(e)?);
+            if self.stills.len() >= MAX_STILLS {
+                self.stills.remove(0);
+            }
+            self.stills.push((e.path.clone(), still.clone()));
             return Ok(still);
         }
         let (path, v, index, used_proxy) = match (&e.proxy, proxy) {
@@ -743,6 +757,19 @@ fn proxy_color(e: &MediaEntry, height: u32) -> SourceColor {
         return e.color;
     }
     SourceColor::from_tags(Some("bt709"), Some("tv"), height)
+}
+
+/// A still at most [`editelier_media::still::UPLOAD_SIDE`] a side: JPEG/PNG/WebP/TIFF through the
+/// platform-free decoder (EXIF orientation applied by the compositor), the rest through WIC
+/// (already upright).
+fn decode_still(e: &MediaEntry) -> ApiResult<OwnedFrame> {
+    use editelier_media::still;
+    if still::handles(&e.path) {
+        let s = still::decode(&e.path, still::UPLOAD_SIDE)?;
+        return own(s.frame, e.color, false, Orient(s.orientation));
+    }
+    let f = win::wic::decode_image(&e.path, still::UPLOAD_SIDE)?;
+    own(f, e.color, false, Orient::default())
 }
 
 fn own(f: Frame, color: SourceColor, proxy: bool, orient: Orient) -> ApiResult<OwnedFrame> {

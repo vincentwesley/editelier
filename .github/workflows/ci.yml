@@ -80,3 +80,5 @@ jobs:
           --skip transitions_match_cpu_reference
           --skip fused_look_upload_matches_the_grade_pass
           --skip hlg_proxy_previews_like_the_original
+          --skip half_float_stills_enter_the_grade_path
+          --skip photo_crop_straighten_golden
