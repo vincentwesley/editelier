@@ -121,6 +121,8 @@ fn main() {
             commands::export_start,
             commands::export_cancel,
             commands::export_still,
+            commands::export_carousel,
+            commands::framing_source,
             commands::reveal_path,
             commands::looks_list,
             commands::grade_thumbnails,
