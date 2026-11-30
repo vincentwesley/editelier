@@ -1,6 +1,7 @@
 // Shared site facts. Keep in step with the latest GitHub release notes.
-export const DOWNLOAD_URL = "https://github.com/vincentwesley/editelier/releases/latest";
-export const VERSION = "0.2.0";
+export const VERSION = "0.3.0";
+// Pre-releases are skipped by /releases/latest, so link the exact tag.
+export const DOWNLOAD_URL = `https://github.com/vincentwesley/editelier/releases/tag/v${VERSION}`;
 
 /** The built-in looks, names and lines as the app shows them (crates/editelier-core/looks/*.json). */
 export const LOOKS: { id: string; name: string; line: string }[] = [
