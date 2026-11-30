@@ -452,80 +452,148 @@ pub fn stream_audio(
 
 /// Time-stretches a 48 kHz stereo f32 LE file by `tempo` (2 = twice as fast, pitch kept) with
 /// the LGPL `atempo` filter into `dst` (same format). One `atempo` takes 0.5..=100, so slower
-/// tempos chain several. The helper has no raw PCM muxer, so it writes WAV and the samples are
-/// copied out of its `data` chunk.
+/// tempos chain several.
+///
+/// A/V sync (A-CUT-09): `atempo` (WSOLA, 2048-sample window at 48 kHz) runs at a steady offset
+/// from the ideal `t / tempo` mapping, so onsets after a pause land ~W/2/tempo early when
+/// slowing down. Compensated here: a -140 dBFS deterministic dither (in digital silence the
+/// alignment search otherwise picks its window edge and drifts), a silent warm-up so the start
+/// runs in that steady state too, and the fitted offset trimmed off the front. What stays is
+/// WSOLA's per-onset jitter (about +-W/4; docs/ACCEPTANCE.md A-CUT-09).
 pub fn atempo(tools: &Tools, src: &Path, dst: &Path, tempo: f64) -> Result<()> {
-    let wav = dst.with_extension("wav");
-    let res = atempo_wav(tools, src, &wav, tempo).and_then(|()| wav_data_to(&wav, dst));
-    let _ = std::fs::remove_file(&wav);
-    res
-}
-
-fn atempo_wav(tools: &Tools, src: &Path, dst: &Path, tempo: f64) -> Result<()> {
     if !(0.01..=100.0).contains(&tempo) {
         return Err(Error::Unsupported(format!("speed {tempo} is out of range")));
     }
-    let mut chain = Vec::new();
+    let mut stages = Vec::new();
     let mut t = tempo;
     while t < 0.5 {
-        chain.push("atempo=0.5".to_owned());
+        stages.push(0.5);
         t /= 0.5;
     }
-    chain.push(format!("atempo={t:.9}"));
-    let af = chain.join(",");
-    run(
-        &tools.ffmpeg,
-        os_args![
-            "-v",
-            "error",
-            "-f",
-            "f32le",
-            "-ar",
-            "48000",
-            "-ac",
-            "2",
-            "-i",
-            src,
-            "-af",
-            &af,
-            "-c:a",
-            "pcm_f32le",
-            "-bitexact",
-            "-f",
-            "wav",
-            "-y",
-            dst
-        ],
-    )?;
-    Ok(())
+    stages.push(t);
+    const WARM: u64 = 12_000; // output samples cut from the front: 0.25 s, several windows
+    let pre = ((WARM as f64 + atempo_offset(&stages)) * tempo).round() as u64;
+    let mut af: Vec<String> = stages.iter().map(|t| format!("atempo={t:.9}")).collect();
+    af.push(format!("atrim=start_sample={WARM}"));
+    let input = dst.with_extension("in");
+    let res = dither_to(src, &input, pre).and_then(|()| {
+        run(
+            &tools.ffmpeg,
+            os_args![
+                "-v",
+                "error",
+                "-f",
+                "f32le",
+                "-ar",
+                "48000",
+                "-ac",
+                "2",
+                "-i",
+                &input,
+                "-af",
+                &af.join(","),
+                "-c:a",
+                "pcm_f32le",
+                "-f",
+                "f32le",
+                "-y",
+                dst
+            ],
+        )
+    });
+    let _ = std::fs::remove_file(&input);
+    res.map(drop)
 }
 
-/// Copies the payload of `wav`'s `data` chunk to `dst`.
-fn wav_data_to(wav: &Path, dst: &Path) -> Result<()> {
-    use std::io::{Read, Seek, SeekFrom};
-    let bad = || Error::Codec("time-stretch output is not a WAV file".into());
-    let mut f = std::fs::File::open(wav)?;
-    let mut head = [0u8; 12];
-    f.read_exact(&mut head)?;
-    if &head[..4] != b"RIFF" || &head[8..] != b"WAVE" {
-        return Err(bad());
-    }
-    loop {
-        let mut ch = [0u8; 8];
-        f.read_exact(&mut ch).map_err(|_| bad())?;
-        let len = u32::from_le_bytes([ch[4], ch[5], ch[6], ch[7]]);
-        if &ch[..4] == b"data" {
-            let mut out = std::fs::File::create(dst)?;
-            std::io::copy(&mut f.take(u64::from(len)), &mut out)?;
-            return Ok(());
+/// How early (output samples) a chain of `atempo` stages places onsets in its steady state.
+/// ponytail: fitted on 10 ms tone bursts at 0.5..2x against FFmpeg 8.1/9.0 af_atempo.c (mean
+/// residual <= ~2 ms); refit if its alignment search changes.
+fn atempo_offset(stages: &[f64]) -> f64 {
+    const W: f64 = 2048.0; // af_atempo.c window: sample_rate / 24, rounded up to a power of two
+    let one = |t: f64| {
+        if t < 1.0 {
+            W / 2.0 / t - 0.15 * W
+        } else {
+            0.1 * W * (1.0 - 1.0 / t)
         }
-        f.seek(SeekFrom::Current(i64::from(len) + i64::from(len & 1)))?;
+    };
+    // Each stage's offset is shrunk or stretched by the stages after it.
+    (0..stages.len())
+        .map(|k| one(stages[k]) / stages[k + 1..].iter().product::<f64>())
+        .sum()
+}
+
+/// Writes `pre` silent stereo frames then `src` (f32 LE) to `dst`, each sample plus a
+/// deterministic +-1e-7 dither.
+fn dither_to(src: &Path, dst: &Path, pre: u64) -> Result<()> {
+    use std::io::{Read, Write};
+    let mut seed = 0x2545_f491_u32;
+    let mut noise = move || {
+        seed ^= seed << 13;
+        seed ^= seed >> 17;
+        seed ^= seed << 5;
+        (f64::from(seed) / f64::from(u32::MAX) - 0.5) as f32 * 2e-7
+    };
+    let mut r = std::fs::File::open(src)?;
+    let mut w = std::io::BufWriter::new(std::fs::File::create(dst)?);
+    for _ in 0..pre * 2 {
+        w.write_all(&noise().to_le_bytes())?;
     }
+    let mut buf = vec![0u8; 1 << 16];
+    let mut fill = 0;
+    loop {
+        let n = r.read(&mut buf[fill..])?;
+        fill += n;
+        let whole = fill - fill % 4;
+        for b in buf[..whole].as_chunks_mut::<4>().0 {
+            *b = (f32::from_le_bytes(*b) + noise()).to_le_bytes();
+        }
+        w.write_all(&buf[..whole])?;
+        buf.copy_within(whole..fill, 0);
+        fill -= whole;
+        if n == 0 {
+            break;
+        }
+    }
+    w.flush()?;
+    Ok(())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The shipped helper (not the oracle) streams royalty-free audio as raw f32le.
+    #[test]
+    fn stream_audio_royalty_free_through_helper() {
+        let Ok(tools) = Tools::locate() else {
+            return eprintln!("SKIP: no FFmpeg helper");
+        };
+        let media = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../test-media");
+        for name in ["vp9_opus_360p.mkv", "tone_44k.mp3"] {
+            let path = media.join(name);
+            if !path.is_file() {
+                eprintln!("SKIP: {name} missing; run scripts/make-test-media.ps1");
+                continue;
+            }
+            let p = probe(&tools, &path).unwrap();
+            let a = &p.audio[0];
+            let (mut n, mut peak) = (0usize, 0f32);
+            stream_audio(&tools, &path, a, &mut |ch, s| {
+                assert_eq!(ch, a.channels.max(1));
+                n += s.len() / ch as usize;
+                peak = s.iter().fold(peak, |m, x| m.max(x.abs()));
+                Ok(())
+            })
+            .unwrap_or_else(|e| panic!("{name}: {e}"));
+            let want = p.duration_us.unwrap() as f64 * 48e-3;
+            assert!(
+                (n as f64 / want - 1.0).abs() < 0.05,
+                "{name}: {n} of {want}"
+            );
+            assert!(peak > 0.01, "{name}: silent");
+        }
+    }
 
     #[test]
     fn allow_list_excludes_patent_pool_codecs() {

@@ -55,6 +55,8 @@ Method: per timeline frame, the debug command `render_frame_hash --stage decoded
 | A-CUT-09 (M3) | Speed change (rational rate r) | clip frame k shows source floor(k·r); audio sample count ±1; A/V offset ≤ 1 ms over 60 s; pitch within ±1 % |
 | A-CUT-07 | Seek accuracy: 20 random seeks per fixture (CFR, VFR, B-frames, edit list, HEVC 10-bit, HLG) | returned PTS = `ffprobe -show_frames` PTS for 100% of seeks |
 
+A-CUT-09 notes (keep-pitch, 2026-11-30): varispeed meets ≤ 1 ms on every pulse. Root cause of the old 8–30 ms early audio: in digital silence `atempo`'s cross-correlation is all zero, so its search takes the window edge and runs W/2 (1024 samples) ahead, W/(2·tempo) early in output. `ffmpeg::atempo` dithers at −140 dBFS, warms up on 0.25 s of silence and trims the fitted steady offset (`atempo_offset`). Measured on the 60 s pulse test: mean offset −0.3 ms at 1.5x, +0.07 ms at 0.75x (asserted ≤ 1 ms). Each onset keeps WSOLA's per-fragment jitter (about ±W/4, asserted ≤ 15 ms), inherent to `atempo`'s fixed 2048-sample window and well inside lip-sync tolerance (ITU-R BT.1359: early > 45 ms).
+
 ## A-QUAL: output quality and conformance
 
 | Id | Check | Pass |

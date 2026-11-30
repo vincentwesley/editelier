@@ -9,7 +9,7 @@ From the repo root inside WSL2 Ubuntu 24.04 (root, or a user with sudo for the a
 bash packaging/build-ffmpeg.sh
 ```
 
-From Windows (distro `editelier-build`, run from PowerShell, not Git Bash, which rewrites `/mnt/c` paths): `wsl -d editelier-build -u root -- env JOBS=2 bash "/mnt/c/Coding Projects/editelier/packaging/build-ffmpeg.sh"`. `JOBS` caps `make`/`ninja` parallelism (default `nproc`).
+From Windows (distro `editelier-build`, run from PowerShell, not Git Bash, which rewrites `/mnt/c` paths): `wsl -d editelier-build -u root -- env JOBS=2 bash "/mnt/c/Coding Projects/editelier/packaging/build-ffmpeg.sh"`. `JOBS` caps `make`/`ninja` parallelism (default `nproc`). `OUT` / `SRC_OUT` build elsewhere (e.g. `third_party/ffmpeg-lgpl.new`) so the live build can be swapped in with a rename. Raw PCM muxers are `pcm_f32le`/`pcm_s16le` in `configure` (format names `f32le`/`s16le`); unknown names are dropped with only a warning, so check `ffmpeg -muxers` after a rebuild.
 
 - Output: `third_party/ffmpeg-lgpl/` (`bin/ffmpeg.exe`, `bin/ffprobe.exe`, `avcodec-62`, `avformat-62`, `avfilter-11`, `avutil-60`, `swresample-6`, `swscale-9` DLLs; `LICENSE.txt` = LGPLv2.1 + dav1d + zlib + SVT-AV1 (BSD-3-Clause-Clear and the AOMedia Patent License 1.0) + libopus notices; `SVT-AV1-PATENTS.txt`; `PINNED.txt`) and `third_party/ffmpeg-lgpl-src/` (source tarballs, the script, `CONFIGURE.txt`). Both are gitignored (`/third_party/`). ~11 min on the i5-1335U at full `nproc` before SVT-AV1 (roughly 40 min with `JOBS=2`); ~19 MB total (`avcodec-62.dll` 13 MB with SVT-AV1 + libopus).
 - `cargo xtask package` and `cargo xtask accept A-LEGAL-01` use `third_party/ffmpeg-lgpl/` when it exists and fall back to the dev build (with a warning) otherwise. App/tests: `EDITELIER_FFMPEG_DIR=<repo>/third_party/ffmpeg-lgpl/bin`.
@@ -52,7 +52,7 @@ LGPLv2.1: no `--enable-gpl`, `--enable-version3` or `--enable-nonfree`. `--disab
 --enable-libopus
 --enable-protocol='file,pipe'
 --enable-demuxer='mov,matroska,wav,w64,ogg,flac,mp3,aac,mpegts,avi,image2,png_pipe,jpeg_pipe,rawvideo,pcm_f32le,pcm_s16le'
---enable-muxer='mov,mp4,matroska,webm,wav,ogg,opus,flac,rawvideo,f32le,s16le,null,image2,framemd5'
+--enable-muxer='mov,mp4,matroska,webm,wav,ogg,opus,flac,rawvideo,pcm_f32le,pcm_s16le,null,image2,framemd5'
 --enable-decoder='libdav1d,ffv1,vp8,vp9,theora,opus,vorbis,flac,mp3,mp3float,png,mjpeg,rawvideo,pcm_*'
 --enable-encoder='ffv1,opus,libopus,libsvtav1,flac,png,rawvideo,wrapped_avframe,pcm_*'
 --enable-parser='av1,vp8,vp9,opus,vorbis,flac,mpegaudio,png,mjpeg'
