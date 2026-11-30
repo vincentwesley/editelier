@@ -41,9 +41,10 @@ Goal: anyone can easily make really good cinematic colour on video **and photos*
 
 ## Known gaps
 - 10-bit (P010) frames still go through the CPU on the zero-copy path.
-- HLG/PQ/Apple Log go through the DRT (M2); HLG/PQ proxies still take the SDR path (unverified). Apple Log detection is a heuristic (ProRes + BT.2020 + unnamed transfer) with a per-media override. Video flips from display matrix not handled (rotation is). HEIC untested (no local encoder).
+- HLG/PQ/Apple Log go through the DRT (M2); HLG/PQ/Apple Log proxies keep the source matrix, range and transfer (MF copies code values; 8-bit, luma SSIM 0.998 vs the original). Apple Log detection is a heuristic (ProRes + BT.2020 + unnamed transfer) with a per-media override. Video flips from display matrix not handled (rotation is). HEIC untested (no local encoder).
 - Shipped ffprobe can't read H.264/HEVC bitstreams; MF fills bit depth + colour for the first video stream only (D23). 4:2:2/4:4:4/12-bit profiles and DCI-P3 primaries stay unknown.
-- Graded export is ~2× the neutral cost (colour-quality pass) (grade is a second full-res pass); fuse non-film looks into the input pass if export speed with looks matters.
+- Graded export is ~1.0–1.26× the neutral cost: grades without halation/bloom are fused into the input pass; halation/bloom still take the pyramid + a second full-res pass.
+- Parallel builders sharing one `CARGO_TARGET_DIR` overwrite each other's artifacts (same cargo hashes across worktrees), so tests can run another worktree's code; give concurrent worktrees their own target/build dir.
 - MF limits: no B-frames, AAC max 192 kbps, moov relocation ≤ 4 GiB, no lossless H.264.
 - 150% DPI untested; live drag-resize flicker not eyeballed.
 - `e2e-app` npm audit: high findings only via `extract-zip` (puppeteer download, dev-only, unused).

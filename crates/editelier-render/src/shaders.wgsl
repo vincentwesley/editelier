@@ -159,9 +159,13 @@ struct ClipOut {
 // what fs_grade makes of it with no flags (DRT of the f16-rounded scene, premultiplied).
 @fragment fn fs_clip_neutral(in: VsOut) -> ClipOut {
     let s = clip_scene(in);
-    let q = vec3<f32>(unpack2x16float(pack2x16float(s.rg)), unpack2x16float(pack2x16float(s.ba)).x);
-    let a = unpack2x16float(pack2x16float(s.ba)).y;
-    return ClipOut(s, vec4<f32>(drt(q) * a, a));
+    let q = f16_round(s);
+    return ClipOut(s, vec4<f32>(drt(q.rgb) * q.a, q.a));
+}
+
+// What the grade reads back from the f16 scene texture.
+fn f16_round(s: vec4<f32>) -> vec4<f32> {
+    return vec4<f32>(unpack2x16float(pack2x16float(s.rg)), unpack2x16float(pack2x16float(s.ba)));
 }
 
 fn clip_scene(in: VsOut) -> vec4<f32> {
@@ -564,8 +568,13 @@ fn grain_noise(px: vec2<f32>) -> vec4<f32> {
 @fragment fn fs_grade(in: VsOut) -> @location(0) vec4<f32> {
     let src = textureSample(g_src, g_samp, in.uv);
     let glow = textureSample(g_glow, g_samp, in.uv);
+    return grade_px(src, glow, in.uv, in.pos.xy);
+}
+
+// The grade of one scene-linear pixel (straight alpha) at clip uv / pixel position `pos`.
+fn grade_px(src: vec4<f32>, glow: vec4<f32>, uv: vec2<f32>, pos: vec2<f32>) -> vec4<f32> {
     let f = gu.flags.x;
-    let duv = orient_uv(in.uv, gu.flags.z);
+    let duv = orient_uv(uv, gu.flags.z);
     if (duv.x < gu.film2.w) {
         return vec4<f32>(drt(src.rgb) * src.a, src.a);
     }
@@ -597,7 +606,7 @@ fn grain_noise(px: vec2<f32>) -> vec4<f32> {
         }
         if ((f & F_GRAIN) != 0u) {
             // Luminance-weighted (peak in the mids), mostly shared across channels.
-            let n = grain_noise(in.pos.xy);
+            let n = grain_noise(pos);
             let y = luma709(code);
             let amp = gu.film.z * 0.07 * (0.15 + 3.4 * y * (1.0 - y));
             code += amp * (n.x + 0.3 * n.yzw);
@@ -619,7 +628,7 @@ fn grain_noise(px: vec2<f32>) -> vec4<f32> {
             t = toned(fixed);
         }
         let m = skin_of(t);
-        let stripe = select(0.0, 1.0, ((u32(in.pos.x + in.pos.y) / 4u) & 1u) == 0u);
+        let stripe = select(0.0, 1.0, ((u32(pos.x + pos.y) / 4u) & 1u) == 0u);
         out = mix(out, vec3<f32>(0.37, 0.28, 0.73), m * (0.35 + 0.4 * stripe));
     }
     return vec4<f32>(out * src.a, src.a);
@@ -701,4 +710,13 @@ struct TransU {
         return a * (1.0 - m) + b * m;
     }
     return a * (1.0 - p) + b * p;
+}
+
+//#clipgrade
+// Built as clip + grade (grade bindings moved to group 1) + this: the input pass with a grade
+// that needs no glow pyramid fused in (no second full-res pass). The scene as fs_clip, plus what
+// fs_grade makes of it (from the f16-rounded scene, as the separate pass reads it).
+@fragment fn fs_clip_graded(in: VsOut) -> ClipOut {
+    let s = clip_scene(in);
+    return ClipOut(s, grade_px(f16_round(s), vec4<f32>(0.0), in.uv, in.pos.xy));
 }

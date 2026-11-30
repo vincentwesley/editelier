@@ -617,7 +617,8 @@ mod tests {
     }
 
     /// A-PERF-03/04 bench: a 60 s timeline of `test-media/bench20_{1080p,2160p}30.mp4` (the clip
-    /// three times, a title, its own audio) exported with the YouTube preset; prints BENCH lines
+    /// three times, a title, its own audio) exported with the YouTube preset, neutral then with two
+    /// looks (`BENCH <clip> graded <look>:` lines, not judged); prints BENCH lines
     /// that `cargo xtask accept A-PERF-03/04` judges against the ACCEPTANCE budgets. `cargo test
     /// --release -p editelier -- --ignored export_bench --test-threads=1 --nocapture`.
     #[test]
@@ -674,24 +675,47 @@ mod tests {
                 &json!({"start": 0, "duration": fps.tick_of(300).0, "text": "Editelier"}),
             )
             .unwrap();
-            let project = core.engine.project();
-            let job = Job {
-                media: core.lib.read().unwrap().clone(),
-                project: project.clone(),
-                preset: preset_for(ui, &project).unwrap(),
-                path: tmp.join("bench.mp4"),
-                range: (Tick::ZERO, fps.tick_of(1800)),
-                cancel: CancelToken::default(),
-            };
-            let done = run_job(job, tools, &gpu);
-            eprintln!(
-                "BENCH {name}: {} frames in {:.2} s = {:.2}x realtime on {}",
-                done.frames,
-                done.seconds,
-                60.0 / done.seconds,
-                done.encoder
-            );
-            assert_eq!(done.frames, 1800);
+            let clips: Vec<_> = core
+                .engine
+                .project()
+                .timeline
+                .main
+                .iter()
+                .map(|c| c.id.to_string())
+                .collect();
+            // Neutral (the A-PERF line), then a look without film (fused into the input pass)
+            // and a look with per-pixel film only (grain, vignette, mono).
+            for (label, grade) in [
+                ("", None),
+                (
+                    " graded sunlit-film no film",
+                    Some(json!({"look": "sunlit-film", "film": {}})),
+                ),
+                (" graded silver", Some(json!({"look": "silver"}))),
+            ] {
+                if let Some(g) = grade {
+                    core.run_command("grade.set", &json!({"clip_ids": clips, "grade": g}))
+                        .unwrap();
+                }
+                let project = core.engine.project();
+                let job = Job {
+                    media: core.lib.read().unwrap().clone(),
+                    project: project.clone(),
+                    preset: preset_for(ui, &project).unwrap(),
+                    path: tmp.join("bench.mp4"),
+                    range: (Tick::ZERO, fps.tick_of(1800)),
+                    cancel: CancelToken::default(),
+                };
+                let done = run_job(job, tools.clone(), &gpu);
+                eprintln!(
+                    "BENCH {name}{label}: {} frames in {:.2} s = {:.2}x realtime on {}",
+                    done.frames,
+                    done.seconds,
+                    60.0 / done.seconds,
+                    done.encoder
+                );
+                assert_eq!(done.frames, 1800);
+            }
         }
     }
 

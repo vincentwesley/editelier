@@ -78,3 +78,5 @@ jobs:
           --skip auto_fix_brightens_a_dark_frame_on_the_gpu
           --skip pip_golden_frame
           --skip transitions_match_cpu_reference
+          --skip fused_look_upload_matches_the_grade_pass
+          --skip hlg_proxy_previews_like_the_original
