@@ -82,3 +82,4 @@ jobs:
           --skip hlg_proxy_previews_like_the_original
           --skip half_float_stills_enter_the_grade_path
           --skip photo_crop_straighten_golden
+          --skip carousel_export_numbers_slides_and_never_overwrites

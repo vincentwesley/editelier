@@ -1,13 +1,14 @@
 // Export, Keyboard shortcuts and About dialogs (native <dialog>, opened with showModal()).
 import { version } from "../package.json";
 import * as api from "./api/commands";
-import type { KeymapId, PresetId, Speed } from "./api/types";
-import { $, h } from "./dom";
+import type { CarouselMode, Clip, KeymapId, MediaRef, PresetId, Project, Speed } from "./api/types";
+import { $, announce, h } from "./dom";
+import { panoramaRegion, shownRect } from "./framing";
 import { ACTIONS, displayChord, KEYMAPS, type Action } from "./keymap";
 import { ASPECTS, PRESETS, SPEEDS, speedRatio } from "./model";
 import { edit, setKeymap, state, update } from "./state";
 import { formatTimecode } from "./timecode";
-import { showError } from "./toast";
+import { showError, toast } from "./toast";
 
 const dlg = (id: string) => $<HTMLDialogElement>(`#${id}`);
 
@@ -89,6 +90,150 @@ async function startExport(): Promise<void> {
     job = null;
     const err = e as { message?: string };
     exportMode("failed", err.message ?? "The export could not start.");
+  }
+}
+
+// ---- photos (D27) ----
+let photoFormat: "jpg" | "png" = "jpg";
+const JPEG_QUALITY = 92;
+const quality = () => (photoFormat === "jpg" ? JPEG_QUALITY : null);
+const baseName = (p: Project) => safeName(p.name) || "Photo";
+
+/** Main-track clips showing a photo, in timeline order, with their media. */
+export function stillsOf(p: Project): { clip: Clip; media: MediaRef }[] {
+  return p.timeline.main.flatMap((clip) => {
+    const media = p.media.find((m) => m.id === clip.media_id && m.kind === "image");
+    return media ? [{ clip, media }] : [];
+  });
+}
+
+/** The selected photo clip (main track or a video track), or null. */
+function selectedStill(p: Project): string | null {
+  const id = state.selection;
+  const mid = p.timeline.main.find((c) => c.id === id)?.media_id ?? p.timeline.tracks.flatMap((t) => t.items).find((i) => i.id === id && i.kind === "clip")?.media_id;
+  return p.media.some((m) => m.id === mid && m.kind === "image") ? id : null;
+}
+
+/** "Save photo": the selected photo at its crop size, else the frame at the playhead at the canvas size. */
+export async function savePhoto(): Promise<void> {
+  const p = state.snap?.project;
+  if (!p) return;
+  if (!p.timeline.main.length && !p.timeline.tracks.some((t) => t.items.length)) return void toast("Add a photo or clip to the timeline first.");
+  try {
+    const path = await api.exportStill(`${folder}\\${baseName(p)}.${photoFormat}`, { at: state.playhead, clip: selectedStill(p), quality: quality() });
+    announce("Photo saved");
+    toast(`Photo saved to ${path}`, { kind: "ok", action: { label: "Show in folder", run: () => void api.revealPath(path).catch(showError) } });
+  } catch (e) {
+    showError(e, () => void savePhoto());
+  }
+}
+
+let carouselPaths: string[] = [];
+
+function carouselMode(): CarouselMode {
+  return new FormData($<HTMLFormElement>("#carousel-form")).get("carousel-mode") === "panorama" ? "panorama" : "stills";
+}
+
+/** The photo a panorama split uses: the selected photo, else the widest one on the timeline. */
+function panoramaClip(p: Project): { clip: string; media: MediaRef; framing: Clip["framing"] } | null {
+  const sel = selectedStill(p);
+  const stills = stillsOf(p);
+  const aspect = (m: MediaRef) => m.probe.width / Math.max(1, m.probe.height);
+  const pick = stills.find((s) => s.clip.id === sel) ?? [...stills].sort((a, b) => aspect(b.media) - aspect(a.media))[0];
+  return pick ? { clip: pick.clip.id, media: pick.media, framing: pick.clip.framing } : null;
+}
+
+const slideCount = () => Math.min(20, Math.max(2, Math.round(Number($<HTMLInputElement>("#carousel-count").value)) || 3));
+
+/** Preview strip: one tile per slide, cut from the bin thumbnails the way the export cuts the photos. */
+function renderStrip(): void {
+  const p = state.snap?.project;
+  if (!p) return;
+  const strip = $("#carousel-strip");
+  const pano = carouselMode() === "panorama";
+  $("#carousel-count-field").hidden = !pano;
+  const tile = (thumb: string | null, style: (el: HTMLElement) => void = () => {}) => {
+    const el = h("span", { class: "slide" });
+    if (thumb) el.style.backgroundImage = `url("${thumb}")`;
+    style(el);
+    return el;
+  };
+  const empty = (msg: string) => {
+    strip.replaceChildren(h("span", { class: "slide slide--empty" }, msg));
+    strip.setAttribute("aria-label", msg);
+  };
+  if (!pano) {
+    const stills = stillsOf(p).slice(0, 20);
+    if (!stills.length) return empty("Put some photos on the timeline first.");
+    strip.replaceChildren(...stills.map((s) => tile(s.media.thumbnail)));
+    strip.setAttribute("aria-label", `${stills.length} ${stills.length === 1 ? "slide" : "slides"}, one per photo`);
+    return;
+  }
+  const pc = panoramaClip(p);
+  if (!pc) return empty("Put a wide photo on the timeline first.");
+  const n = slideCount();
+  const size = { w: Math.max(1, pc.media.probe.width), h: Math.max(1, pc.media.probe.height) };
+  // The framed window (crop and shape; straighten ignored in this small preview), then the 4n:5 region inside it.
+  const [wx, wy, ww, wh] = shownRect(pc.framing, size);
+  const [rx, ry, rw, rh] = panoramaRegion({ w: ww * size.w, h: wh * size.h }, n);
+  const R = [wx + rx * ww, wy + ry * wh, rw * ww, rh * wh] as const;
+  const bgW = (72 * n) / R[2];
+  const bgH = 90 / R[3];
+  strip.replaceChildren(
+    ...Array.from({ length: n }, (_, i) =>
+      tile(pc.media.thumbnail, (el) => {
+        el.style.backgroundSize = `${bgW}px ${bgH}px`;
+        el.style.backgroundPosition = `${-(R[0] + (i * R[2]) / n) * bgW}px ${-R[1] * bgH}px`;
+      }),
+    ),
+  );
+  strip.setAttribute("aria-label", `${pc.media.name} split into ${n} slides`);
+}
+
+export function openCarousel(): void {
+  const p = state.snap?.project;
+  if (!p) return;
+  const ex = dlg("export-dialog");
+  if (ex.open) ex.close();
+  const pc = panoramaClip(p);
+  const ratio = pc ? pc.media.probe.width / Math.max(1, pc.media.probe.height) : 0;
+  // One click, good result: a wide photo (selected, or the only one) splits; otherwise one slide per photo.
+  const wide = !!pc && (selectedStill(p) !== null || stillsOf(p).length === 1) && ratio >= 1.6;
+  for (const r of document.querySelectorAll<HTMLInputElement>('input[name="carousel-mode"]')) r.checked = r.value === (wide ? "panorama" : "stills");
+  if (wide) $<HTMLInputElement>("#carousel-count").value = String(Math.min(10, Math.max(2, Math.round(ratio * 1.25))));
+  $<HTMLInputElement>("#carousel-name").value = baseName(p);
+  $("#carousel-folder").textContent = folder;
+  $("#carousel-status").textContent = "";
+  $("#carousel-reveal").hidden = true;
+  renderStrip();
+  dlg("carousel-dialog").showModal();
+}
+
+async function saveCarousel(): Promise<void> {
+  const p = state.snap?.project;
+  if (!p) return;
+  const nameInput = $<HTMLInputElement>("#carousel-name");
+  const name = safeName(nameInput.value).replace(/[.](jpe?g|png)$/i, "");
+  if (!name) {
+    nameInput.setAttribute("aria-invalid", "true");
+    $("#carousel-status").textContent = "Give the slides a name.";
+    return nameInput.focus();
+  }
+  nameInput.removeAttribute("aria-invalid");
+  const mode = carouselMode();
+  const pano = mode === "panorama" ? panoramaClip(p) : null;
+  const go = $<HTMLButtonElement>("#carousel-go");
+  go.disabled = true;
+  $("#carousel-status").textContent = "Saving slides…";
+  try {
+    carouselPaths = await api.exportCarousel(`${folder}\\${name}.${photoFormat}`, mode, pano ? { slides: slideCount(), clip: pano.clip, quality: quality() } : { quality: quality() });
+    $("#carousel-status").textContent = `Saved ${carouselPaths.length} slides: ${carouselPaths.map((x) => x.split(/[/\\]/).pop()).join(", ")}`;
+    $("#carousel-reveal").hidden = false;
+  } catch (e) {
+    const err = e as { message?: string };
+    $("#carousel-status").textContent = err.message ?? "The slides could not be saved.";
+  } finally {
+    go.disabled = false;
   }
 }
 
@@ -210,6 +355,25 @@ export function initDialogs(): void {
       job = null;
       exportMode("failed", `${error.message} Your settings are kept; try again.`);
     });
+
+  // Photos and carousel.
+  const fmt = $<HTMLSelectElement>("#photo-format");
+  fmt.addEventListener("change", () => (photoFormat = fmt.value === "png" ? "png" : "jpg"));
+  $("#carousel-form").addEventListener("change", renderStrip);
+  $("#carousel-count").addEventListener("input", renderStrip);
+  $("#carousel-form").addEventListener("submit", (e) => {
+    e.preventDefault();
+    void saveCarousel();
+  });
+  $("#carousel-pick").addEventListener("click", async () => {
+    try {
+      const f = await api.pickFolder();
+      if (f) $("#export-folder").textContent = $("#export-folder").title = $("#carousel-folder").textContent = $("#carousel-folder").title = folder = f;
+    } catch (e) {
+      showError(e);
+    }
+  });
+  $("#carousel-reveal").addEventListener("click", () => void (carouselPaths[0] && api.revealPath(carouselPaths[0]).catch(showError)));
 
   // Shortcuts.
   const sel = $<HTMLSelectElement>("#sc-keymap");

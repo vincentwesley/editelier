@@ -20,8 +20,11 @@ fn check(rgba: &[u8], (w, h): (u32, u32)) -> Result<()> {
 }
 
 /// The largest rectangle of aspect `aw:ah` centred in a `w`x`h` picture, in whole pixels:
-/// `(x, y, width, height)`.
+/// `(x, y, width, height)`. An empty picture or aspect gives the whole picture.
 pub fn centred_region((w, h): (u32, u32), (aw, ah): (u32, u32)) -> (u32, u32, u32, u32) {
+    if w == 0 || h == 0 || aw == 0 || ah == 0 {
+        return (0, 0, w, h);
+    }
     let (w64, h64, aw, ah) = (u64::from(w), u64::from(h), u64::from(aw), u64::from(ah));
     let (rw, rh) = if w64 * ah >= h64 * aw {
         ((h64 * aw / ah).clamp(1, w64), h64)
@@ -41,13 +44,21 @@ fn crop(rgba: &[u8], w: u32, (x, y, cw, ch): (u32, u32, u32, u32)) -> Vec<u8> {
         .collect()
 }
 
+/// Largest picture side [`scale`] makes (the panorama strip is at most 20 x 1080 wide).
+pub const MAX_SCALED_SIDE: u32 = SLIDE.0 * MAX_SLIDES;
+
 /// Scales an RGBA8 picture (Lanczos3); returns it unchanged when the size already matches.
-pub fn scale(rgba: Vec<u8>, (w, h): (u32, u32), to: (u32, u32)) -> Vec<u8> {
+pub fn scale(rgba: Vec<u8>, (w, h): (u32, u32), to: (u32, u32)) -> Result<Vec<u8>> {
+    check(&rgba, (w, h))?;
     if (w, h) == to {
-        return rgba;
+        return Ok(rgba);
     }
-    let img = RgbaImage::from_raw(w, h, rgba).expect("buffer size checked");
-    imageops::resize(&img, to.0, to.1, FilterType::Lanczos3).into_raw()
+    if to.0 == 0 || to.1 == 0 || to.0.max(to.1) > MAX_SCALED_SIDE {
+        return Err(Error::Codec("that picture size is out of range".into()));
+    }
+    let img = RgbaImage::from_raw(w, h, rgba)
+        .ok_or_else(|| Error::Codec("picture buffer has the wrong size".into()))?;
+    Ok(imageops::resize(&img, to.0, to.1, FilterType::Lanczos3).into_raw())
 }
 
 /// Cuts a picture whose width is a multiple of `n` into `n` side-by-side slices, left to right.
@@ -67,7 +78,7 @@ pub fn slice(rgba: &[u8], (w, h): (u32, u32), n: u32) -> Result<Vec<Vec<u8>>> {
 pub fn photo_slide(rgba: &[u8], size: (u32, u32)) -> Result<Vec<u8>> {
     check(rgba, size)?;
     let r = centred_region(size, (4, 5));
-    Ok(scale(crop(rgba, size.0, r), (r.2, r.3), SLIDE))
+    scale(crop(rgba, size.0, r), (r.2, r.3), SLIDE)
 }
 
 /// Seamless panorama split into `n` slides (2..=[`MAX_SLIDES`]): the largest centred region of
@@ -81,7 +92,7 @@ pub fn panorama(rgba: &[u8], size: (u32, u32), n: u32) -> Result<Vec<Vec<u8>>> {
     }
     let r = centred_region(size, (4 * n, 5));
     let wide = (SLIDE.0 * n, SLIDE.1);
-    slice(&scale(crop(rgba, size.0, r), (r.2, r.3), wide), wide, n)
+    slice(&scale(crop(rgba, size.0, r), (r.2, r.3), wide)?, wide, n)
 }
 
 #[cfg(test)]
@@ -193,5 +204,10 @@ mod tests {
         assert!(panorama(&ok, (20, 10), MAX_SLIDES + 1).is_err());
         assert!(panorama(&ok, (21, 10), 2).is_err(), "size mismatch");
         assert!(photo_slide(&ok, (10, 10)).is_err());
+        assert!(scale(ok.clone(), (20, 10), (0, 5)).is_err());
+        assert!(scale(ok.clone(), (20, 10), (MAX_SCALED_SIDE + 1, 5)).is_err());
+        assert!(scale(ok[4..].to_vec(), (20, 10), (5, 5)).is_err());
+        assert_eq!(centred_region((0, 5), (4, 5)), (0, 0, 0, 5));
+        assert_eq!(centred_region((10, 5), (0, 5)), (0, 0, 10, 5));
     }
 }

@@ -84,6 +84,7 @@ A-CUT-09 notes (keep-pitch, 2026-11-30): varispeed meets ≤ 1 ms on every pulse
 | A-QUAL-05 | HDR HLG + PQ fixtures tone-mapped to SDR | golden thresholds of A-QUAL-03; output tagged BT.709 |
 | A-QUAL-06 | Loudness normalise (oracle: ffmpeg `ebur128=peak=true`) | Social: −14 ± 0.5 LUFS, TP ≤ −1.0 dBTP; Broadcast (M3): −23 ± 0.5 LUFS, TP ≤ −1.0 dBTP |
 | A-QUAL-07 | Export conformance per preset (ffprobe JSON) | resolution/fps/codec/profile per preset file; zero-based PTS; no `elst`; `moov` before `mdat`; closed GOP; AAC-LC 48 kHz stereo; `color_primaries/transfer/space = bt709`, `color_range = tv` |
+| A-QUAL-08 (M4, D27) | Carousel slice exactness: one wide picture split into N consecutive 4:5 slides (1080×1350) | concatenating the slides side by side reproduces the source panorama region pixel-exactly before encoding, and again after lossless PNG encode + decode (N = 2, 3, 5); no gaps or overlaps for any width multiple; region = largest centred 4N:5 rect. Runner: media `carousel::` unit tests + app `carousel_export_numbers_slides_and_never_overwrites` (GPU, skips itself without one) |
 
 ## A-PERF: budgets (reference laptop)
 
@@ -111,6 +112,7 @@ Measured by the headless bench (`cargo xtask accept` drives playback offscreen v
 | A-UI-05 | axe on Welcome, editor, export, About, settings, dark + light | 0 serious/critical |
 | A-UI-06 | About dialog | credits card, logo + artist credit, FFmpeg LGPLv2.1 notice with ffmpeg.org, licence and source-archive links |
 | A-UI-07 (M3) | Kill process mid-edit at 10 random points, relaunch | reopens with a one-line banner; ≤ 1 s of edits lost; a torn last journal line never panics |
+| A-UI-08 (M4, D27) | Photo flow: import a still → crop 4:5 → apply a look → Save photo → carousel export of 3 slides | still in the bin with a thumbnail, 5 s on the timeline; framing `4:5` in the snapshot; crop editor shows the unframed picture; saved photo is 1080×1350 PNG; `<name>-01..03.png` written, each 1080×1350, nothing overwritten. Runner: `e2e-app/test/photos.spec.mjs` (synthetic 3240×1350 panorama) |
 
 ## A-COL: colour and looks (D20)
 
@@ -141,6 +143,8 @@ Every corpus file: probe succeeds, thumbnail + waveform produced, VFR flag corre
 | A-IMPORT-04 (M4), A-IMPORT-05 (M9) | Stills and RAW fully supported |
 
 A-IMPORT-04 (M4, D27) runner: `cargo xtask accept A-IMPORT-04`, partial. media `still::` unit tests (8/16-bit + float decode, EXIF orientation + camera fields, ICC → sRGB, downscale, malformed corpus: truncated JPEG, PNG declaring 100000², bad EXIF, bad ICC, non-images; still export encode) and `stills_corpus` (JPEG/PNG/16-bit PNG/16-bit TIFF/WebP/27 MP JPEG, EXIF orientation 1..8 + PNG `eXIf`); core `v3_projects_load_and_still_framing_is_undoable` (format v4 migration, crop/straighten/pan-zoom undo + validation); app `still_export_writes_framed_srgb_photos` (framed clip and timeline frame to PNG/JPEG, sRGB-tagged, upright, path/quality refusals); render `half_float_stills_enter_the_grade_path` + `photo_crop_straighten_golden` (GPU, SKIP flagged). Not covered: HEIC/AVIF (need the Store extensions; WIC path with the D23-style message), CC0 camera photos.
+
+M4 runner: `cargo xtask accept --milestone m4` = the M3 ids + A-IMPORT-04, A-QUAL-08, A-UI-08 (wave 2 not yet run: the owner batches the M4 test round).
 
 | Corpus id | Content | Source |
 |---|---|---|
