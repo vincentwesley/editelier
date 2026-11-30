@@ -22,7 +22,12 @@ $files = @(
     @('nf-chimera-00719-daylight-trail.tif', "$nf/Chimera/tif_DCI4k2398p/Chimera_DCI4k2398p_HDR_P3PQ_00719.tif", 'b5ce23513cc0c7287fdbad497f8442fb286769dc418322bf73c4a64318e7c0c1'),
     @('nf-chimera-01798-bar-tungsten.tif', "$nf/Chimera/tif_DCI4k5994p/Chimera_DCI4k5994p_HDR_P3PQ_001798.tif", 'ed4e9a25d61ab080c852b273259c870c904a43816696a96d8b24416995033f17'),
     @('nf-chimera-07792-dinner-closeup.tif', "$nf/Chimera/tif_DCI4k5994p/Chimera_DCI4k5994p_HDR_P3PQ_007792.tif", 'e489da4870fe024d0ce0d310d8557bf51ba1df9edfa5747d64408b07b86d01b0'),
-    @('nf-meridian-15584-night-car.tif', "$nf/Meridian/tiffs/Meridian_UHD4k5994p_HDR_P3PQ_15584.tif", 'a7a8414c2e35e122be5851e38031cbbc36dad337c777811938bab69c56147efa')
+    @('nf-meridian-15584-night-car.tif', "$nf/Meridian/tiffs/Meridian_UHD4k5994p_HDR_P3PQ_15584.tif", 'a7a8414c2e35e122be5851e38031cbbc36dad337c777811938bab69c56147efa'),
+    # People-free Chimera frames (landing-page screenshots may show these; no people in tracked files).
+    @('nf-chimera-01319-wind-sculpture.tif', "$nf/Chimera/tif_DCI4k2398p/Chimera_DCI4k2398p_HDR_P3PQ_01319.tif", '1a744af68115f4fd8d03a86b8d5ac651d301e80f7ed7d0628a0cc4ad8c5d3fa3'),
+    @('nf-chimera-71329-hills-city.tif', "$nf/Chimera/tif_DCI4k5994p/Chimera_DCI4k5994p_HDR_P3PQ_071329.tif", 'a92a5fd9bfb74713e9c12280fc59416901da93b4fc00ac5dce6a8f3d460befba'),
+    @('nf-chimera-89310-planets.tif', "$nf/Chimera/tif_DCI4k5994p/Chimera_DCI4k5994p_HDR_P3PQ_089310.tif", 'a317b8579e9204ec37db23a5ff1a3b05d5b65e30ffa0c475e9babd4e8914d44f'),
+    @('nf-chimera-96496-canyon.tif', "$nf/Chimera/tif_DCI4k5994p/Chimera_DCI4k5994p_HDR_P3PQ_096496.tif", 'c9a16b37ed15d191de2d76589baf317f2c876385dc885def8351fa6e248aa7ee')
 )
 
 $dest = Join-Path (Split-Path -Parent $PSScriptRoot) 'test-media\real'

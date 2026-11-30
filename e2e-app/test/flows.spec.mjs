@@ -57,6 +57,11 @@ describe("Editelier real app", () => {
     const files = ["a.mp4", "b.mp4", "c.mp4", "tone.wav"].map((f) => join(MEDIA, f));
     await agent.call("import_media", { paths: files });
     await until(async () => (await $$("#bin-list > li")).length === 4, "4 media in the bin", 60_000);
+    // Thumbnails come through the asset protocol: the cache folder must be in its scope (main.rs).
+    await until(
+      () => browser.execute(() => [...document.querySelectorAll("img.bin__thumb")].filter((i) => i.complete && i.naturalWidth > 0).length === 3),
+      "3 bin thumbnails loaded",
+    );
     for (const n of ["a.mp4", "b.mp4", "c.mp4"]) await $(`button[aria-label="Add ${n} to the timeline"]`).click();
     await until(async () => (await tl(agent)).main.length === 3, "3 clips on the timeline");
   });

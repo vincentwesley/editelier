@@ -1,6 +1,7 @@
 // House checks on every page: axe in both themes at phone and desktop width, same-origin only, no overflow, reduced motion.
 // Preview servers ignore _headers: tests/headers.test.ts checks that file.
 import { test, expect } from "@playwright/test";
+import { DOWNLOAD_URL } from "../src/site";
 import AxeBuilder from "@axe-core/playwright";
 
 const PATHS = ["/", "/privacy", "/credits", "/404.html"];
@@ -44,15 +45,15 @@ test("dark by default even when the OS prefers light", async ({ page }) => {
   await expect(page.locator("html")).toHaveAttribute("data-theme", "dark");
 });
 
-test("every Download link points to the latest GitHub release", async ({ page }) => {
+test("every Download link points to the exact release tag (pre-releases are skipped by /latest)", async ({ page }) => {
   await page.goto("/");
   const links = page.locator("a[data-download], a:text-is('Download'), a:has-text('Download for Windows')");
   expect(await links.count()).toBeGreaterThan(0);
   for (const href of await links.evaluateAll((as) => as.map((a) => a.getAttribute("href")))) {
-    expect(href).toBe("https://github.com/vincentwesley/editelier/releases/latest");
+    expect(href).toBe(DOWNLOAD_URL);
   }
   await page.goto("/privacy");
-  await expect(page.locator(".top a:text-is('Download')")).toHaveAttribute("href", "https://github.com/vincentwesley/editelier/releases/latest");
+  await expect(page.locator(".top a:text-is('Download')")).toHaveAttribute("href", DOWNLOAD_URL);
 });
 
 test("the looks picker swaps the look and the range moves the split", async ({ page }) => {

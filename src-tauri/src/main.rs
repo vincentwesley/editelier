@@ -136,8 +136,16 @@ fn main() {
                 Some(d) => d,
                 None => path.app_local_data_dir()?,
             };
+            // Thumbnails load through the asset protocol, which canonicalizes the requested path
+            // but matches it against the config's literal `$APPLOCALDATA/cache/*.thumb.bmp`. A
+            // junction, a redirected profile, MSIX file redirection or the test data dir makes the
+            // two differ, so also allow the cache folder's canonical path (its files only).
+            let cache = local.join("cache");
+            std::fs::create_dir_all(&cache)?;
+            app.asset_protocol_scope()
+                .allow_directory(std::fs::canonicalize(&cache)?, false)?;
             let dirs = Dirs {
-                cache: local.join("cache"),
+                cache,
                 data: local.join("data"),
                 videos: path.video_dir().ok(),
                 documents: path.document_dir().ok(),
