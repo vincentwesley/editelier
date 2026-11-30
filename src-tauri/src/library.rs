@@ -923,7 +923,13 @@ mod tests {
             .collect();
         eprintln!("HLG proxy vs original: luma SSIM {ssim:.4}, bias {bias:.2?}");
         assert!(ssim >= 0.995, "SSIM {ssim:.4}");
-        assert!(bias.iter().all(|b| b.abs() <= 1.0), "bias {bias:?}");
+        // Both frames take the same HLG input transform and DRT (same matrix/range/transfer); the
+        // 8-bit NV12 proxy differs from the P010 original by under a code value. The HDR path to
+        // white (drt(), from 2x reference white) is nonlinear in the max channel, so in highlights
+        // it amplifies that difference: this clip is ~95 % above code 230, where bias goes from
+        // [-0.62, 0.32, -0.50] (path to white off) to [-1.04, -0.44, -1.33]; below 230 it is
+        // unchanged. Hence 1.5 rather than 1.
+        assert!(bias.iter().all(|b| b.abs() <= 1.5), "bias {bias:?}");
     }
 
     /// A-CUT-09 video part: at 2x and 1/2x, clip frame k shows source frame floor(k * r) through
