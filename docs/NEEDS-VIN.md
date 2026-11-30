@@ -2,15 +2,6 @@
 
 Owner-only steps. Each one is written so you can follow it without thinking. Do them in any order; none blocks the others. Tell me "done" (or paste what it asks for) when finished.
 
-## 1. Trust the test certificate (2 minutes, once)
-Why: lets the MSIX install on this laptop so I can test install/uninstall (A-MSIX-02..04). It only trusts packages signed by our own dev key.
-1. Press the **Windows key**, type `powershell`.
-2. On the right, click **Run as administrator**. Click **Yes** on the blue prompt.
-3. Click into the blue window, paste this line (right-click pastes), press **Enter**:
-   `Import-Certificate -FilePath "$env:LOCALAPPDATA\Editelier-dev\editelier-dev.cer" -CertStoreLocation Cert:\LocalMachine\TrustedPeople`
-4. You should see a line with `Thumbprint` and `CN=...`. That's it. Close the window.
-5. Tell me "cert done".
-
 ## 3. Trademark checks for "Editelier" (10 minutes)
 Why: before reserving the name in the Microsoft Store. These three sites block automated searches, so they need a person.
 **a. Singapore (IPOS)**
@@ -53,4 +44,4 @@ Why: needed to publish on the Microsoft Store. Individual accounts are free.
 9. **Commission a real Editelier logo** (optional): the current mark in `brand/` is in-house (D22).
 
 ## Done
-- ~~LICENSE wording~~: A, `Copyright (c) 2026 Vin's Atelier` (2026-11-30). ~~Repo public~~ (2026-11-25). ~~Cloudflare login~~ (wrangler already logged in on this laptop).
+- ~~Trust the test certificate~~ (2026-11-30). ~~LICENSE wording~~: A, `Copyright (c) 2026 Vin's Atelier` (2026-11-30). ~~Repo public~~ (2026-11-25). ~~Cloudflare login~~ (wrangler already logged in on this laptop).

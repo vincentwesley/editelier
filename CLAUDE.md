@@ -6,7 +6,7 @@ Follows `../CLAUDE.md` house rules (orchestrate, house style, safety, identity).
 Read `docs/next-session.md` first, then `docs/PLAN.md` and `docs/DECISIONS.md`. `docs/research/` is written by research agents; don't hand-edit it.
 
 ## Purpose
-Free Windows-only desktop video + photo editor by Vin's Atelier: colour is the centre (one-tap cinematic looks with depth, D20), pro depth, beginner ease, everything on-device (no account, watermark, upload, ads or telemetry). Tauri 2 shell, Rust workspace core, TS + Vite UI in `ui/`, wgpu preview in a child HWND, MSIX for the Microsoft Store.
+Free Windows-only desktop video + photo editor by Vin's Atelier: colour is the centre (one-tap cinematic looks with depth, D20), pro depth, beginner ease, everything on-device (no account, watermark, upload, ads or telemetry). **End goal (owner, 2026-11-30): an easy, simple editor that gives really good, high-quality edits and colour grades made easy. UI/UX must be clean, simple and efficient:** fewest controls by default, good results in one click, depth one click away (never cluttering the default view), plain words. Tauri 2 shell, Rust workspace core, TS + Vite UI in `ui/`, wgpu preview in a child HWND, MSIX for the Microsoft Store.
 
 ## How to work
 - **All subagents run on Opus** (owner override, D17). The orchestrator still only dispatches; builders write code, in parallel, each prompt naming allowed folders, exact checks and "no push".

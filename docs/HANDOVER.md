@@ -13,7 +13,7 @@ Updated at each stopping point. Current: **v0.3.0 (M3 multi-track) released; sit
 - **M3 multi-track (tagged `v0.3.0`)**: free tracks + anchors, keyframes, transitions, rational speed (keep-pitch), mixer (balance pan, meters, Broadcast −23), AV1/Opus export via our LGPL FFmpeg, crash journal + recovery, multi-track UI. M3 accept: `docs/ACCEPTANCE.md` Last run (M3).
 
 ## Not done + why
-- MSIX install checks A-MSIX-02..04: dev cert not trusted (owner admin step).
+- MSIX install checks A-MSIX-02..04: cert now trusted (2026-11-30); run them in the next milestone test round.
 - M2 remainder done (auto Fix, Apple Log, skin mask, A-COL-02..05 pass). M1 accept on M2 code: groups 1 + PERF pass (perf regression fixed); A-UI-01..06 still to run (low-memory guard stopped it twice); main not pushed until it passes.
 - Owner footage for C-colour / C-phone-* fixtures (NEEDS-VIN).
 
