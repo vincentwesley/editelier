@@ -1,6 +1,6 @@
 {
   "name": "editelier-ui",
-  "version": "0.3.0",
+  "version": "0.3.1",
   "private": true,
   "description": "Editelier UI: Vite + TypeScript frontend for the Tauri desktop app.",
   "type": "module",

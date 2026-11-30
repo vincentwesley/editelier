@@ -1,5 +1,5 @@
 // Shared site facts. Keep in step with the latest GitHub release notes.
-export const VERSION = "0.3.0";
+export const VERSION = "0.3.1";
 // Pre-releases are skipped by /releases/latest, so link the exact tag.
 export const DOWNLOAD_URL = `https://github.com/vincentwesley/editelier/releases/tag/v${VERSION}`;
 

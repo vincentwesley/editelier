@@ -6,6 +6,10 @@ Perf ids run on the reference laptop (i5-1335U / Iris Xe / 16 GB, plugged in, ba
 
 Fixtures: `F-*` are self-generated and committed (`test-media/synthetic/`); `C-*` are fetched corpus files (see Import corpus).
 
+## Last run (v0.3.1 colour pass, 2026-11-30)
+
+A-COL-01..05, A-QUAL-01/02/03/07, A-CUT-01/08, A-PERF-03/04 (1080p 3.00×, graded 2.55–2.67×; 4K 1.47×, graded 1.03–1.10×), A-MSIX-01, A-LEGAL-01/04 pass; UI specs flows 9, looks 1, welcome 3 pass.
+
 ## Last run (M3, 2026-11-30, v0.3.0)
 
 M3 exit = M2 ids + A-CUT-08/09, A-PERF-10, A-UI-07, run on the M3 code in groups (`--milestone m3`).
