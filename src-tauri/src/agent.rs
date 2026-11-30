@@ -53,7 +53,8 @@ use windows::Win32::UI::WindowsAndMessaging::GetWindowRect;
 use windows::core::{HSTRING, PWSTR};
 
 /// The fixed allow-list. Anything else is "method not found".
-pub const METHODS: [&str; 15] = [
+pub const METHODS: [&str; 16] = [
+    "mixer_meters",
     "run_command",
     "snapshot",
     "import_media",
@@ -128,6 +129,7 @@ pub enum Call {
     PreviewShowSkinMask {
         on: bool,
     },
+    MixerMeters {},
 }
 
 #[derive(Deserialize)]
@@ -452,6 +454,7 @@ fn exec(app: &AppHandle, jobs: &Jobs, call: Call) -> ApiResult<Value> {
             core.show_skin_mask(on);
             Value::Null
         }
+        Call::MixerMeters {} => crate::api::meters(),
         Call::Screenshot { path } => {
             let path = screenshot_path(&path)?;
             let w = app

@@ -1,11 +1,11 @@
 // Export, Keyboard shortcuts and About dialogs (native <dialog>, opened with showModal()).
 import { version } from "../package.json";
 import * as api from "./api/commands";
-import type { KeymapId, PresetId } from "./api/types";
+import type { KeymapId, PresetId, Speed } from "./api/types";
 import { $, h } from "./dom";
 import { ACTIONS, displayChord, KEYMAPS, type Action } from "./keymap";
-import { ASPECTS, PRESETS } from "./model";
-import { setKeymap, state, update } from "./state";
+import { ASPECTS, PRESETS, SPEEDS, speedRatio } from "./model";
+import { edit, setKeymap, state, update } from "./state";
 import { formatTimecode } from "./timecode";
 import { showError } from "./toast";
 
@@ -113,7 +113,36 @@ export function openShortcuts(): void {
   dlg("shortcuts-dialog").showModal();
 }
 
+// ---- speed ----
+let speedFor: string | null = null;
+
+/** Speed for main clip or item `id`: exact presets, or a custom factor rounded to the core's ratio. */
+export function openSpeed(id: string, cur: Speed): void {
+  speedFor = id;
+  const custom = $<HTMLInputElement>("#speed-custom");
+  custom.value = String(+(cur.num / cur.den).toFixed(2));
+  $<HTMLInputElement>("#speed-pitch").checked = cur.keep_pitch;
+  $("#speed-presets").replaceChildren(
+    ...SPEEDS.map((s) =>
+      h("button", { type: "button", class: "tbtn", "aria-pressed": String(s.num * cur.den === cur.num * s.den), onclick: () => void applySpeed(s.num, s.den) }, s.label),
+    ),
+  );
+  dlg("speed-dialog").showModal();
+}
+
+async function applySpeed(num: number, den: number): Promise<void> {
+  if (!speedFor) return;
+  if (await edit("speed.set", { id: speedFor, num, den, keep_pitch: $<HTMLInputElement>("#speed-pitch").checked })) dlg("speed-dialog").close();
+}
+
 export function initDialogs(): void {
+  $("#speed-form").addEventListener("submit", (e) => {
+    e.preventDefault();
+    const v = Number($<HTMLInputElement>("#speed-custom").value);
+    if (!Number.isFinite(v) || v < 0.1 || v > 10) return;
+    const { num, den } = speedRatio(v);
+    void applySpeed(num, den);
+  });
   $("#about-version").textContent = version;
   // One credits card (D13): it lives in the Welcome footer and moves into About while About is open, so ids, radios and the logo drag stay single.
   const about = dlg("about-dialog");

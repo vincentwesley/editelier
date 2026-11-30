@@ -35,6 +35,7 @@ pub fn preset_for(ui_id: &str, p: &Project) -> ApiResult<Preset> {
         "master" if p.settings.width.max(p.settings.height) > 1920 => "master-4k",
         "master" => "master-1080p",
         "youtube-av1" => "youtube-av1-1080p",
+        "broadcast" => "broadcast-1080p25",
         other => other,
     };
     let mut preset = Preset::builtin_by_id(id)

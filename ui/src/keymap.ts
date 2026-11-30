@@ -34,6 +34,17 @@ export const ACTIONS = {
   copyGrade: "Copy grade",
   pasteGrade: "Paste grade",
   holdBefore: "Hold to see the original (before the grade)",
+  addVideoTrack: "Add a video track",
+  addAudioTrack: "Add an audio track",
+  selectUp: "Select the clip above, at the playhead",
+  selectDown: "Select the clip below, at the playhead",
+  nudgeLeft: "Move the selected clip one frame left",
+  nudgeRight: "Move the selected clip one frame right",
+  linkItem: "Link or unlink the selected clip to the main clip",
+  addKeyframe: "Keyframe position, scale, rotation and opacity at the playhead",
+  addTransition: "Transition at the cut",
+  speed: "Change speed",
+  showMixer: "Show the mixer",
 } as const;
 export type Action = keyof typeof ACTIONS;
 export type Keymap = Partial<Record<Action, string[]>>;
@@ -71,13 +82,24 @@ const base: Keymap = {
   copyGrade: ["Ctrl+Alt+C"],
   pasteGrade: ["Ctrl+Alt+V"],
   holdBefore: ["\\"],
+  addVideoTrack: ["Ctrl+Alt+T"],
+  addAudioTrack: ["Ctrl+Alt+A"],
+  selectUp: ["Alt+Up"],
+  selectDown: ["Alt+Down"],
+  nudgeLeft: ["Alt+,"],
+  nudgeRight: ["Alt+."],
+  linkItem: ["Alt+L"],
+  addKeyframe: ["Alt+K"],
+  addTransition: ["Ctrl+D"],
+  speed: ["Ctrl+R"],
+  showMixer: ["Alt+M"],
 };
 
 export const KEYMAPS: Record<KeymapId, { label: string; keys: Keymap }> = {
   editelier: { label: "Editelier (simple single keys)", keys: base },
   premiere: {
     label: "Premiere-style",
-    keys: { ...base, split: ["Ctrl+K"], rippleDelete: ["Shift+Delete"], toggleSnap: ["S"], zoomFit: ["\\"], holdBefore: ["Shift+\\"], export: ["Ctrl+M"], clearInOut: ["Ctrl+Shift+X"] },
+    keys: { ...base, split: ["Ctrl+K"], rippleDelete: ["Shift+Delete"], toggleSnap: ["S"], zoomFit: ["\\"], holdBefore: ["Shift+\\"], export: ["Ctrl+M"], clearInOut: ["Ctrl+Shift+X"], nudgeLeft: ["Alt+Left"], nudgeRight: ["Alt+Right"] },
   },
   resolve: {
     label: "Resolve-style",
@@ -91,6 +113,8 @@ export const KEYMAPS: Record<KeymapId, { label: string; keys: Keymap }> = {
       zoomOut: ["Ctrl+-"],
       append: ["Shift+F12"],
       export: ["Ctrl+Shift+,"],
+      nudgeLeft: [","],
+      nudgeRight: ["."],
     },
   },
 };

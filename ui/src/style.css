@@ -323,3 +323,30 @@ kbd { display: inline-block; min-width: 1.6em; padding: 0 0.35em; font-size: 0.8
   .looks__grid.is-loading .look:not([data-look=""]) .look__frame { animation: hs-pulse 1.4s ease-in-out infinite; }
   .look__frame img { transition: opacity var(--dur-open) var(--fx-step); }
 }
+
+/* ---------- multi-track: track headers, keyframes, mixer (M3) ---------- */
+.tl { grid-template-columns: 13rem minmax(0, 1fr); }
+.tl__labels { grid-template-rows: none; }
+.tl__label { gap: 0.2rem; padding: 0 0.35rem 0 0.6rem; min-width: 0; }
+.tl__name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.tl__btn, .tl__add { min-width: 1.6rem; height: 1.6rem; padding: 0 0.3rem; font: 600 0.75rem var(--font-body); color: var(--fg); background: transparent; border: 1px solid var(--border-soft); cursor: pointer; }
+.tl__add { width: 100%; height: 1.75rem; }
+.tl__btn:hover, .tl__add:hover { color: var(--accent); border-color: var(--accent); }
+.tl__btn[aria-pressed="true"] { color: var(--accent-fg); background: var(--accent); border-color: var(--accent); }
+.tl__btn:disabled, .tl__add:disabled { opacity: 0.45; cursor: not-allowed; }
+.tl__btn:focus-visible, .tl__add:focus-visible, .kf:focus-visible, .mixer .tbtn:focus-visible { outline: 2px solid var(--focus); outline-offset: 1px; }
+.insp-sec { display: grid; gap: 0.6rem; padding-top: 0.75rem; border-top: 1px solid var(--border-soft); }
+.insp-sec h4 { margin: 0; font-size: 0.9rem; }
+.kf-row { display: grid; grid-template-columns: auto 1fr; align-items: center; gap: 0.5rem; }
+.kf { display: inline-grid; place-items: center; width: 2rem; height: 2rem; padding: 0; background: transparent; border: 1px solid var(--border-soft); cursor: pointer; }
+.kf:hover { border-color: var(--warn); }
+.kf:disabled { opacity: 0.45; cursor: not-allowed; }
+.kf__diamond { width: 0.65rem; height: 0.65rem; transform: rotate(45deg); border: 2px solid var(--warn); }
+.kf[aria-pressed="true"] .kf__diamond { background: var(--warn); }
+.mixer__strips { display: grid; grid-template-columns: repeat(auto-fill, minmax(9rem, 1fr)); gap: 0.75rem; }
+.mixer__strip { display: grid; gap: 0.5rem; align-content: start; padding: 0.6rem; background: var(--bg-elev); border: 1px solid var(--border-soft); }
+.mixer__strip--master { border-color: var(--accent); }
+.mixer__strip h4 { margin: 0; font-size: 0.85rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.mixer__meter { width: 100%; height: 0.75rem; }
+.speed__presets { border: 0; padding: 0; margin: 0 0 1rem; }
+.speed__presets legend { margin-bottom: 0.5rem; color: var(--fg-muted); font-size: 0.875rem; }

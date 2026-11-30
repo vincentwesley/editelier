@@ -11,7 +11,7 @@ export interface Rational {
 
 export type AspectId = "16:9" | "9:16" | "1:1" | "4:5";
 export type KeymapId = "editelier" | "premiere" | "resolve";
-export type PresetId = "youtube-1080" | "youtube-4k" | "tiktok" | "instagram-reel" | "instagram-45" | "master" | "youtube-av1" | "master-av1";
+export type PresetId = "youtube-1080" | "youtube-4k" | "tiktok" | "instagram-reel" | "instagram-45" | "master" | "youtube-av1" | "master-av1" | "broadcast";
 
 export interface Canvas {
   aspect: AspectId;
@@ -99,6 +99,78 @@ export interface LookInfo {
 /** Viewer before/after: whole frame ungraded, or a split at `x` (0..1 of the width, default 0.5). */
 export type BeforeAfter = { mode: "off" } | { mode: "full" } | { mode: "split"; x?: number };
 
+// ---- multi-track (D26, crates/editelier-core/src/{model,anim}.rs) ----
+
+/** Constant speed num/den (2/1 = twice as fast). */
+export interface Speed {
+  num: number;
+  den: number;
+  keep_pitch: boolean;
+}
+/** Animatable properties: x/y offsets in canvas widths/heights, scale (1 = fitted), rotation in degrees, opacity 0..1, volume in dB. */
+export type Prop = "opacity" | "x" | "y" | "scale" | "rotation" | "volume";
+/** Segment easing to the next key; the UI names them Linear, Ease in, Ease out, Smooth and Hold. */
+export type Ease = "hold" | "linear" | "in" | "out" | "in_out" | { bezier: [number, number, number, number] };
+export interface Key {
+  /** Media time (clips: source time). */
+  t: Ticks;
+  v: number;
+  ease: Ease;
+}
+export type Param = { fixed: number } | { keys: Key[] };
+export type Anim = Partial<Record<Prop, Param>>;
+export type TransitionKind = "dissolve" | "dip_black" | "dip_white" | "wipe_left" | "wipe_right";
+export interface Transition {
+  kind: TransitionKind;
+  /** Whole frames, centred on the cut. */
+  duration: Ticks;
+  ease?: Ease;
+}
+/** Mixer strip: gain -96..+24 dB, pan -1 (left)..1 (right). */
+export interface Strip {
+  gain_db: number;
+  pan: number;
+  mute: boolean;
+  solo: boolean;
+}
+
+/** An item on a free track. Media time at offset d into it = key_base + floor(d * num / den). */
+export interface Item {
+  id: string;
+  kind: "clip" | "title" | "audio";
+  start: Ticks;
+  duration: Ticks;
+  /** The main clip it is connected to (it moves with that clip), or null. */
+  anchor: string | null;
+  media_id: string | null;
+  source_in: Ticks;
+  source_out: Ticks;
+  speed: Speed;
+  key_base: Ticks;
+  anim: Anim;
+  text: string | null;
+}
+
+export interface Track {
+  id: string;
+  kind: "video" | "audio";
+  name: string;
+  mix: Strip;
+  items: Item[];
+}
+
+/** One meter reading in LUFS / dBTP (-120 = silence). */
+export interface Level {
+  momentary: number;
+  short_term: number;
+  true_peak: number;
+}
+export interface Meters {
+  master: Level;
+  /** track null = the main track. */
+  strips: { track: string | null; level: Level }[];
+}
+
 /** Main track clip. The main track is magnetic: its position is the sum of the clips before it. */
 export interface Clip {
   id: string;
@@ -106,6 +178,12 @@ export interface Clip {
   source_in: Ticks;
   source_out: Ticks;
   grade: Grade;
+  /** Timeline length (speed applied). */
+  duration: Ticks;
+  speed: Speed;
+  anim: Anim;
+  /** Transition into the next clip. */
+  out: Transition | null;
 }
 
 export type TitleFont = "Space Grotesk" | "Inter" | "JetBrains Mono";
@@ -139,6 +217,10 @@ export interface Timeline {
   main: Clip[];
   titles: TitleClip[];
   music: MusicClip[];
+  /** Free tracks: video tracks draw above main in this order (last = top), then audio tracks. `titles` and `music` are views of their items. */
+  tracks: Track[];
+  main_mix: Strip;
+  master_gain_db: number;
   /** Project look, used by clips with no look and a neutral fix. */
   project_grade: Grade | null;
 }
@@ -241,5 +323,29 @@ export interface CommandMap {
   "grade.apply_to_all": { from: string };
   /** Mark video media as Apple Log (or not). */
   "media.set_apple_log": { media_id: string; on: boolean };
+  /** Free track at `index` in the track list (append when absent). */
+  "track.add": { kind: "video" | "audio"; index?: number; name?: string };
+  "track.remove": { track_id: string };
+  "track.move": { track_id: string; index: number };
+  /** Whole media on a free track at `start`; connected to the main clip under `start` unless `anchor` is false. */
+  "item.add": { track_id: string; media_id: string; start: Ticks; anchor?: boolean };
+  /** Move to `start` (connected items stay connected), optionally onto another track of the same kind. */
+  "item.move": { item_id: string; start: Ticks; track_id?: string; drag?: number };
+  "item.trim": { item_id: string; edge: "start" | "end"; to: Ticks; drag?: number };
+  "item.remove": { item_id: string };
+  /** Connect to `clip_id` (default: the main clip under the item). */
+  "item.anchor": { item_id: string; clip_id?: string };
+  "item.unanchor": { item_id: string };
+  /** Un-keyed value of a main clip or item property. */
+  "param.set": { target: string; prop: Prop; v: number; drag?: number };
+  "key.set": { target: string; prop: Prop; t: Ticks; v: number; ease?: Ease; drag?: number };
+  "key.remove": { target: string; prop: Prop; t: Ticks };
+  "key.ease": { target: string; prop: Prop; t: Ticks; ease: Ease };
+  /** Transition on the cut after main clip `clip_id` (null removes it). */
+  "transition.set": { clip_id: string; transition: Transition | null; drag?: number };
+  "speed.set": { id: string; num: number; den: number; keep_pitch: boolean };
+  /** Mixer strip of a free track, or of the main track when `track_id` is null. */
+  "mix.set": { track_id: string | null; mix: Strip; drag?: number };
+  "mix.master": { gain_db: number; drag?: number };
 }
 export type CommandName = keyof CommandMap;

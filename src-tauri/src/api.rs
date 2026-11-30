@@ -3,11 +3,13 @@
 
 use crate::library::{Library, Proxy};
 use editelier_core::{
-    Command, Error as CoreError, FrameRate, Grade, GradeParts, Id, MediaKind, Project, Session,
-    TICKS_PER_SECOND, Tick, TitleClip, TitleStyle,
+    Anim, Body, Command, Ease, Error as CoreError, FrameRate, Grade, GradeParts, Id, MediaKind,
+    NewItem, Place, Project, Prop, Session, Speed, Strip, TICKS_PER_SECOND, Tick, TitleClip,
+    TitleStyle, TrackKind, Transition,
 };
 use serde::Serialize;
-use serde_json::Value;
+use serde::de::DeserializeOwned;
+use serde_json::{Value, json};
 
 /// Error shape the UI expects from every command: `code` picks the friendly message.
 #[derive(Debug, Clone, Serialize)]
@@ -142,6 +144,40 @@ struct ClipOut {
     source_out: i64,
     /// The clip's own grade (D24; neutral = follows `project_grade`).
     grade: Grade,
+    /// Timeline length (speed applied).
+    duration: i64,
+    speed: Speed,
+    /// Keys in source time: media time at clip offset `d` = `source_in + floor(d * num / den)`.
+    anim: Anim,
+    /// The transition into the next clip.
+    out: Option<Transition>,
+}
+
+/// A free-track item. Media time at item offset `d` = `key_base + floor(d * num / den)`.
+#[derive(Serialize)]
+struct ItemOut {
+    id: String,
+    kind: &'static str,
+    start: i64,
+    duration: i64,
+    /// The main clip it is connected to (moves with it), or null.
+    anchor: Option<String>,
+    media_id: Option<String>,
+    source_in: i64,
+    source_out: i64,
+    speed: Speed,
+    key_base: i64,
+    anim: Anim,
+    text: Option<String>,
+}
+
+#[derive(Serialize)]
+struct TrackOut {
+    id: String,
+    kind: TrackKind,
+    name: String,
+    mix: Strip,
+    items: Vec<ItemOut>,
 }
 
 #[derive(Serialize)]
@@ -178,6 +214,10 @@ struct TimelineOut {
     main: Vec<ClipOut>,
     titles: Vec<TitleOut>,
     music: Vec<MusicOut>,
+    /// Free tracks: video tracks draw above main in this order, then audio tracks.
+    tracks: Vec<TrackOut>,
+    main_mix: Strip,
+    master_gain_db: f32,
     project_grade: Option<Grade>,
 }
 
@@ -221,6 +261,23 @@ pub fn label(name: &'static str) -> &'static str {
         "set_project_grade" => "Project look",
         "apply_grade_to_all" => "Apply grade to all",
         "set_apple_log" => "Source is Apple Log",
+        "add_track" => "Add track",
+        "remove_track" => "Remove track",
+        "move_track" => "Move track",
+        "add_item" => "Add clip",
+        "move_item" => "Move clip",
+        "trim_item" => "Trim",
+        "remove_item" => "Delete",
+        "anchor_item" => "Link to main clip",
+        "unanchor_item" => "Unlink from main clip",
+        "set_param" => "Transform",
+        "set_key" => "Keyframe",
+        "remove_key" => "Remove keyframe",
+        "set_ease" => "Keyframe easing",
+        "set_transition" => "Transition",
+        "set_speed" => "Speed",
+        "set_track_mix" => "Mixer",
+        "set_master_gain" => "Master volume",
         other => other,
     }
 }
@@ -325,8 +382,25 @@ pub fn snapshot(
                         source_in: c.source_in.0,
                         source_out: c.source_out.0,
                         grade: c.grade.clone(),
+                        duration: c.len(p.settings.fps).0,
+                        speed: c.speed,
+                        anim: c.anim.clone(),
+                        out: c.out,
                     })
                     .collect(),
+                tracks: t
+                    .tracks
+                    .iter()
+                    .map(|tr| TrackOut {
+                        id: tr.id.to_string(),
+                        kind: tr.kind,
+                        name: tr.name.clone(),
+                        mix: tr.mix,
+                        items: tr.items.iter().filter_map(|i| item_out(p, i)).collect(),
+                    })
+                    .collect(),
+                main_mix: t.main_mix,
+                master_gain_db: t.master_gain_db,
                 titles: p
                     .titles()
                     .iter()
@@ -377,6 +451,69 @@ pub fn asset_url(path: &std::path::Path) -> String {
         }
     }
     out
+}
+
+/// A free-track item as the UI sees it; `None` while its anchor clip is gone.
+fn item_out(p: &Project, i: &editelier_core::Item) -> Option<ItemOut> {
+    let start = p.resolve(i.at)?;
+    let (kind, media, si, so, speed, key_base, anim, text) = match &i.body {
+        Body::Clip(c) => (
+            "clip",
+            Some(c.media),
+            c.source_in,
+            c.source_out,
+            c.speed,
+            c.source_in,
+            &c.anim,
+            None,
+        ),
+        Body::Audio(a) => (
+            "audio",
+            Some(a.media),
+            a.source_in,
+            a.source_out,
+            a.speed,
+            a.source_in,
+            &a.anim,
+            None,
+        ),
+        Body::Title(t) => (
+            "title",
+            None,
+            Tick::ZERO,
+            t.duration,
+            Speed::default(),
+            t.key_in,
+            &t.anim,
+            Some(t.text.clone()),
+        ),
+    };
+    Some(ItemOut {
+        id: i.id().to_string(),
+        kind,
+        start: start.0,
+        duration: i.len(p.settings.fps).0,
+        anchor: match i.at {
+            Place::Anchor { clip, .. } => Some(clip.to_string()),
+            Place::Abs(_) => None,
+        },
+        media_id: media.map(|m| m.to_string()),
+        source_in: si.0,
+        source_out: so.0,
+        speed,
+        key_base: key_base.0,
+        anim: anim.clone(),
+        text,
+    })
+}
+
+/// Live meters for the mixer panel: master and each strip (`track` null = main track).
+pub fn meters() -> Value {
+    let m = crate::mix::meters();
+    json!({
+        "master": m.master,
+        "strips": m.strips.iter().map(|(id, l)| json!({"track": id.map(|i| i.to_string()), "level": l})).collect::<Vec<_>>(),
+    })
 }
 
 // ---- edits ----
@@ -437,6 +574,53 @@ fn text(v: &Value, key: &str) -> ApiResult<Option<String>> {
         None | Some(Value::Null) => Ok(None),
         Some(Value::String(s)) => Ok(Some(s.chars().take(500).collect())),
         _ => Err(invalid("text must be a string")),
+    }
+}
+
+fn gone() -> ApiError {
+    ApiError::new("not_found", "That item is no longer in the project.")
+}
+
+fn opt_id(v: &Value, key: &str) -> ApiResult<Option<Id>> {
+    match v.get(key) {
+        None | Some(Value::Null) => Ok(None),
+        Some(_) => id_of(v, key).map(Some),
+    }
+}
+
+fn opt_index(v: &Value) -> ApiResult<Option<usize>> {
+    match v.get("index") {
+        None | Some(Value::Null) => Ok(None),
+        Some(x) => x
+            .as_u64()
+            .filter(|i| *i <= 10_000)
+            .map(|i| Some(i as usize))
+            .ok_or_else(|| invalid("index is a position number")),
+    }
+}
+
+/// A finite number (ranges are checked by the core command).
+fn value(v: &Value, key: &str) -> ApiResult<f32> {
+    v.get(key)
+        .and_then(Value::as_f64)
+        .filter(|f| f.is_finite() && f.abs() < 1e9)
+        .map(|f| f as f32)
+        .ok_or_else(|| invalid("values must be numbers"))
+}
+
+/// A typed field (strict: core types deny unknown fields and variants).
+fn de<T: DeserializeOwned>(v: &Value, key: &str, msg: &str) -> ApiResult<T> {
+    serde_json::from_value(v.get(key).cloned().unwrap_or(Value::Null)).map_err(|_| invalid(msg))
+}
+
+/// Connected to the main clip under `t` when there is one, else absolute.
+fn anchored_at(p: &Project, t: Tick) -> Place {
+    match p.clip_at(p.settings.fps.snap_nearest(t)) {
+        Some((_, s, c)) => Place::Anchor {
+            clip: c.id,
+            offset: t - s,
+        },
+        None => Place::Abs(t),
     }
 }
 
@@ -591,6 +775,8 @@ pub fn translate(p: &Project, name: &str, a: &Value) -> ApiResult<Vec<Command>> 
                 vec![Command::DeleteTitle { id }]
             } else if p.music().iter().any(|c| c.id == id) {
                 vec![Command::DeleteMusic { id }]
+            } else if p.find_item(id).is_some() {
+                vec![Command::RemoveItem { id }]
             } else {
                 return Err(ApiError::new("not_found", "That clip is gone."));
             }
@@ -729,6 +915,162 @@ pub fn translate(p: &Project, name: &str, a: &Value) -> ApiResult<Vec<Command>> 
                 .get("on")
                 .and_then(Value::as_bool)
                 .ok_or_else(|| invalid("on is true or false"))?,
+        }],
+        "track.add" => vec![Command::AddTrack {
+            kind: de(a, "kind", "kind is video or audio")?,
+            name: text(a, "name")?,
+            index: opt_index(a)?,
+        }],
+        "track.remove" => vec![Command::RemoveTrack {
+            id: id_of(a, "track_id")?,
+        }],
+        "track.move" => vec![Command::MoveTrack {
+            id: id_of(a, "track_id")?,
+            index: opt_index(a)?.ok_or_else(|| invalid("index is missing"))?,
+        }],
+        "item.add" => {
+            let media = id_of(a, "media_id")?;
+            let m = p
+                .media(media)
+                .ok_or_else(|| ApiError::new("not_found", "That media is gone."))?;
+            let end = if m.meta.kind == MediaKind::Image {
+                Tick(5 * TICKS_PER_SECOND)
+            } else {
+                p.settings.fps.snap(m.meta.duration)
+            };
+            let start = ticks(a, "start")?.max(Tick::ZERO);
+            // Connected by default to the main clip under its start (moves with it).
+            let link = a.get("anchor").and_then(Value::as_bool).unwrap_or(true);
+            vec![Command::AddItem {
+                track: id_of(a, "track_id")?,
+                at: if link {
+                    anchored_at(p, start)
+                } else {
+                    Place::Abs(start)
+                },
+                item: NewItem::Media {
+                    media,
+                    source_in: Tick::ZERO,
+                    source_out: end,
+                },
+            }]
+        }
+        "item.move" => {
+            let id = id_of(a, "item_id")?;
+            let (ti, ii) = p.find_item(id).ok_or_else(gone)?;
+            let start = ticks(a, "start")?.max(Tick::ZERO);
+            let at = match tl.tracks[ti].items[ii].at {
+                Place::Anchor { clip, .. } => Place::Anchor {
+                    clip,
+                    offset: start - p.start_of(clip).ok_or_else(gone)?,
+                },
+                Place::Abs(_) => Place::Abs(start),
+            };
+            vec![Command::MoveItem {
+                id,
+                track: opt_id(a, "track_id")?,
+                at,
+                drag: drag(a)?,
+            }]
+        }
+        "item.trim" => vec![Command::TrimItem {
+            id: id_of(a, "item_id")?,
+            edge: de(a, "edge", "edge is start or end")?,
+            to: ticks(a, "to")?,
+            drag: drag(a)?,
+        }],
+        "item.remove" => vec![Command::RemoveItem {
+            id: id_of(a, "item_id")?,
+        }],
+        "item.anchor" => {
+            let id = id_of(a, "item_id")?;
+            let clip = match opt_id(a, "clip_id")? {
+                Some(c) => c,
+                None => {
+                    let start = p
+                        .find_item(id)
+                        .and_then(|(ti, ii)| p.resolve(tl.tracks[ti].items[ii].at))
+                        .ok_or_else(gone)?;
+                    match anchored_at(p, start) {
+                        Place::Anchor { clip, .. } => clip,
+                        Place::Abs(_) => {
+                            return Err(invalid(
+                                "There is no main clip under this item to link it to.",
+                            ));
+                        }
+                    }
+                }
+            };
+            vec![Command::AnchorItem { id, clip }]
+        }
+        "item.unanchor" => vec![Command::UnanchorItem {
+            id: id_of(a, "item_id")?,
+        }],
+        "param.set" => vec![Command::SetParam {
+            target: id_of(a, "target")?,
+            prop: de(a, "prop", "unknown property")?,
+            v: value(a, "v")?,
+            drag: drag(a)?,
+        }],
+        "key.set" => vec![Command::SetKey {
+            target: id_of(a, "target")?,
+            prop: de(a, "prop", "unknown property")?,
+            t: ticks(a, "t")?,
+            v: value(a, "v")?,
+            ease: match a.get("ease") {
+                None | Some(Value::Null) => None,
+                Some(_) => Some(de(a, "ease", "unknown easing")?),
+            },
+            drag: drag(a)?,
+        }],
+        "key.remove" => vec![Command::RemoveKey {
+            target: id_of(a, "target")?,
+            prop: de(a, "prop", "unknown property")?,
+            t: ticks(a, "t")?,
+        }],
+        "key.ease" => vec![Command::SetEase {
+            target: id_of(a, "target")?,
+            prop: de::<Prop>(a, "prop", "unknown property")?,
+            t: ticks(a, "t")?,
+            ease: de::<Ease>(a, "ease", "unknown easing")?,
+        }],
+        "transition.set" => vec![Command::SetTransition {
+            clip: id_of(a, "clip_id")?,
+            transition: match a.get("transition") {
+                None | Some(Value::Null) => None,
+                Some(_) => Some(de::<Transition>(
+                    a,
+                    "transition",
+                    "That transition isn't valid.",
+                )?),
+            },
+            drag: drag(a)?,
+        }],
+        "speed.set" => {
+            let part = |k: &str| {
+                a.get(k)
+                    .and_then(Value::as_u64)
+                    .and_then(|v| u32::try_from(v).ok())
+                    .ok_or_else(|| invalid("speed is a whole-number ratio"))
+            };
+            vec![Command::SetSpeed {
+                id: id_of(a, "id")?,
+                num: part("num")?,
+                den: part("den")?,
+                keep_pitch: a
+                    .get("keep_pitch")
+                    .and_then(Value::as_bool)
+                    .ok_or_else(|| invalid("keep_pitch is true or false"))?,
+            }]
+        }
+        "mix.set" => vec![Command::SetTrackMix {
+            track: opt_id(a, "track_id")?,
+            mix: de::<Strip>(a, "mix", "That mixer setting isn't valid.")?,
+            drag: drag(a)?,
+        }],
+        "mix.master" => vec![Command::SetMasterGain {
+            gain_db: value(a, "gain_db")?,
+            drag: drag(a)?,
         }],
         other => {
             return Err(ApiError::new(
@@ -945,6 +1287,151 @@ mod tests {
         for bad in [json!({"media_id": "1"}), json!({"media_id": "1", "on": 1})] {
             assert!(translate(s.project(), "media.set_apple_log", &bad).is_err());
         }
+    }
+
+    #[test]
+    fn multitrack_edits_map_to_core_and_snapshot() {
+        let mut s = session();
+        let sec = TICKS_PER_SECOND;
+        run(&mut s, "timeline.append", json!({"media_id": "1"}));
+        run(&mut s, "timeline.append", json!({"media_id": "1"}));
+        run(&mut s, "track.add", json!({"kind": "video"}));
+        let snap =
+            |s: &Session| serde_json::to_value(snapshot(s, None, 1, &Library::default())).unwrap();
+        let tr = snap(&s)["project"]["timeline"]["tracks"][0]["id"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        let c2 = s.project().timeline.main[1].id.to_string();
+        run(
+            &mut s,
+            "item.add",
+            json!({"track_id": tr, "media_id": "1", "start": 11 * sec}),
+        );
+        let v = snap(&s);
+        let item = &v["project"]["timeline"]["tracks"][0]["items"][0];
+        assert_eq!(
+            (item["anchor"].as_str(), item["kind"].as_str()),
+            (Some(c2.as_str()), Some("clip"))
+        );
+        let iid = item["id"].as_str().unwrap().to_owned();
+        let c1 = s.project().timeline.main[0].id.to_string();
+        // Ripple: deleting clip 1 carries the connected item 10 s earlier.
+        run(&mut s, "clip.delete", json!({"clip_id": c1}));
+        assert_eq!(
+            snap(&s)["project"]["timeline"]["tracks"][0]["items"][0]["start"],
+            sec
+        );
+        run(
+            &mut s,
+            "param.set",
+            json!({"target": iid, "prop": "opacity", "v": 0.5}),
+        );
+        run(
+            &mut s,
+            "key.set",
+            json!({"target": iid, "prop": "x", "t": 0, "v": 0.25, "ease": "in_out"}),
+        );
+        run(
+            &mut s,
+            "key.ease",
+            json!({"target": iid, "prop": "x", "t": 0, "ease": "hold"}),
+        );
+        let anim = &snap(&s)["project"]["timeline"]["tracks"][0]["items"][0]["anim"];
+        assert_eq!(anim["opacity"]["fixed"], 0.5);
+        assert_eq!(anim["x"]["keys"][0]["ease"], "hold");
+        run(&mut s, "timeline.append", json!({"media_id": "1"}));
+        let c = s.project().timeline.main[0].id.to_string();
+        let next = s.project().timeline.main[1].id.to_string();
+        // Handles for the transition: footage after clip 1's out and before clip 2's in.
+        run(
+            &mut s,
+            "clip.trim",
+            json!({"clip_id": c, "edge": "out", "delta": -2 * sec}),
+        );
+        run(
+            &mut s,
+            "clip.trim",
+            json!({"clip_id": next, "edge": "in", "delta": 2 * sec}),
+        );
+        run(
+            &mut s,
+            "transition.set",
+            json!({"clip_id": c, "transition": {"kind": "dissolve", "duration": sec}}),
+        );
+        run(
+            &mut s,
+            "speed.set",
+            json!({"id": c, "num": 1, "den": 2, "keep_pitch": true}),
+        );
+        let main = &snap(&s)["project"]["timeline"]["main"][0];
+        assert_eq!(
+            (main["out"]["kind"].as_str(), main["duration"].as_i64()),
+            (Some("dissolve"), Some(16 * sec))
+        );
+        run(
+            &mut s,
+            "mix.set",
+            json!({"track_id": tr, "mix": {"gain_db": -6, "pan": 0.5, "mute": true}}),
+        );
+        run(&mut s, "mix.master", json!({"gain_db": -3}));
+        let v = snap(&s);
+        assert_eq!(v["project"]["timeline"]["tracks"][0]["mix"]["mute"], true);
+        assert_eq!(v["project"]["timeline"]["master_gain_db"], -3.0);
+        assert_eq!(v["undo_label"], "Master volume");
+        for (name, bad) in [
+            ("track.add", json!({"kind": "lasers"})),
+            (
+                "param.set",
+                json!({"target": iid, "prop": "colour", "v": 1}),
+            ),
+            ("param.set", json!({"target": iid, "prop": "x", "v": "1"})),
+            (
+                "key.set",
+                json!({"target": iid, "prop": "x", "t": 0, "v": 1, "ease": "bouncy"}),
+            ),
+            (
+                "transition.set",
+                json!({"clip_id": c, "transition": {"kind": "dissolve", "duration": sec, "evil": 1}}),
+            ),
+            (
+                "speed.set",
+                json!({"id": c, "num": -1, "den": 2, "keep_pitch": true}),
+            ),
+            ("speed.set", json!({"id": c, "num": 1, "den": 2})),
+            (
+                "mix.set",
+                json!({"track_id": null, "mix": {"gain_db": 0, "evil": 1}}),
+            ),
+            ("item.move", json!({"item_id": "999", "start": 0})),
+            ("track.move", json!({"track_id": tr})),
+        ] {
+            assert!(translate(s.project(), name, &bad).is_err(), "{name} {bad}");
+        }
+        for (name, bad) in [
+            (
+                "speed.set",
+                json!({"id": c, "num": 1, "den": 100, "keep_pitch": true}),
+            ),
+            ("mix.master", json!({"gain_db": 99})),
+            (
+                "param.set",
+                json!({"target": iid, "prop": "opacity", "v": 2}),
+            ),
+        ] {
+            let cmds = translate(s.project(), name, &bad).unwrap();
+            assert!(s.execute(&cmds[0]).is_err(), "{name} {bad}");
+        }
+        run(&mut s, "item.unanchor", json!({"item_id": iid}));
+        assert!(snap(&s)["project"]["timeline"]["tracks"][0]["items"][0]["anchor"].is_null());
+        run(
+            &mut s,
+            "item.trim",
+            json!({"item_id": iid, "edge": "end", "to": 3 * sec}),
+        );
+        run(&mut s, "item.remove", json!({"item_id": iid}));
+        run(&mut s, "track.remove", json!({"track_id": tr}));
+        assert!(s.project().timeline.tracks.is_empty());
     }
 
     #[test]

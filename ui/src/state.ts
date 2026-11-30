@@ -17,6 +17,8 @@ export const state = {
   markIn: null as Ticks | null,
   markOut: null as Ticks | null,
   snapping: true,
+  /** Locked free tracks (view state, not saved): their clips can be selected but not moved, trimmed or dropped on. */
+  locked: [] as string[],
   /** Timeline zoom in CSS pixels per second. */
   pxPerSec: 60,
   keymap: "editelier" as KeymapId,
@@ -53,7 +55,7 @@ export function setKeymap(id: KeymapId): void {
 /** Applies a snapshot from the core, dropping a selection that no longer exists. */
 export function applySnap(snap: Snapshot): void {
   const tl = snap.project.timeline;
-  const alive = (id: string | null) => !!id && [...tl.main, ...tl.titles, ...tl.music].some((c) => c.id === id);
+  const alive = (id: string | null) => !!id && (tl.main.some((c) => c.id === id) || tl.tracks.some((t) => t.items.some((i) => i.id === id)));
   const selection = alive(state.selection) ? state.selection : null;
   update({ snap, selection, picked: selection ? state.picked.filter((id) => tl.main.some((c) => c.id === id)) : [] });
 }
