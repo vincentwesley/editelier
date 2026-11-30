@@ -11,12 +11,6 @@ Why: lets the MSIX install on this laptop so I can test install/uninstall (A-MSI
 4. You should see a line with `Thumbprint` and `CN=...`. That's it. Close the window.
 5. Tell me "cert done".
 
-## 2. Choose the LICENSE wording (10 seconds)
-Reply with **A** or **B**:
-- **A:** `Copyright (c) 2026 Vin's Atelier` (current, your earlier choice).
-- **B:** `Copyright (c) 2026 Vincent Wesley (Vin's Atelier)` (the house rule for other projects).
-My suggestion: **B** is a little stronger legally (a named person holds the copyright); **A** keeps your legal name off the app. Either is fine.
-
 ## 3. Trademark checks for "Editelier" (10 minutes)
 Why: before reserving the name in the Microsoft Store. These three sites block automated searches, so they need a person.
 **a. Singapore (IPOS)**
@@ -59,4 +53,4 @@ Why: needed to publish on the Microsoft Store. Individual accounts are free.
 9. **Commission a real Editelier logo** (optional): the current mark in `brand/` is in-house (D22).
 
 ## Done
-- ~~Repo public~~ (2026-11-25). ~~Cloudflare login~~ (wrangler already logged in on this laptop).
+- ~~LICENSE wording~~: A, `Copyright (c) 2026 Vin's Atelier` (2026-11-30). ~~Repo public~~ (2026-11-25). ~~Cloudflare login~~ (wrangler already logged in on this laptop).
