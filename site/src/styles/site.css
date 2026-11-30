@@ -152,6 +152,8 @@ details p { color: var(--fg-muted); max-width: 65ch; }
   .hero__text > :nth-child(3) { animation-delay: 120ms; }
   .hero__text > :nth-child(n + 4) { animation-delay: 180ms; }
   .hero__shot { animation: land 0.8s var(--ease-spring) 200ms both; }
+  /* Full width below 60rem: rise instead of sliding in from the right, which overflowed the page. */
+  @media (max-width: 59.99rem) { .hero__shot { animation-name: rise; } }
   .look { transition: box-shadow 0.2s var(--fx-ease), transform 0.2s var(--fx-ease); }
   .look:hover { transform: translate(-2px, -2px); }
   summary::after { transition: transform 0.24s var(--fx-ease); }

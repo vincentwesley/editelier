@@ -83,14 +83,11 @@ describe("Site screenshots", () => {
     await until(async () => (await tl(agent)).main.length === names.length, "clips on the timeline");
     // Proxies and first decode settle before the captures.
     await browser.pause(5000);
-    // EDITELIER_TEST_DATA_DIR moves the cache outside the asset protocol's scope, so the bin's thumbnails
-    // don't load in test runs: show the app's own cached thumbnail BMPs as data URLs instead.
-    const srcs = await browser.execute(() => [...document.querySelectorAll("img.bin__thumb")].map((i) => i.src));
-    const urls = srcs.map((u) => {
-      const b = readFileSync(decodeURIComponent(new URL(u).pathname.slice(1)));
-      return `data:image/png;base64,${png(b, b.readInt32LE(18), -b.readInt32LE(22)).toString("base64")}`;
-    });
-    await browser.execute((urls) => document.querySelectorAll("img.bin__thumb").forEach((i, k) => (i.src = urls[k])), urls);
+    // Media thumbnails load through the asset protocol (scope: the cache folder, main.rs).
+    await until(
+      () => browser.execute(() => [...document.querySelectorAll("img.bin__thumb")].every((i) => i.complete && i.naturalWidth > 0)),
+      "bin thumbnails loaded",
+    );
     await click("#tab-looks");
     const looks = await browser.execute(() => [...document.querySelectorAll("#looks .look")].map((b) => b.dataset.look));
     // Element boxes in screenshot pixels: PrintWindow includes the window frame and title bar.
@@ -111,6 +108,7 @@ describe("Site screenshots", () => {
       const len = c.source_out - c.source_in;
       await agent.call("seek", { ticks: Math.round(start + len / 2) });
       start += len;
+      await until(() => browser.execute((n) => document.getElementById("looks-target").textContent === n, names[i]), `${names[i]} targeted`);
       for (const look of looks) {
         await click(`.look[data-look="${look}"]`);
         await until(() => browser.execute((l) => document.querySelector(`.look[data-look="${l}"]`).getAttribute("aria-pressed") === "true", look), `${look} active`);
@@ -126,6 +124,15 @@ describe("Site screenshots", () => {
       await click("#looks-split");
       await until(async () => !(await shown("#compare-split")), "split off");
     }
+    // Hero: the first clip with Golden Hour, after the autosave has settled (no "Saving…").
+    await agent.call("seek", { ticks: Math.round(((await tl(agent)).main[0].source_out - (await tl(agent)).main[0].source_in) / 2) });
+    await until(() => browser.execute((n) => document.getElementById("looks-target").textContent === n, names[0]), "first clip targeted");
+    await click('.look[data-look="golden-hour"]');
+    await until(() => browser.execute(() => document.querySelector('.look[data-look="golden-hour"]').getAttribute("aria-pressed") === "true"), "Golden Hour active");
+    await until(async () => (await tl(agent)).main[0].grade.look === "golden-hour", "grade in the snapshot");
+    await thumbsReady();
+    await until(() => browser.execute(() => document.getElementById("save-state").textContent.startsWith("Saved")), "autosave settled", 30_000);
+    await shot("hero");
     writeFileSync(join(OUT_DIR, "rects.json"), JSON.stringify(rects));
   });
 });
