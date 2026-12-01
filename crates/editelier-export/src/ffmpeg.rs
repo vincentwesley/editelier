@@ -127,6 +127,21 @@ impl FfmpegExporter {
         cancel: CancelToken,
     ) -> Result<Self> {
         preset.validate()?;
+        // Never overwrite: the helper runs with -y over this, our own empty file, which goes
+        // again if the helper doesn't start.
+        crate::claim_output(path)?;
+        Self::start(ffmpeg, path, preset, audio, cancel).inspect_err(|_| {
+            let _ = std::fs::remove_file(path);
+        })
+    }
+
+    fn start(
+        ffmpeg: &Path,
+        path: &Path,
+        preset: &Preset,
+        audio: Option<&[f32]>,
+        cancel: CancelToken,
+    ) -> Result<Self> {
         let audio = audio.filter(|_| preset.audio.is_some());
         let audio_tmp = match audio {
             Some(samples) => {

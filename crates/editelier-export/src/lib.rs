@@ -344,9 +344,33 @@ pub fn rgba_to_nv12(rgba: &[u8], width: usize, height: usize) -> Result<Vec<u8>,
     Ok(out)
 }
 
+/// Claims `path` for an export: created new and empty, or an error if anything is already
+/// there. The encoder then writes over its own empty file, so the delete-on-failure cleanup can
+/// only ever remove what the export made, never a file that appeared after the name was picked.
+pub(crate) fn claim_output(path: &std::path::Path) -> Result<(), ExportError> {
+    std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(path)?;
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn claim_output_never_takes_an_existing_file() {
+        let dir = std::env::temp_dir().join("editelier-claim-output");
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let p = dir.join("a.mp4");
+        claim_output(&p).unwrap();
+        assert_eq!(std::fs::metadata(&p).unwrap().len(), 0);
+        std::fs::write(&p, b"user's file").unwrap();
+        assert!(matches!(claim_output(&p), Err(ExportError::Io(_))));
+        assert_eq!(std::fs::read(&p).unwrap(), b"user's file");
+    }
 
     #[test]
     fn builtin_presets_parse_and_validate() {

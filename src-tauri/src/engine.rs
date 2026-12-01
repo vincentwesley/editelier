@@ -579,6 +579,7 @@ impl Engine {
                     (Ok(p), Ok(lib)) => mix::mix_live(&p, &lib, at, data),
                     _ => data.fill(0.0),
                 }
+                speaker_safe(data);
                 cursor.fetch_add((data.len() / 2) as i64, Ordering::Relaxed);
             },
             |e| eprintln!("audio: {e}"),
@@ -600,6 +601,18 @@ impl Engine {
     }
 }
 
+/// Last line of defence before the speakers: NaN or infinite samples go silent and everything
+/// else stays within full scale, whatever the project's gains say.
+fn speaker_safe(data: &mut [f32]) {
+    for s in data {
+        *s = if s.is_finite() {
+            s.clamp(-1.0, 1.0)
+        } else {
+            0.0
+        };
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -607,6 +620,13 @@ mod tests {
         Command, FrameRate, Grade, GradeParts, MediaKind, MediaMeta, Session, Settings,
         TICKS_PER_SECOND,
     };
+
+    #[test]
+    fn speaker_output_is_finite_and_full_scale_at_most() {
+        let mut d = [0.5, -0.25, 3.0, -1e30, f32::NAN, f32::INFINITY];
+        speaker_safe(&mut d);
+        assert_eq!(d, [0.5, -0.25, 1.0, -1.0, 0.0, 0.0]);
+    }
 
     #[test]
     fn grade_edits_keep_decoded_frames() {

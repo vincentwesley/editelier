@@ -280,4 +280,39 @@ mod tests {
         a.cube = None;
         assert!(a.to_json().is_err());
     }
+
+    /// Stand-in for `fuzz/look` where cargo-fuzz can't run (no nightly): random byte edits of a
+    /// valid file and deeply nested JSON never panic, and whatever parses writes back out.
+    #[test]
+    fn mini_fuzz_never_panics() {
+        let base = with_lut().to_json().unwrap().into_bytes();
+        let alphabet = b"{}[]\":,0123456789.-eE ntrufalsx\\\xff\xc3";
+        let mut seed = 0x1007_u64;
+        let mut below = |n: usize| {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            (seed % n.max(1) as u64) as usize
+        };
+        for _ in 0..20_000 {
+            let mut b = base.clone();
+            for _ in 0..1 + below(4) {
+                let at = below(b.len() + 1);
+                match below(4) {
+                    0 if at < b.len() => b[at] ^= 1 << below(8),
+                    1 => b.truncate(at),
+                    2 => b.insert(at, alphabet[below(alphabet.len())]),
+                    _ if at < b.len() => {
+                        b.remove(at);
+                    }
+                    _ => {}
+                }
+            }
+            if let Ok(look) = LookFile::from_json(&b) {
+                assert!(look.to_json().is_ok());
+            }
+        }
+        let deep = format!("{}{}", "[".repeat(100_000), "]".repeat(100_000));
+        assert!(LookFile::from_json(deep.as_bytes()).is_err());
+    }
 }
