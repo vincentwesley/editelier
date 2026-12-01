@@ -992,7 +992,7 @@ dependencies = [
 
 [[package]]
 name = "editelier"
-version = "0.3.1"
+version = "0.5.0"
 dependencies = [
  "base64 0.23.1",
  "cpal",

@@ -1,6 +1,6 @@
 [package]
 name = "editelier"
-version = "0.3.1"
+version = "0.5.0"
 description = "Editelier: free Windows video and photo editor"
 edition.workspace = true
 license.workspace = true
