@@ -129,7 +129,11 @@ mod tests {
             }
         }
         assert_eq!(f32_to_f16(1.0 + 1.0 / 4096.0), 0x3c00, "ties to even");
-        assert_eq!(f32_to_f16(1.0 + 3.0 / 2048.0), 0x3c02, "1.5 ulp ties to even");
+        assert_eq!(
+            f32_to_f16(1.0 + 3.0 / 2048.0),
+            0x3c02,
+            "1.5 ulp ties to even"
+        );
         assert_eq!(f32_to_f16(1.0 + 3.0 / 4096.0), 0x3c01, "0.75 ulp rounds up");
         assert_eq!(f32_to_f16(70000.0), 0x7c00);
         assert_eq!(f32_to_f16(1e-9), 0);

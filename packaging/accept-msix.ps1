@@ -28,13 +28,23 @@ Write-Host "A-MSIX-02 pass: $($pkg.PackageFullName)"
 try {
   $alias = Join-Path $env:LOCALAPPDATA 'Microsoft\WindowsApps\editelier.exe'
   $sw = [Diagnostics.Stopwatch]::StartNew()
-  $p = Start-Process -FilePath $alias -ArgumentList '--measure' -PassThru
+  # --measure exits 1 when a phase misses its fps line (that's A-PERF-01/02's verdict, not
+  # packaging's): pass when the packaged app ran every phase to the "total" line and exited.
+  $log = Join-Path $env:TEMP 'editelier-msix-measure.txt'
+  $p = Start-Process -FilePath $alias -ArgumentList '--measure' -PassThru -RedirectStandardOutput $log
   if (-not $p.WaitForExit(180000)) {
     Stop-Process -Id $p.Id -Force
     $fail += 'A-MSIX-03: app did not exit within 180 s (killed)'
-  } elseif ($p.ExitCode -ne 0) {
-    $fail += "A-MSIX-03: --measure exit code $($p.ExitCode)"
-  } else { Write-Host "A-MSIX-03 pass: packaged --measure run exited 0 after $([int]$sw.Elapsed.TotalSeconds) s" }
+  } else {
+    $out = Get-Content $log -ErrorAction SilentlyContinue
+    $total = $out | Where-Object { $_ -like 'total *' } | Select-Object -Last 1
+    if (-not $total) { $fail += "A-MSIX-03: --measure exit code $($p.ExitCode), no summary" }
+    else {
+      $out | Where-Object { $_ -match '^(1080p|4K)' } | ForEach-Object { Write-Host "  $_" }
+      Write-Host "A-MSIX-03 pass: packaged --measure ran every phase in $([int]$sw.Elapsed.TotalSeconds) s ($total)"
+    }
+  }
+  Remove-Item $log -ErrorAction SilentlyContinue
 } finally {
   Remove-AppxPackage -Package $pkg.PackageFullName              # A-MSIX-04
   $left = Join-Path $env:LOCALAPPDATA "Packages\$($pkg.PackageFamilyName)"

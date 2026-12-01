@@ -44,6 +44,14 @@ fn root() -> PathBuf {
         .to_path_buf()
 }
 
+/// The release app cargo builds: honours `CARGO_TARGET_DIR` (worktrees use their own).
+fn release_exe() -> PathBuf {
+    std::env::var_os("CARGO_TARGET_DIR")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| root().join("target"))
+        .join("release/editelier.exe")
+}
+
 fn run(cmd: &mut Command) -> R {
     eprintln!("$ {cmd:?}");
     let s = cmd
@@ -327,10 +335,7 @@ fn payload(lay: &Path) -> R {
 
     let _ = fs::remove_dir_all(lay);
     fs::create_dir_all(lay.join("licences/FFmpeg")).map_err(|e| e.to_string())?;
-    copy(
-        &root.join("target/release/editelier.exe"),
-        &lay.join("editelier.exe"),
-    )?;
+    copy(&release_exe(), &lay.join("editelier.exe"))?;
     // FFmpeg helper exes + their DLLs, original names, beside the app (D3 amendment). No ffplay.
     for e in fs::read_dir(ff.join("bin"))
         .map_err(|e| e.to_string())?
@@ -1306,7 +1311,7 @@ fn act(a: Act) -> R<String> {
             }
         }
         Act::Legal04 => {
-            let exe = root().join("target/release/editelier.exe");
+            let exe = release_exe();
             let bytes = fs::read(&exe)
                 .map_err(|e| format!("{}: {e} (run `cargo xtask package` first)", exe.display()))?;
             let needle = b"editelier-automation";

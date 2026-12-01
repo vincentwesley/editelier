@@ -65,7 +65,9 @@ describe("Photos (real app)", () => {
     await click(add);
     await until(async () => (await tl(agent)).main.length === 1, "still on the timeline");
     const c = (await tl(agent)).main[0];
-    expect(c.duration).toBe(5 * 254_016_000_000);
+    // 5 s, snapped to the last whole frame inside it (149 frames at the preset's 29.97 fps).
+    expect(5 * 254_016_000_000 - c.duration).toBeGreaterThanOrEqual(0);
+    expect(5 * 254_016_000_000 - c.duration).toBeLessThan(254_016_000_000 / 29.97);
     await agent.call("seek", { ticks: Math.round(c.duration / 2) });
     await browser.pause(200);
     await key("Alt", "ArrowDown"); // select the clip under the playhead
