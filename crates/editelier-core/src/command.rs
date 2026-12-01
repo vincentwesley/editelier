@@ -289,6 +289,15 @@ pub enum Command {
 /// Gain range a music clip accepts, in dB.
 pub const GAIN_DB_RANGE: std::ops::RangeInclusive<f32> = -96.0..=24.0;
 
+/// A playback rate `num/den` a command or a loaded file accepts: 1..=100 each, 0.1x to 10x.
+pub(crate) fn check_speed(num: u32, den: u32) -> Result<(), Error> {
+    let ok = |v: u32| (1..=100).contains(&v);
+    if !ok(num) || !ok(den) || num * 10 < den || num > den * 10 {
+        return Err(Error::Invalid("speed must be between 0.1x and 10x"));
+    }
+    Ok(())
+}
+
 impl Command {
     /// The registry id, identical to the JSON `cmd` tag; also the undo label.
     pub fn name(&self) -> &'static str {
@@ -1037,10 +1046,7 @@ impl Command {
                 den,
                 keep_pitch,
             } => {
-                let ok = |v: &u32| (1..=100).contains(v);
-                if !ok(num) || !ok(den) || num * 10 < *den || *num > den * 10 {
-                    return Err(Error::Invalid("speed must be between 0.1x and 10x"));
-                }
+                check_speed(*num, *den)?;
                 let g = gcd(*num, *den);
                 let speed = Speed {
                     num: num / g,
@@ -1374,7 +1380,7 @@ fn drop_out(main: &mut [Clip], i: Option<usize>) {
 /// Whether transition `tr` fits on the cut after main clip `i`: whole frames, at most half of
 /// either clip, and enough source handle on both sides (A runs on past its out point, B starts
 /// before its in point).
-fn check_transition(p: &Project, i: usize, tr: &Transition) -> Result<(), Error> {
+pub(crate) fn check_transition(p: &Project, i: usize, tr: &Transition) -> Result<(), Error> {
     tr.ease.validate()?;
     let fps = p.settings.fps;
     let f = fps.frame_duration();
@@ -1464,7 +1470,7 @@ fn title_len(duration: Tick, p: &Project) -> Result<Tick, Error> {
     Ok(d)
 }
 
-fn check_title_look(t: &Title) -> Result<(), Error> {
+pub(crate) fn check_title_look(t: &Title) -> Result<(), Error> {
     let size_ok = t.style.size.is_finite() && t.style.size > 0.0;
     if !size_ok || !t.position.iter().all(|v| v.is_finite()) {
         return Err(Error::Invalid(

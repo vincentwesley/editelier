@@ -42,16 +42,22 @@ impl Tools {
     /// `EDITELIER_FFMPEG_DIR`, then beside the running exe, then (debug builds) the repo's
     /// shipped build `third_party/ffmpeg-lgpl/bin` (packaging/build-ffmpeg.sh) so dev matches
     /// release, then the dev build `third_party/ffmpeg/bin` from `scripts/fetch-ffmpeg.ps1`.
+    /// Release builds look beside the exe first, so an environment variable can't swap the
+    /// shipped LGPL helper for another binary.
     pub fn locate() -> Result<Self> {
         let mut dirs: Vec<PathBuf> = Vec::new();
-        if let Some(d) = std::env::var_os("EDITELIER_FFMPEG_DIR") {
-            dirs.push(d.into());
+        let env = std::env::var_os("EDITELIER_FFMPEG_DIR").map(PathBuf::from);
+        if cfg!(debug_assertions) {
+            dirs.extend(env.clone());
         }
         if let Some(d) = std::env::current_exe()
             .ok()
             .and_then(|p| p.parent().map(Path::to_path_buf))
         {
             dirs.push(d);
+        }
+        if !cfg!(debug_assertions) {
+            dirs.extend(env);
         }
         #[cfg(debug_assertions)]
         for d in ["ffmpeg-lgpl", "ffmpeg"] {

@@ -1066,3 +1066,144 @@ fn v3_projects_load_and_still_framing_is_undoable() {
         .map_or(true, |c| c.apply(&mut (**s.project()).clone()).is_err())
     );
 }
+
+/// Security review 2026-12: a hostile project file can't set what no command can (a zero speed
+/// panicked on the first length query; a huge canvas or gain reached the GPU and the speakers).
+#[test]
+fn project_load_refuses_values_no_command_can_set() {
+    use serde_json::json;
+    let mut s = session();
+    insert(&mut s, 1, 0, 30);
+    insert(&mut s, 2, 0, 30);
+    s.execute(&Command::AddMusic {
+        media: 3,
+        start: frames(0),
+        source_in: frames(0),
+        source_out: frames(40),
+    })
+    .unwrap();
+    let good: serde_json::Value = serde_json::from_str(&to_json(s.project())).unwrap();
+    assert!(from_json(&good.to_string()).is_ok());
+    let music = good["timeline"]["tracks"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .position(|t| t["kind"] == "audio")
+        .unwrap();
+    let m = format!("/timeline/tracks/{music}/items/0/body/audio");
+    let speed = |n: u32, d: u32| json!({"num": n, "den": d, "keep_pitch": true});
+    let bad = [
+        ("/timeline/main/0/speed".to_string(), speed(0, 1)),
+        ("/timeline/main/0/speed".to_string(), speed(1, 0)),
+        ("/timeline/main/0/speed".to_string(), speed(1000, 1)),
+        (format!("{m}/speed"), speed(0, 7)),
+        ("/settings/width".to_string(), json!(4_000_000_000u32)),
+        ("/settings/height".to_string(), json!(0)),
+        ("/settings/fps".to_string(), json!({"num": 0, "den": 0})),
+        (
+            "/settings/fps".to_string(),
+            json!({"num": 1_000_000, "den": 1}),
+        ),
+        (format!("{m}/gain_db"), json!(1e30)),
+        ("/timeline/master_gain_db".to_string(), json!(500.0)),
+        (
+            "/timeline/main_mix".to_string(),
+            json!({"gain_db": 0.0, "pan": 9.0}),
+        ),
+        (
+            "/timeline/main/0/anim".to_string(),
+            json!({"volume": {"keys": [{"t": 0, "v": 1e9}]}}),
+        ),
+        (
+            "/timeline/main/0/out".to_string(),
+            json!({"kind": "dissolve", "duration": -5}),
+        ),
+        ("/next_id".to_string(), json!(u64::MAX)),
+        ("/settings/width".to_string(), json!(100_000)),
+    ];
+    for (ptr, v) in bad {
+        let mut j = good.clone();
+        let (parent, key) = ptr.rsplit_once('/').unwrap();
+        j.pointer_mut(parent)
+            .and_then(|p| p.as_object_mut())
+            .unwrap_or_else(|| panic!("{ptr}"))
+            .insert(key.into(), v.clone());
+        let r = std::panic::catch_unwind(|| from_json(&j.to_string()));
+        assert!(matches!(r, Ok(Err(_))), "{ptr} = {v} must be refused");
+    }
+    // Pre-v3 lanes are checked after migrating onto tracks.
+    let v2 = json!({
+        "version": 2,
+        "settings": good["settings"],
+        "media": good["media"],
+        "timeline": {"main": [], "music": [{"id": 9, "media": 3, "start": 0, "source_in": 0,
+            "source_out": 1000, "gain_db": f32::MAX, "fade_in": 0, "fade_out": 0}]},
+        "next_id": 10
+    });
+    assert!(from_json(&v2.to_string()).is_err());
+    let style = json!({"font": "Inter", "size": 48.0, "color": [255, 255, 255, 255]});
+    let title = |text: String| {
+        json!({"version": 2, "settings": good["settings"], "media": [], "next_id": 10,
+            "timeline": {"main": [], "titles": [{"id": 9, "start": 0, "duration": 1000000000,
+            "text": text, "style": style, "position": [0.5, 0.5]}]}})
+        .to_string()
+    };
+    assert!(from_json(&title("Hi".into())).is_ok());
+    assert!(from_json(&title("x".repeat(501))).is_err());
+}
+
+/// Project files are hostile: random edits of a real one either fail to load or load into a
+/// project whose queries (length, layers, titles, sound) never panic.
+#[test]
+fn project_mini_fuzz_never_panics() {
+    let mut s = session();
+    insert(&mut s, 1, 0, 30);
+    insert(&mut s, 2, 5, 60);
+    s.execute(&Command::AddMusic {
+        media: 3,
+        start: frames(3),
+        source_in: frames(0),
+        source_out: frames(40),
+    })
+    .unwrap();
+    s.execute(&Command::AddTitle {
+        start: frames(2),
+        duration: frames(20),
+        text: "Hi".into(),
+        style: None,
+        position: None,
+    })
+    .unwrap();
+    let base = to_json(s.project()).into_bytes();
+    let alphabet = b"{}[]\":,0123456789.-eE ";
+    let mut rng = Rng(0xF1E5);
+    let mut loaded = 0;
+    for _ in 0..3_000 {
+        let mut b = base.clone();
+        for _ in 0..1 + rng.next(3) {
+            let at = rng.next(b.len() as u64 + 1) as usize;
+            match rng.next(3) {
+                0 if at < b.len() => {
+                    b[at] = alphabet[rng.next(alphabet.len() as u64) as usize];
+                }
+                1 => b.insert(at, alphabet[rng.next(alphabet.len() as u64) as usize]),
+                _ if at < b.len() => {
+                    b.remove(at);
+                }
+                _ => {}
+            }
+        }
+        let Ok(text) = std::str::from_utf8(&b) else {
+            continue;
+        };
+        if let Ok(p) = from_json(text) {
+            loaded += 1;
+            let end = p.duration();
+            for t in [Tick::ZERO, frames(10), end, Tick::MAX] {
+                let _ = p.layers_at(t);
+            }
+            let _ = (p.titles(), p.music());
+        }
+    }
+    assert!(loaded > 0, "some edits keep the file valid");
+}

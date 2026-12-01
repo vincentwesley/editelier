@@ -78,11 +78,20 @@ impl Rational {
 
     /// `value` in units of `self` (a time base) rescaled to units of `to`, rounding to nearest
     /// (ties away from zero).
+    /// Saturating: a hostile file's time base (up to `i64::MAX/1`) can't overflow or panic.
     pub fn rescale(self, value: i64, to: Rational) -> i64 {
-        let n = value as i128 * self.num as i128 * to.den as i128;
-        let d = self.den as i128 * to.num as i128;
-        let q = (2 * n + n.signum() * d.abs()) / (2 * d);
-        q as i64
+        let n = i128::from(value)
+            .saturating_mul(self.num.into())
+            .saturating_mul(to.den.into());
+        let d = i128::from(self.den).saturating_mul(to.num.into());
+        if d == 0 {
+            return 0;
+        }
+        let q = n
+            .saturating_mul(2)
+            .saturating_add(n.signum() * d.saturating_abs())
+            / d.saturating_mul(2);
+        q.clamp(i64::MIN.into(), i64::MAX.into()) as i64
     }
 }
 
@@ -290,7 +299,7 @@ impl Index {
     /// PTS of the frame shown at `micros` from the start of the stream.
     pub fn pts_at_micros(&self, micros: i64) -> i64 {
         let first = self.pts.first().copied().unwrap_or(0);
-        self.pts[self.frame_at(first + MICROS.rescale(micros, self.time_base))]
+        self.pts[self.frame_at(first.saturating_add(MICROS.rescale(micros, self.time_base)))]
     }
 
     /// PTS of the frame shown at `ticks` (at `ticks_per_sec`) from the first frame: latest
@@ -298,8 +307,11 @@ impl Index {
     pub fn pts_at_ticks(&self, ticks: i64, ticks_per_sec: i64) -> i64 {
         let tb = self.time_base;
         let den = tb.num as i128 * ticks_per_sec as i128;
-        let off = (ticks as i128 * tb.den as i128 + den / 2).div_euclid(den) as i64;
-        self.pts[self.frame_at(self.pts[0] + off)]
+        let off = (ticks as i128 * tb.den as i128 + den / 2)
+            .checked_div_euclid(den)
+            .unwrap_or(0)
+            .clamp(i64::MIN.into(), i64::MAX.into()) as i64;
+        self.pts[self.frame_at(self.pts[0].saturating_add(off))]
     }
 }
 
@@ -676,6 +688,14 @@ mod tests {
         // 1001 ticks at 1/30000 = 333_667 hns (33.3667 ms, rounded)
         assert_eq!(Rational::new(1, 30000).rescale(1001, HNS), 333_667);
         assert_eq!(Rational::new(1, 30000).rescale(-1001, HNS), -333_667);
+        // A hostile time base saturates instead of overflowing (a debug-build panic).
+        let huge = Rational::new(i64::MAX, 1);
+        assert_eq!(huge.rescale(i64::MAX, HNS), i64::MAX);
+        assert_eq!(huge.rescale(i64::MIN, HNS), i64::MIN);
+        assert_eq!(
+            MICROS.rescale(i64::MAX, Rational::new(1, i64::MAX)),
+            i64::MAX
+        );
     }
 
     #[test]
