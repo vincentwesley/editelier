@@ -133,6 +133,12 @@ export interface LutRef {
   name: string;
 }
 
+/** A `.editelier-look` file as `look_import` returns it (its LUT already in the store). */
+export interface LoadedLook {
+  name: string;
+  grade: Grade;
+}
+
 /** strength 0..1.5, default 1. */
 export interface GradeLut {
   file: LutRef;

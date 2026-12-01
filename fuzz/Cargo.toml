@@ -22,3 +22,10 @@ path = "fuzz_targets/cube.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "look"
+path = "fuzz_targets/look.rs"
+test = false
+doc = false
+bench = false

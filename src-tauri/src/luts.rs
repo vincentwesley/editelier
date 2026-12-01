@@ -212,9 +212,14 @@ impl LutStore {
             return Err(too_large(usize::try_from(meta.len()).unwrap_or(usize::MAX)));
         }
         let bytes = read_capped(&path).ok_or_else(|| too_large(CUBE_MAX_BYTES + 1))?;
-        let lut = parse_cube(&bytes).map_err(bad_lut)?;
-        let id = sha256(&bytes);
-        let name = display_name(&path);
+        self.add(&bytes, display_name(&path))
+    }
+
+    /// Store `.cube` `bytes` (untrusted: parsed and capped here) under `name` (already clean).
+    /// The same bytes again return the stored entry; nothing is ever overwritten.
+    pub fn add(&self, bytes: &[u8], name: String) -> ApiResult<LutInfo> {
+        let lut = parse_cube(bytes).map_err(bad_lut)?;
+        let id = sha256(bytes);
         let size = lut
             .lut3d
             .as_ref()
@@ -242,7 +247,7 @@ impl LutStore {
             if !self.real_dir() {
                 return Err(not_plain());
             }
-            match cache::write_new(&self.file(id), &bytes) {
+            match cache::write_new(&self.file(id), bytes) {
                 Ok(()) => {}
                 // A copy is already there (an earlier import whose index write failed): keep it
                 // only if it is exactly these bytes.
@@ -259,6 +264,17 @@ impl LutStore {
             self.save(index)?;
             Ok(info)
         })
+    }
+
+    /// The `.cube` text of stored LUT `hash` (for a look file), re-hashed on read.
+    pub fn cube_text(&self, hash: &str) -> ApiResult<String> {
+        let gone = || ApiError::new("not_found", "That LUT isn't in your LUTs any more.");
+        let id = LutId::from_hex(hash).ok_or_else(gone)?;
+        if !self.with_index(|i| i.iter().any(|e| e.hash == hash)) {
+            return Err(gone());
+        }
+        let bytes = self.read_own(id).ok_or_else(gone)?;
+        String::from_utf8(bytes).map_err(|_| bad_lut(CubeError::NotUtf8))
     }
 
     /// Remove LUT `hash` from the store: from the index, the renderers, and its copy (only a

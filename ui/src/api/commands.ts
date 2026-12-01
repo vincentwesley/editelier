@@ -9,6 +9,8 @@ import type {
   Fix,
   FramingSource,
   CommandName,
+  Grade,
+  LoadedLook,
   Encoder,
   EventMap,
   KeymapId,
@@ -81,6 +83,10 @@ export const lutImport = (path: string) => backend.invoke<LutInfo>("lut_import",
 export const lutList = () => backend.invoke<LutInfo[]>("lut_list");
 /** Resolves the open project's snapshot (null when none is open). */
 export const lutRemove = (hash: string) => backend.invoke<Snapshot | null>("lut_remove", { hash });
+
+// Look files (.editelier-look): the shell shows the native dialogs; resolve false / null when cancelled.
+export const lookExport = (grade: Grade, name: string) => backend.invoke<boolean>("look_export", { grade, name });
+export const lookImport = () => backend.invoke<LoadedLook | null>("look_import");
 
 export const exportEncoder = () => backend.invoke<Encoder>("export_encoder");
 export const exportStart = (preset: PresetId, path: string, range: { start: Ticks; end: Ticks } | null = null) =>

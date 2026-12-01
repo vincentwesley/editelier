@@ -1378,6 +1378,59 @@ pub async fn lut_remove(state: State<'_, crate::AppState>, hash: String) -> Res<
     .await
 }
 
+/// "Save look…": the native save dialog (which confirms any replace), then the look file.
+/// `grade` and `name` are untrusted; resolves false when the user cancels.
+#[tauri::command]
+pub async fn look_export(
+    state: State<'_, crate::AppState>,
+    app: AppHandle,
+    grade: editelier_core::Grade,
+    name: String,
+) -> Res<bool> {
+    let c = core(&state);
+    blocking(move || {
+        let Some(path) = dialog(&app)
+            .add_filter("Editelier look", &[editelier_core::LOOK_EXT])
+            .set_file_name(format!(
+                "{}.{}",
+                crate::lookfile::file_stem(&name),
+                editelier_core::LOOK_EXT
+            ))
+            .blocking_save_file()
+        else {
+            return Ok(false);
+        };
+        let path = path
+            .into_path()
+            .map_err(|_| invalid("Pick a place on this PC's drives."))?;
+        crate::lookfile::export(&c.luts, grade, &path)?;
+        Ok(true)
+    })
+    .await
+}
+
+/// "Load look…": the native open dialog, then the validated grade (null when cancelled).
+#[tauri::command]
+pub async fn look_import(
+    state: State<'_, crate::AppState>,
+    app: AppHandle,
+) -> Res<Option<crate::lookfile::LoadedLook>> {
+    let c = core(&state);
+    blocking(move || {
+        let Some(path) = dialog(&app)
+            .add_filter("Editelier look", &[editelier_core::LOOK_EXT])
+            .blocking_pick_file()
+        else {
+            return Ok(None);
+        };
+        let path = path
+            .into_path()
+            .map_err(|_| invalid("Pick a place on this PC's drives."))?;
+        crate::lookfile::import(&c.luts, &path).map(Some)
+    })
+    .await
+}
+
 #[tauri::command]
 pub async fn dialog_open_project(app: AppHandle) -> Res<Option<String>> {
     blocking(move || {

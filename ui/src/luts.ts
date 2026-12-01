@@ -16,7 +16,7 @@ export function onLutsChange(cb: () => void): void {
   listeners.add(cb);
 }
 
-async function refresh(): Promise<void> {
+export async function refreshLuts(): Promise<void> {
   try {
     list = await api.lutList();
   } catch (e) {
@@ -31,7 +31,7 @@ export async function importLut(): Promise<LutRef | null> {
     const path = await api.pickLut();
     if (!path) return null;
     const info = await api.lutImport(path);
-    await refresh();
+    await refreshLuts();
     toast(`LUT added: ${info.name}`, { kind: "ok", ms: 2500 });
     return { hash: info.hash, name: info.name };
   } catch (e) {
@@ -66,7 +66,7 @@ export function lutSelect(attrs: { id: string; label: string; current: LutRef | 
 }
 
 export function initLuts(): void {
-  void refresh();
+  void refreshLuts();
   let shown: string | null = null;
   subscribe(() => {
     const p = state.snap?.project;

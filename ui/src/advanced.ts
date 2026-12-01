@@ -8,6 +8,8 @@ interface Ctx {
   apply: (patch: Partial<Grade>, dragId?: number) => void;
   cur: () => Grade;
   nextDrag: () => number;
+  /** Shown at the end of the section (the look-file buttons). */
+  foot?: Node;
 }
 
 const tok = (el: Element, name: string) => getComputedStyle(el).getPropertyValue(name).trim() || "#888";
@@ -421,6 +423,8 @@ export function advanced(c: Ctx): { el: HTMLElement; sync: (g: Grade, off: boole
     tone.el,
     h("h3", { class: "adv__head" }, "Hue curves"),
     hue.el,
+    c.foot ? h("h3", { class: "adv__head" }, "Look files") : null,
+    c.foot ?? null,
   );
   const el = h("details", { class: "looks__more", id: "looks-advanced" }, h("summary", {}, "Advanced"), body);
   // Canvases can't measure themselves while closed: draw on open.

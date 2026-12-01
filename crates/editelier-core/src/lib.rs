@@ -8,6 +8,7 @@ mod curve;
 mod file;
 mod framing;
 mod grade;
+mod lookfile;
 mod model;
 mod session;
 
@@ -19,6 +20,7 @@ pub use curve::*;
 pub use file::{FORMAT_VERSION, from_json, to_json};
 pub use framing::*;
 pub use grade::*;
+pub use lookfile::*;
 pub use model::*;
 pub use session::{Op, Session, seal, unseal};
 

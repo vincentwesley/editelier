@@ -8,7 +8,7 @@ import { $, announce, h } from "./dom";
 import { detent, editedGrade, fmt, followsProject, gradeEdit, gridMove, isNeutralFix, partsOf, scopeIds, skinOn, targetClip, type Scope } from "./grade";
 import { chordOf } from "./keymap";
 import { clipLength, mainStarts } from "./model";
-import { importLut, initLuts, luts, lutSelect, onLutsChange } from "./luts";
+import { importLut, initLuts, luts, lutSelect, onLutsChange, refreshLuts } from "./luts";
 import { edit, state, subscribe } from "./state";
 import { showError, toast } from "./toast";
 
@@ -245,7 +245,36 @@ async function importCreative(): Promise<void> {
   if (r) pickLut(r);
 }
 
-const adv = advanced({ apply: (patch, dragId) => apply(patch, dragId), cur: () => cur(), nextDrag: () => ++dragSeq });
+// ---- look files (.editelier-look): save the edited grade, load one onto the scope like Paste grade (one undo step) ----
+async function saveLook(): Promise<void> {
+  const g = cur();
+  try {
+    if (await api.lookExport(g, looks.find((l) => l.id === g.look)?.name ?? "My look")) toast("Look saved", { kind: "ok", ms: 2500 });
+  } catch (e) {
+    showError(e);
+  }
+}
+
+async function loadLook(): Promise<void> {
+  try {
+    const r = await api.lookImport();
+    if (!r) return;
+    if (r.grade.lut) await refreshLuts();
+    apply({}, undefined, "all", r.grade);
+    toast(`Look loaded: ${r.name}`, { kind: "ok", ms: 2500 });
+  } catch (e) {
+    showError(e);
+  }
+}
+
+const lookFiles = h(
+  "div",
+  { class: "looks__paste" },
+  h("button", { type: "button", id: "looks-save-file", class: "tbtn", title: "Save this grade as a look file to share or reuse", onclick: () => void saveLook() }, "Save look…"),
+  h("button", { type: "button", id: "looks-load-file", class: "tbtn", title: "Apply a saved look file", onclick: () => void loadLook() }, "Load look…"),
+);
+
+const adv = advanced({ apply: (patch, dragId) => apply(patch, dragId), cur: () => cur(), nextDrag: () => ++dragSeq, foot: lookFiles });
 
 function cur(): Grade {
   const p = project();
@@ -436,6 +465,7 @@ function render(force = false): void {
   adv.sync(g, off);
   $<HTMLButtonElement>("#looks-all").disabled = scope === "project" || !t || p.timeline.main.length < 2;
   $<HTMLButtonElement>("#looks-paste").disabled = !clipboard || off;
+  $<HTMLButtonElement>("#looks-save-file").disabled = $<HTMLButtonElement>("#looks-load-file").disabled = off;
   const key2 = [...state.keys].find(([, a]) => a === "holdBefore")?.[0];
   $("#looks-before-key").textContent = key2 ?? "\\";
   refreshThumbs(p, t);
