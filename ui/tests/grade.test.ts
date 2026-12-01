@@ -62,6 +62,19 @@ describe("grade panel logic", () => {
     expect(mergeParts(base, from, "all")).toEqual(from);
   });
 
+  it("wheels, curves and LUT are their own parts and stop a clip following the project", () => {
+    expect(partsOf({ wheels: {} })).toBe("wheels");
+    expect(partsOf({ curves: {} })).toBe("curves");
+    const base: Grade = { ...warm, wheels: { lift: [0.1, 0, 0] }, curves: { luma: { points: [[0, 0.1], [1, 1]] } } };
+    const from: Grade = { ...NEUTRAL_GRADE, wheels: { gain: [0, 0, 0.2] }, curves: { hue_sat: { points: [[0, 1.2]] } }, lut: { file: { hash: "a".repeat(64), name: "X" } } };
+    expect(mergeParts(base, from, "wheels")).toEqual({ ...base, wheels: from.wheels });
+    expect(mergeParts(base, from, "curves")).toEqual({ ...base, curves: from.curves });
+    expect(mergeParts(base, from, "look")).toEqual({ ...base, look: null, strength: 1, skin_protect: 0.7 });
+    const q = proj([clip("a", { wheels: { mid: [0.1, 0.1, 0.1] } }), clip("b", { curves: { r: { points: [[0, 0.2]] } } }), clip("c", { lut: from.lut }), clip("d", { wheels: { lift: [0, 0, 0] } })], warm);
+    expect(q.timeline.main.map((c) => followsProject(q, c))).toEqual([false, false, false, true]);
+    expect(isNeutral({ ...NEUTRAL_GRADE, curves: { r: { points: [[0, 0.2]] } } })).toBe(false);
+  });
+
   it("strength has a detent at 100 % and stays in 0-150", () => {
     expect([detent(97), detent(103), detent(96), detent(-5), detent(170)]).toEqual([100, 100, 96, 0, 150]);
     expect(fmt.strength(150)).toBe("150 %");

@@ -1,6 +1,7 @@
 // In-memory stand-in for the Rust core, used when the page is not running inside Tauri.
 // Same command names, snapshot shape and events as the real core; media is faked from file names.
 import { MIN_SIDE, NO_FRAMING } from "../framing";
+import { mergeParts } from "../grade";
 import { ASPECTS, frameTicks, hasKeys, mainIndexAt, mainStarts, PRESETS, quantize, transitionMax } from "../model";
 import type { Backend } from "./commands";
 import {
@@ -464,10 +465,7 @@ export function createMock({ tick = 120 }: MockOptions = {}): Backend {
         const g = checkGrade(grade);
         for (const cid of clip_ids) {
           const c = tl.main.find((x) => x.id === cid) ?? fail("not_found", "That clip is gone.");
-          if (parts === "all") c.grade = structuredClone(g);
-          else if (parts === "fix") c.grade.fix = { ...g.fix };
-          else if (parts === "film") c.grade.film = structuredClone(g.film);
-          else Object.assign(c.grade, { look: g.look, strength: g.strength, skin_protect: g.skin_protect });
+          c.grade = mergeParts(c.grade, g, parts);
         }
         return "Grade";
       }
