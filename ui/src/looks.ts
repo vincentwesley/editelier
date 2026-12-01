@@ -22,6 +22,7 @@ let splitX = 0.5;
 let before = false;
 let heldCode: string | null = null;
 let skinView = false;
+let scopeOn = false;
 let projectId: string | null = null;
 
 // ---- sending edits: latest wins while one is in flight; one `drag` id per slider gesture = one undo step ----
@@ -84,6 +85,22 @@ function setSkinView(on: boolean): void {
   skinView = on;
   $("#looks-skin-view")?.setAttribute("aria-pressed", String(on));
   api.previewShowSkinMask(on).catch((e) => showError(e));
+}
+
+/** Scopes overlay in the viewer's corner (D28): off by default, one kind at a time. */
+type ScopeKind = Exclude<api.ScopeName, "off">;
+const SCOPES: [ScopeKind, string, string][] = [
+  ["waveform", "Waveform", "Brightness across the picture, left to right"],
+  ["parade", "Parade", "Red, green and blue levels side by side"],
+  ["histogram", "Histogram", "How many pixels sit at each brightness"],
+  ["vectorscope", "Vectorscope", "Colour and saturation; the line marks skin tones"],
+];
+function pushScope(): void {
+  const pick = $<HTMLSelectElement>("#looks-scope-kind");
+  $("#looks-scopes").setAttribute("aria-pressed", String(scopeOn));
+  pick.hidden = !scopeOn;
+  pick.title = SCOPES.find(([v]) => v === pick.value)?.[2] ?? "";
+  api.previewScope(scopeOn ? (pick.value as ScopeKind) : "off").catch((e) => showError(e));
 }
 
 /** Another project opened: the viewer starts plain (no before, split or mask). */
@@ -308,6 +325,12 @@ function build(): HTMLElement[] {
       h("button", { type: "button", id: "looks-skin", class: "chip", "aria-pressed": "true", title: "Keeps skin tones natural under strong looks", onclick: toggleSkin }, "Skin protect"),
       h("button", { type: "button", id: "looks-skin-view", class: "chip", "aria-pressed": "false", title: "Stripes over the skin the look leaves alone (preview only)", onclick: () => setSkinView(!skinView) }, "Show protected area"),
       h("button", { type: "button", id: "looks-split", class: "chip", "aria-pressed": "false", title: "Original on the left, graded on the right", onclick: () => ((split = !split), pushCompare()) }, "Split view"),
+    ),
+    h(
+      "div",
+      { class: "looks__scopes" },
+      h("button", { type: "button", id: "looks-scopes", class: "chip", "aria-pressed": "false", title: "Show a scope in the corner of the preview", onclick: () => ((scopeOn = !scopeOn), pushScope()) }, "Scopes"),
+      h("select", { id: "looks-scope-kind", class: "hs-select", "aria-label": "Scope type", hidden: true, onchange: pushScope }, ...SCOPES.map(([v, l]) => h("option", { value: v }, l))),
     ),
     h("p", { class: "looks__hint muted" }, "Hold ", h("kbd", { id: "looks-before-key" }, "\\"), " to see the original."),
     h(

@@ -872,6 +872,9 @@ export function createMock({ tick = 120 }: MockOptions = {}): Backend {
     preview_show_skin_mask(a) {
       if (typeof a.on !== "boolean") fail("invalid", "on is true or false");
     },
+    preview_scope(a) {
+      if (!["off", "waveform", "parade", "histogram", "vectorscope"].includes(a.kind as string)) fail("invalid", "Scopes are off, waveform, parade, histogram or vectorscope.");
+    },
     preview_before_after(a) {
       const x = a.x ?? null;
       if (a.mode === "split") {
