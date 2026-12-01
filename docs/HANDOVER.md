@@ -1,6 +1,6 @@
 # Handover
 
-Updated at each stopping point. Current: **v0.3.0 (M3 multi-track) released; site live; next: colour-quality pass** (see docs/next-session.md).
+Updated at each stopping point. Current: **v0.5.0 (M4 photos + M5 pro colour) released; site updated; next: look polish + M6 captions** (see docs/next-session.md).
 
 ## Done + verified
 - M0: research `docs/research/01–06`, decisions D1–D24, plan, acceptance, legal review, privacy, needs-Vin. Public repo `vincentwesley/editelier`.

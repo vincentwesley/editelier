@@ -9,6 +9,7 @@
 Easy, really good colour-graded cinematic video AND photos (vibrant, film-like, Eyes-of-Leo style): one-tap Looks with a strength slider, skin protect, film layer, then pro depth. Colour is the centre (D20, `docs/research/06-colour-grading.md`). Photos share the video pipeline; no retouch/healing/library (D21). Each project has its own logo; the Vin's Atelier logo is only in the credits sign-off (D22, root CLAUDE.md §2).
 
 ## How to work here
+- **Never `rm -rf` a worktree folder.** Builders junction `third_party/`/`test-media/` into worktrees; `rm -rf` follows the junction and wipes the main checkout's copy (happened 2026-12-01: `third_party/` lost, restored from the v0.3.1 release assets). Use `git worktree remove --force --force`; if it fails, remove junctions first with `cmd /c rmdir <junction>` (no /s), then retry.
 - Orchestrate only; all subagents on Opus (D17). Dispatch builders with `isolation: worktree`, each told to `git reset --hard main` first, a branch name, allowed folders, exact checks, "no push". Run the Agent tool from inside the repo (cwd must be the repo, or worktree creation fails).
 - Merge with `git merge --no-ff <branch>`; if code conflicts, abort and dispatch a builder to resolve (don't hand-merge code).
 - Builders sometimes switch the main checkout's branch; check `git branch --show-current` is `main` before merging.
@@ -32,23 +33,19 @@ Goal: anyone can easily make really good cinematic colour on video **and photos*
 - **Distribution:** the Store needs the owner's Partner Center steps (NEEDS-VIN 4–5); until then testers face SmartScreen on unsigned builds.
 - **Cost/limits:** Opus usage limits and 16 GB RAM are the bottleneck. Run at most 2 builders, give each a whole step, skip duplicate verification, and run e2e per spec file.
 
-## In flight (2026-11-30 night)
-- **Owner rules this session:** (1) end goal = easy, simple editor with really good results and colour grading made easy; clean, simple, efficient UI (CLAUDE.md Purpose). (2) Safety is a hard rule (CLAUDE.md Safety). (3) **Testing: compile only during development** (fmt, clippy, `npm run check` typecheck/lint, the naga `shader_validates` test); builders write tests but don't run suites; one big test round per milestone.
-- **On main (unpushed, 18 commits past v0.3.1), all compile-clean, tests NOT run:** M4 complete (wave 1 still import/framing/export_still; wave 2 photo UI, crop editor, Save photo, carousel + panorama split, A-QUAL-08/A-UI-08, `--milestone m4`); M5 C1 core model (wheels, curves, LUT refs by hash, bands → hue curves, format v5, framing re-validated on load); M5 C2 `.cube` parser (fuzz target in `fuzz/`); M5 R1 wheels + curves in the grade pass (baked `Rgba16Float` curve texture, LUT hook).
-- **Builders running (branches in `.claude/worktrees/`; if they died, re-dispatch from the branch: "check out <branch>, read its commits/WIP, finish, compile only"):**
-  - ~~`m5-lut`~~ merged (LUT store `lut_import`/`lut_list`/`lut_remove`/`dialog_open_lut`, `media.set_input_lut`, GPU tetrahedral input + creative LUTs, LUT row in UI; needs security review in the test round).
-  - ~~`m5-scopes`~~ merged (GPU scopes compute + draw API, vendored filmcraft-scopes, A-QUAL-10, A-PERF-11).
-- **M5 wave 3 merged 2026-12-01 (compile-clean, untested):** U1 Advanced panel (`ui/src/advanced.ts`, `curves.ts`), U2 scopes overlay in the native preview (`preview_scope`), U3 `.editelier-look` save/load (`lookfile.rs`, `look_export`/`look_import`, fuzz target). Next: the test round below.
-- ~~(M5 wave 3 plan)~~ U1 Advanced grade panel (wheels with puck + ring, curves editor, HSL hue curves; Basic → Advanced → Scopes, collapsed by default, double-click reset; fix `followsProject`/`mergeParts` in `ui/src/grade.ts` for wheels/curves/lut); U2 scopes in the shell (draw next to/over the preview, toggle, 15–30 Hz while playing); U3 `.editelier-look` export/import (re-validated), match to reference later.
-- **Then the big test round (M4 + M5 together):** see the checklist below. Fix failures, bump to 0.4.0 (or 0.5.0 if M5 is complete), push, tag, pre-release like v0.3.1, update site text + redeploy.
-- **Milestone test round checklist:** `cargo test --workspace` once; `cargo xtask accept --milestone m4` in groups plus A-COL-06/07/08 and A-QUAL-10; A-MSIX-02..04 (owner trusted the cert); UI specs one file at a time (welcome, flows, looks, multitrack, walkthrough, recovery with `EDITELIER_E2E_KILLS=10`, photos); look contact sheets on real footage (`look_contact_sheets`, ignored test) to check nothing regressed; **whole-app security pass**: security review of the full codebase (parsers, IPC incl. lut_*/export_carousel/framing_source, export paths, LUT store, FFmpeg args, asset scope, CSP), `cargo install cargo-audit cargo-deny` + `cargo audit` + `cargo deny check advisories licenses bans`, `npm audit --omit=dev` in ui/ and site/; release exe has no agent channel (A-LEGAL-04).
+## Current (2026-12-01, v0.5.0)
+- **Released v0.5.0** (pre-release): M4 photos (import, crop/straighten, Save photo, carousel + panorama split) + M5 pro colour (Advanced panel: wheels, curves, hue curves; .cube input + creative LUTs; scopes overlay; `.editelier-look` save/load). Test round + whole-app security pass done: `docs/ACCEPTANCE.md` "Last run (M4+M5)", `docs/SECURITY-REVIEW-2026-12.md`.
+- **Owner rules:** goal = easy, simple editor with really good results, colour grading made easy, clean UI (CLAUDE.md Purpose). Safety is a hard rule (CLAUDE.md Safety). **Dev rounds compile only** (fmt, clippy, `npm run check`, naga shader test); one big test + security round per milestone (root CLAUDE.md §4).
+- **Look polish found in the test round:** Sunlit Film at 150 % on the low-light dinner close-up goes orange with heavy grain; Clean Pop / Teal & Ember show faint red chroma in near-black vignette (night-city frame).
+- **Near budget:** A-COL-05 4.63/5 ms, A-PERF-01 29.5 fps, A-PERF-02 40–54 fps (was 59.7). Watch these when adding grade stages.
+- Not run: 10-min cargo-fuzz (needs nightly). Accepted security items listed in the review doc.
+- UI decisions to revisit with the owner: wheel puck full throw = 25 % of range; Advanced open state is session-only; curve points on the identity line still count as a curve.
 
 ## Next (in order)
-1. Finish M4 (see In flight).
+1. Look polish (above), then M6 auto captions (whisper.cpp, on-device).
 2. Colour follow-ups: Warm Close-up / Faded Memory / Natural sit close together on skin; A-COL-05 p95 near budget when the laptop is hot; HLG proxy SSIM headroom 0.0006.
-3. M5 pro colour (wheels, curves, LUT import A-COL-06, scopes).
-4. Dependabot PRs (windows-core 0.100 major fails CI: leave; wdio 10.2 + ui minor/patch: verify locally, merge).
-5. M3 leftovers: track lock isn't saved (no core field); sliders commit on release; A-CUT-08 has no full multi-track framemd5; A-CUT-09 per-onset ≤ 15 ms (atempo window).
+3. Dependabot PRs (windows-core 0.100 major fails CI: leave; wdio 10.2 + ui minor/patch: verify locally, merge).
+4. M3 leftovers: track lock isn't saved (no core field); sliders commit on release; A-CUT-08 has no full multi-track framemd5; A-CUT-09 per-onset ≤ 15 ms (atempo window).
 
 ## Known gaps
 - 10-bit (P010) frames still go through the CPU on the zero-copy path.
