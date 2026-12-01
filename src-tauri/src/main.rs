@@ -11,6 +11,7 @@ mod export;
 mod export_ffmpeg;
 mod journal;
 mod library;
+mod lookfile;
 mod luts;
 mod measure;
 mod mix;
@@ -121,6 +122,8 @@ fn main() {
             commands::lut_import,
             commands::lut_list,
             commands::lut_remove,
+            commands::look_export,
+            commands::look_import,
             commands::dialog_pick_folder,
             commands::export_encoder,
             commands::export_start,

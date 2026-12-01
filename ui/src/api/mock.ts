@@ -786,6 +786,8 @@ export function createMock({ tick = 120 }: MockOptions = {}): Backend {
       return { ...info };
     },
     lut_list: () => luts.map((l) => ({ ...l })),
+    look_export: () => true,
+    look_import: () => ({ name: "Golden walk", grade: { ...structuredClone(NEUTRAL_GRADE), look: "golden-hour", strength: 0.8 } }),
     lut_remove(a) {
       const i = luts.findIndex((l) => l.hash === a.hash);
       if (i < 0) fail("not_found", "That LUT isn't in your LUTs.");
