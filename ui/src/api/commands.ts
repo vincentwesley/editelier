@@ -104,6 +104,9 @@ export const gradeThumbnails = (clip: string, at: Ticks | null = null) => backen
 export const gradeAutoFix = (clip: string, at: Ticks | null = null) => backend.invoke<Fix>("grade_auto_fix", { clip, at });
 /** Preview-only skin-protect overlay ("Show protected area"). */
 export const previewShowSkinMask = (on: boolean) => backend.invoke<void>("preview_show_skin_mask", { on });
+export type ScopeName = "off" | "waveform" | "parade" | "histogram" | "vectorscope";
+/** Viewer scope overlay (preview only), drawn on the GPU in the preview's corner. */
+export const previewScope = (kind: ScopeName) => backend.invoke<void>("preview_scope", { kind });
 export const previewBeforeAfter = (b: BeforeAfter) => backend.invoke<void>("preview_before_after", { mode: b.mode, x: b.mode === "split" ? (b.x ?? null) : null });
 
 /** Live mixer meters (master + strips), ~15 updates a second while playing. */

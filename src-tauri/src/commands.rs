@@ -1075,6 +1075,15 @@ impl Core {
         self.engine.skin_view.store(on, Ordering::Relaxed);
     }
 
+    /// Viewer scope overlay (D28): `off` or one of [`crate::preview::SCOPE_NAMES`].
+    pub fn show_scope(&self, kind: &str) -> ApiResult<()> {
+        let code = crate::preview::scope_code(kind).ok_or_else(|| {
+            invalid("Scopes are off, waveform, parade, histogram or vectorscope.")
+        })?;
+        self.engine.scope.store(code, Ordering::Relaxed);
+        Ok(())
+    }
+
     /// Viewer before/after (D24): `off`, `full` (hold the backslash key) or `split` at `x`
     /// (0..=1 of the width, default the middle).
     pub fn before_after(&self, mode: &str, x: Option<f64>) -> ApiResult<()> {
@@ -1574,6 +1583,11 @@ pub async fn framing_source(
 pub async fn preview_show_skin_mask(state: State<'_, crate::AppState>, on: bool) -> Res<()> {
     core(&state).show_skin_mask(on);
     Ok(())
+}
+
+#[tauri::command]
+pub async fn preview_scope(state: State<'_, crate::AppState>, kind: String) -> Res<()> {
+    core(&state).show_scope(&kind)
 }
 
 #[tauri::command]

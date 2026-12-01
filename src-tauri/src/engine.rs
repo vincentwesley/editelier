@@ -16,7 +16,7 @@ use editelier_core::{Id, Layer, Project, Tick, Xf};
 use editelier_media::Tools;
 use editelier_render::{BeforeAfter, Draw, Interop, RenderError, Renderer, neutral_grade};
 use std::collections::BTreeMap;
-use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU8, Ordering};
 use std::sync::{Arc, Condvar, Mutex, OnceLock, RwLock};
 use std::time::{Duration, Instant};
 
@@ -274,6 +274,8 @@ pub struct Engine {
     pub bypass: Mutex<BeforeAfter>,
     /// Viewer "show protected area" overlay (preview only, never export).
     pub skin_view: AtomicBool,
+    /// Viewer scope overlay: 0 off, else 1 + the index in `ScopeKind::ALL` (preview only).
+    pub scope: AtomicU8,
 }
 
 /// Same decoded pictures at every timeline frame: settings, media, the main track's clips
@@ -327,6 +329,7 @@ impl Engine {
             interop: OnceLock::new(),
             bypass: Mutex::new(BeforeAfter::Off),
             skin_view: AtomicBool::new(false),
+            scope: AtomicU8::new(0),
         })
     }
 

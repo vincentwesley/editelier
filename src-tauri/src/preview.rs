@@ -6,7 +6,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use crate::engine::{Composer, Engine};
-use editelier_render::{Fonts, Gpu, Renderer};
+use editelier_render::{Fonts, Gpu, Renderer, ScopeKind, Scopes};
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::WindowsAndMessaging::{
@@ -186,6 +186,53 @@ pub(crate) fn canvas_size(w: u32, h: u32) -> ((u32, u32), f32) {
     ((even(w as f32 * s), even(h as f32 * s)), s)
 }
 
+/// Scope names the UI sends, in `ScopeKind::ALL` order.
+pub const SCOPE_NAMES: [&str; 4] = ["waveform", "parade", "histogram", "vectorscope"];
+
+/// `off` → 0, a scope name → 1 + its index; anything else is rejected.
+pub fn scope_code(name: &str) -> Option<u8> {
+    if name == "off" {
+        return Some(0);
+    }
+    SCOPE_NAMES
+        .iter()
+        .position(|n| *n == name)
+        .map(|i| i as u8 + 1)
+}
+
+fn scope_kind(code: u8) -> Option<ScopeKind> {
+    code.checked_sub(1)
+        .and_then(|i| ScopeKind::ALL.get(i as usize).copied())
+}
+
+/// Scope recompute interval while playing (~25 Hz); paused or scrubbing updates every change.
+const SCOPE_PLAYING_EVERY: Duration = Duration::from_millis(40);
+
+/// Whether a dirty scope is due: always when paused, at most every [`SCOPE_PLAYING_EVERY`]
+/// while playing.
+fn scope_due(dirty: bool, playing: bool, since: Option<Duration>) -> bool {
+    dirty && (!playing || since.is_none_or(|d| d >= SCOPE_PLAYING_EVERY))
+}
+
+/// The scope's pixel rect in a `w × h` viewer: bottom-right with a margin; the vectorscope is
+/// square, the others 16:9, sized to the smaller of 40 % of the height and 45 % of the width.
+fn scope_rect(kind: ScopeKind, (w, h): (u32, u32), dpr: f64) -> [u32; 4] {
+    let m = (12.0 * dpr) as u32;
+    let (sw, sh) = if kind == ScopeKind::Vectorscope {
+        let s = (h * 2 / 5).min(w * 9 / 20);
+        (s, s)
+    } else {
+        let sw = (h * 2 / 5 * 16 / 9).min(w * 9 / 20);
+        (sw, sw * 9 / 16)
+    };
+    [
+        w.saturating_sub(sw + m),
+        h.saturating_sub(sh + m),
+        sw.min(w),
+        sh.min(h),
+    ]
+}
+
 fn render_loop(
     hwnd: isize,
     parent: isize,
@@ -229,6 +276,11 @@ fn render_loop(
     };
     let mut composer = Composer::new(Renderer::new(gpu, Fonts::bundled()));
     let mut last_present: Option<Instant> = None;
+    // Built on first use so the overlay costs nothing until it's turned on.
+    let mut scopes: Option<Scopes> = None;
+    let mut scope_key = None;
+    let mut scope_dirty = false;
+    let mut scope_at: Option<Instant> = None;
     while !shared.stop.load(Ordering::Relaxed) {
         let r = *shared.rect.lock().unwrap();
         // Hidden/minimized: a flip-model Present to an occluded window returns at once
@@ -267,6 +319,7 @@ fn render_loop(
             .renderer
             .set_skin_view(engine.skin_view.load(Ordering::Relaxed));
         let mut upload = None;
+        let frame = hit.as_ref().map(|(f, _)| *f);
         if let Some((f, pics)) = hit {
             let (size, scale) = canvas_size(p.settings.width, p.settings.height);
             match composer.draw(&p, p.settings.fps.tick_of(f), &pics, size, scale) {
@@ -280,6 +333,38 @@ fn render_loop(
         composer
             .renderer
             .encode_output(&mut enc, &view, format, (r.w, r.h));
+        match scope_kind(engine.scope.load(Ordering::Relaxed)) {
+            None => scope_key = None,
+            Some(kind) => {
+                let key = (
+                    Arc::as_ptr(&p) as usize,
+                    frame,
+                    *engine.bypass.lock().unwrap(),
+                    engine.skin_view.load(Ordering::Relaxed),
+                );
+                scope_dirty |= upload.is_some() || scope_key != Some(key);
+                scope_key = Some(key);
+                let sc = scopes.get_or_insert_with(|| Scopes::new(&gpu.device));
+                let playing = engine.position().1;
+                if let Some(canvas) = composer.renderer.canvas_view()
+                    && scope_due(scope_dirty, playing, scope_at.map(|t| t.elapsed()))
+                {
+                    match sc.update(&mut enc, &canvas) {
+                        Ok(()) => {
+                            scope_dirty = false;
+                            scope_at = Some(Instant::now());
+                        }
+                        Err(e) => eprintln!("preview: {e}"),
+                    }
+                }
+                if scope_at.is_some()
+                    && let Err(e) =
+                        sc.draw(&mut enc, &view, kind, scope_rect(kind, (r.w, r.h), r.dpr))
+                {
+                    eprintln!("preview: {e}");
+                }
+            }
+        }
         gpu.queue.submit([enc.finish()]);
         gpu.queue.present(tex);
         let cpu = t1.elapsed();
@@ -297,4 +382,51 @@ fn render_loop(
         last_present = Some(now);
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn scope_names_round_trip_and_reject_others() {
+        assert_eq!(scope_code("off"), Some(0));
+        assert_eq!(scope_kind(0), None);
+        for (i, n) in SCOPE_NAMES.iter().enumerate() {
+            let code = scope_code(n).unwrap();
+            assert_eq!(scope_kind(code), Some(ScopeKind::ALL[i]));
+        }
+        for bad in ["", "Waveform", "vector", "off ", "../x"] {
+            assert_eq!(scope_code(bad), None);
+        }
+        assert_eq!(scope_kind(5), None);
+        assert_eq!(scope_kind(255), None);
+    }
+
+    #[test]
+    fn scopes_throttle_only_while_playing() {
+        let ms = |v| Some(Duration::from_millis(v));
+        assert!(!scope_due(false, false, None));
+        assert!(scope_due(true, false, ms(1)));
+        assert!(scope_due(true, true, None));
+        assert!(!scope_due(true, true, ms(10)));
+        assert!(scope_due(true, true, ms(40)));
+    }
+
+    #[test]
+    fn scope_rect_stays_inside_the_viewer() {
+        for (w, h) in [(1920, 1080), (800, 1200), (40, 20), (1, 1), (0, 0)] {
+            for kind in ScopeKind::ALL {
+                let [x, y, sw, sh] = scope_rect(kind, (w, h), 2.0);
+                assert!(x + sw <= w && y + sh <= h, "{kind:?} {w}x{h}");
+                if kind == ScopeKind::Vectorscope {
+                    assert_eq!(sw, sh);
+                }
+            }
+        }
+        assert_eq!(
+            scope_rect(ScopeKind::Waveform, (1920, 1080), 1.0),
+            [1920 - 768 - 12, 1080 - 432 - 12, 768, 432]
+        );
+    }
 }

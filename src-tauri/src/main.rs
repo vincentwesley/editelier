@@ -134,6 +134,7 @@ fn main() {
             commands::grade_auto_fix,
             commands::preview_show_skin_mask,
             commands::preview_before_after,
+            commands::preview_scope,
             commands::transport_play,
             commands::transport_seek,
             commands::mixer_meters,
