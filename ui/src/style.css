@@ -381,3 +381,25 @@ kbd { display: inline-block; min-width: 1.6em; padding: 0 0.35em; font-size: 0.8
 .carousel__strip { display: flex; gap: 4px; overflow-x: auto; min-height: 90px; padding: 0.25rem 0; }
 .slide { flex: none; width: 72px; height: 90px; background-color: #000; background-repeat: no-repeat; background-size: cover; background-position: center; box-shadow: var(--pix); }
 .slide--empty { display: grid; place-items: center; width: auto; padding: 0 1rem; background: none; box-shadow: none; color: var(--fg-muted); font-size: 0.85rem; }
+
+/* ---------- Advanced grade: wheels + curves (D28) ---------- */
+.adv { display: grid; gap: 0.6rem; }
+.adv[data-off] { opacity: 0.45; }
+.adv__head { margin: 0.25rem 0 0; font: 400 0.65rem var(--font-label); letter-spacing: 0.08em; text-transform: uppercase; color: var(--fx-2-ink); }
+.adv__wheels { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 0.75rem 0.6rem; }
+.wheel { display: grid; gap: 0.3rem; min-width: 0; }
+.wheel__name { font-size: 0.8rem; font-weight: 500; }
+.wheel__disc { display: block; width: 100%; max-width: 9rem; aspect-ratio: 1; justify-self: center; cursor: grab; touch-action: none; }
+.wheel__disc:active { cursor: grabbing; }
+.curve { display: grid; gap: 0.4rem; }
+.curve__tabs { display: flex; flex-wrap: wrap; }
+.curve__tab { flex: 1 1 auto; min-height: 2.25rem; padding: 0 0.5rem; font: 500 0.78rem var(--font-body); color: var(--fg); background: transparent; border: 1px solid var(--border-soft); border-radius: 0; cursor: pointer; }
+.curve__tab + .curve__tab { margin-left: -1px; }
+.curve__tab[aria-pressed="true"] { position: relative; color: var(--accent); border-color: var(--accent); background: var(--accent-soft); font-weight: 600; }
+.curve__tab:disabled { opacity: 0.45; cursor: not-allowed; }
+.curve__plot { display: block; width: 100%; aspect-ratio: 4 / 3; background: var(--bg-elev); box-shadow: 0 0 0 1px var(--border-soft); cursor: crosshair; touch-action: none; }
+.curve__strip { height: 8px; margin-top: -0.4rem; }
+.curve__strip[data-kind="hue"] { background: linear-gradient(to right, oklch(0.72 0.14 0), oklch(0.72 0.14 60), oklch(0.72 0.14 120), oklch(0.72 0.14 180), oklch(0.72 0.14 240), oklch(0.72 0.14 300), oklch(0.72 0.14 360)); }
+.curve__strip[data-kind="lum"] { background: linear-gradient(to right, #000, #fff); }
+.curve__reset { justify-self: end; }
+.wheel__disc:focus-visible, .curve__plot:focus-visible, .curve__tab:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }

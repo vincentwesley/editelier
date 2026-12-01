@@ -1,5 +1,6 @@
 // Looks panel logic without the DOM (D24): which clip is graded, what each control sends to the core.
 import { NEUTRAL_GRADE, type Clip, type CommandMap, type Grade, type GradeParts, type Project, type Ticks } from "./api/types";
+import { isNeutralCurves, isNeutralWheels } from "./curves";
 import { mainIndexAt, mainStarts } from "./model";
 
 export type Scope = "clip" | "selected" | "project";
@@ -20,20 +21,24 @@ export function scopeIds(p: Project, scope: Scope, target: Clip | null, picked: 
 
 const sameFix = (a: Grade["fix"], b: Grade["fix"]) => a.exposure === b.exposure && a.temp === b.temp && a.tint === b.tint;
 export const isNeutralFix = (f: Grade["fix"]) => sameFix(f, NEUTRAL_GRADE.fix);
-export const isNeutral = (g: Grade) => g.look === null && g.film === null && !g.lut && sameFix(g.fix, NEUTRAL_GRADE.fix);
+/** No look and nothing else set (core `follows_project`): wheels, curves and LUT count. */
+const isPlain = (g: Grade) => g.look === null && sameFix(g.fix, NEUTRAL_GRADE.fix) && isNeutralWheels(g.wheels) && isNeutralCurves(g.curves) && !g.lut;
+export const isNeutral = (g: Grade) => isPlain(g) && g.film === null;
 
 /** The grade the controls show and edit for a scope. */
 export const editedGrade = (p: Project, scope: Scope, target: Clip | null): Grade =>
   structuredClone(scope === "project" ? (p.timeline.project_grade ?? NEUTRAL_GRADE) : (target?.grade ?? NEUTRAL_GRADE));
 
-/** A clip with no look and a neutral fix shows the project look (D24). */
-export const followsProject = (p: Project, c: Clip) => !!p.timeline.project_grade && c.grade.look === null && sameFix(c.grade.fix, NEUTRAL_GRADE.fix);
+/** A clip with no look, a neutral fix and no wheels, curves or LUT shows the project look (D24). */
+export const followsProject = (p: Project, c: Clip) => !!p.timeline.project_grade && isPlain(c.grade);
 
 /** Which part of a grade a control changes (paste picks its own). */
 export function partsOf(patch: Partial<Grade>): GradeParts {
   if ("fix" in patch) return "fix";
   if ("film" in patch) return "film";
   if ("lut" in patch) return "lut";
+  if ("wheels" in patch) return "wheels";
+  if ("curves" in patch) return "curves";
   return "look";
 }
 
@@ -44,6 +49,8 @@ export function mergeParts(base: Grade, from: Grade, parts: GradeParts): Grade {
   if (parts === "fix") g.fix = { ...from.fix };
   else if (parts === "film") g.film = structuredClone(from.film);
   else if (parts === "lut") g.lut = structuredClone(from.lut ?? null);
+  else if (parts === "wheels") g.wheels = structuredClone(from.wheels ?? {});
+  else if (parts === "curves") g.curves = structuredClone(from.curves ?? {});
   else Object.assign(g, { look: from.look, strength: from.strength, skin_protect: from.skin_protect });
   return g;
 }

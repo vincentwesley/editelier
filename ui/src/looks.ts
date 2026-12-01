@@ -3,6 +3,7 @@
 import * as api from "./api/commands";
 import { NEUTRAL_GRADE, type BeforeAfter, type Clip, type Grade, type GradeParts, type LookInfo, type LutRef, type Project } from "./api/types";
 
+import { advanced } from "./advanced";
 import { $, announce, h } from "./dom";
 import { detent, editedGrade, fmt, followsProject, gradeEdit, gridMove, isNeutralFix, partsOf, scopeIds, skinOn, targetClip, type Scope } from "./grade";
 import { chordOf } from "./keymap";
@@ -244,6 +245,8 @@ async function importCreative(): Promise<void> {
   if (r) pickLut(r);
 }
 
+const adv = advanced({ apply: (patch, dragId) => apply(patch, dragId), cur: () => cur(), nextDrag: () => ++dragSeq });
+
 function cur(): Grade {
   const p = project();
   return p ? editedGrade(p, scope, target(p)) : structuredClone(NEUTRAL_GRADE);
@@ -292,7 +295,7 @@ function build(): HTMLElement[] {
 
   const scopeOpt = (v: Scope, label: string) =>
     h("label", { class: "seg__opt" }, h("input", { type: "radio", name: "looks-scope", value: v, checked: v === scope, onchange: () => ((scope = v), render(true)) }), h("span", {}, label));
-  const parts: [GradeParts, string][] = [["all", "All"], ["look", "Look"], ["fix", "Light & colour"], ["film", "Film"]];
+  const parts: [GradeParts, string][] = [["all", "All"], ["look", "Look"], ["fix", "Light & colour"], ["film", "Film"], ["wheels", "Wheels"], ["curves", "Curves"], ["lut", "LUT"]];
 
   return [
     h("p", { class: "looks__target" }, h("span", { class: "looks__eyebrow" }, "Grading"), h("span", { id: "looks-target" })),
@@ -345,6 +348,7 @@ function build(): HTMLElement[] {
       ),
       lutStrength.el,
     ),
+    adv.el,
   ];
 }
 
@@ -429,6 +433,7 @@ function render(force = false): void {
   lutStrength.out.textContent = fmt.strength(Number(lutStrength.input.value));
   lutStrength.input.disabled = off || !g.lut;
   $<HTMLButtonElement>("#looks-lut-import").disabled = off;
+  adv.sync(g, off);
   $<HTMLButtonElement>("#looks-all").disabled = scope === "project" || !t || p.timeline.main.length < 2;
   $<HTMLButtonElement>("#looks-paste").disabled = !clipboard || off;
   const key2 = [...state.keys].find(([, a]) => a === "holdBefore")?.[0];
