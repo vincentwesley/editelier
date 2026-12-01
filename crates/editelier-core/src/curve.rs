@@ -187,12 +187,14 @@ impl Curve {
     /// `n` samples for a 1D LUT: x = i / (n − 1) over 0..1, or i·360/n degrees for hue.
     pub fn bake(&self, kind: CurveKind, n: usize) -> Vec<f32> {
         let f = self.evaluator(kind);
-        let step = if kind.periodic() {
-            360.0 / n.max(1) as f32
+        // Divide per sample (not i × step) so samples land exactly on i/(n-1): the last one is
+        // exactly 1.0 and a neutral curve bakes to the identity bit for bit.
+        let (span, div) = if kind.periodic() {
+            (360.0, n.max(1) as f32)
         } else {
-            1.0 / n.saturating_sub(1).max(1) as f32
+            (1.0, n.saturating_sub(1).max(1) as f32)
         };
-        (0..n).map(|i| f(i as f32 * step)).collect()
+        (0..n).map(|i| f(i as f32 * span / div)).collect()
     }
 
     /// Slopes worked out once, then a cheap per-sample closure.

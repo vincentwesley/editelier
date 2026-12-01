@@ -822,7 +822,7 @@ fn v1_and_v2_files_migrate_to_tracks_and_save_as_v3() {
     assert!(matches!(layers[2], Layer::Audio { clip: 7, .. }));
 
     let json = to_json(&p);
-    assert!(json.contains("\"version\": 4"));
+    assert!(json.contains(&format!("\"version\": {FORMAT_VERSION}")));
     assert!(!json.contains("\"titles\"") && !json.contains("\"music\""));
     let back = from_json(&json).unwrap();
     assert_eq!(back, p);

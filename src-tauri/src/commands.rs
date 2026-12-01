@@ -1398,20 +1398,24 @@ pub async fn look_export(
 ) -> Res<bool> {
     let c = core(&state);
     blocking(move || {
-        let Some(path) = dialog(&app)
-            .add_filter("Editelier look", &[editelier_core::LOOK_EXT])
-            .set_file_name(format!(
-                "{}.{}",
-                crate::lookfile::file_stem(&name),
-                editelier_core::LOOK_EXT
-            ))
-            .blocking_save_file()
-        else {
-            return Ok(false);
+        let path = match test_look_path() {
+            Some(p) => p,
+            None => {
+                let Some(path) = dialog(&app)
+                    .add_filter("Editelier look", &[editelier_core::LOOK_EXT])
+                    .set_file_name(format!(
+                        "{}.{}",
+                        crate::lookfile::file_stem(&name),
+                        editelier_core::LOOK_EXT
+                    ))
+                    .blocking_save_file()
+                else {
+                    return Ok(false);
+                };
+                path.into_path()
+                    .map_err(|_| invalid("Pick a place on this PC's drives."))?
+            }
         };
-        let path = path
-            .into_path()
-            .map_err(|_| invalid("Pick a place on this PC's drives."))?;
         crate::lookfile::export(&c.luts, grade, &path)?;
         Ok(true)
     })
@@ -1426,15 +1430,19 @@ pub async fn look_import(
 ) -> Res<Option<crate::lookfile::LoadedLook>> {
     let c = core(&state);
     blocking(move || {
-        let Some(path) = dialog(&app)
-            .add_filter("Editelier look", &[editelier_core::LOOK_EXT])
-            .blocking_pick_file()
-        else {
-            return Ok(None);
+        let path = match test_look_path() {
+            Some(p) => p,
+            None => {
+                let Some(path) = dialog(&app)
+                    .add_filter("Editelier look", &[editelier_core::LOOK_EXT])
+                    .blocking_pick_file()
+                else {
+                    return Ok(None);
+                };
+                path.into_path()
+                    .map_err(|_| invalid("Pick a place on this PC's drives."))?
+            }
         };
-        let path = path
-            .into_path()
-            .map_err(|_| invalid("Pick a place on this PC's drives."))?;
         crate::lookfile::import(&c.luts, &path).map(Some)
     })
     .await
@@ -1470,6 +1478,12 @@ fn test_export_dir() -> Option<String> {
             .filter(|d| !d.is_empty());
     }
     None
+}
+
+/// E2E hook (D7), same gate: "Save look…" / "Load look…" use `e2e.editelier-look` in
+/// `EDITELIER_TEST_EXPORT_DIR` instead of the native dialogs (still through `lookfile`'s checks).
+fn test_look_path() -> Option<PathBuf> {
+    test_export_dir().map(|d| PathBuf::from(d).join(format!("e2e.{}", editelier_core::LOOK_EXT)))
 }
 
 /// E2E hook (D7), same gate: `EDITELIER_TEST_DATA_DIR` replaces the app's local data folder so
