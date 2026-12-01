@@ -169,6 +169,25 @@ impl Param {
 pub struct Anim(pub BTreeMap<Prop, Param>);
 
 impl Anim {
+    /// Load-time check (hostile file): what `SetParam` / `SetKey` allow, keys sorted and unique.
+    pub(crate) fn validate(&self) -> Result<(), Error> {
+        for (prop, param) in &self.0 {
+            match param {
+                Param::Fixed(v) => prop.check(*v)?,
+                Param::Keys(keys) => {
+                    if keys.is_empty() || !keys.windows(2).all(|w| w[0].t < w[1].t) {
+                        return Err(Error::Invalid("keyframes are missing or out of order"));
+                    }
+                    for k in keys.iter() {
+                        prop.check(k.v)?;
+                        k.ease.validate()?;
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+
     pub fn is_empty(&self) -> bool {
         self.0.is_empty()
     }

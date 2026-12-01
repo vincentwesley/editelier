@@ -368,6 +368,7 @@ impl Exporter {
             None => None,
         };
 
+        crate::claim_output(path)?;
         let mut exporter = Exporter {
             writer: None,
             path: path.to_path_buf(),
@@ -385,7 +386,10 @@ impl Exporter {
             on_progress: opts.on_progress,
         };
         // From here on a failure drops `exporter`, which removes any partial file.
-        exporter.open(&encoder)?;
+        // (Before the sink writer exists, the claimed empty file is removed here.)
+        exporter.open(&encoder).inspect_err(|_| {
+            let _ = std::fs::remove_file(path);
+        })?;
         Ok(exporter)
     }
 

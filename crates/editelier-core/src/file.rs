@@ -78,8 +78,10 @@ pub fn from_json(s: &str) -> Result<Project, Error> {
         .chain(legacy.titles.iter().map(|t| t.id))
         .chain(legacy.music.iter().map(|m| m.id));
     p.next_id = ids.fold(p.next_id, |n, id| n.max(id.saturating_add(1)));
+    // After migrating, so v1/v2 titles and music are checked on their new tracks too.
+    let p = migrate(p, legacy);
     p.check_loaded()?;
-    Ok(migrate(p, legacy))
+    Ok(p)
 }
 
 /// v1/v2 → v3: titles become a "Titles" video track, music a "Music" audio track, both placed

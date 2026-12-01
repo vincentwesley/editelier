@@ -653,21 +653,74 @@ impl Project {
         })
     }
 
-    /// Load-time check of everything a hostile file could set out of range: grades, framing and
-    /// input LUT references (commands check the same on every edit).
+    /// Load-time check of everything a hostile file could set out of range (commands check the
+    /// same on every edit): canvas and frame rate, speeds, gains and pans, keyframes, titles,
+    /// transitions, grades, framing, input LUT references and the id counter.
     pub(crate) fn check_loaded(&self) -> Result<(), Error> {
+        use crate::command::{GAIN_DB_RANGE, check_speed, check_title_look, check_transition};
+        use crate::{Body, Strip};
+        let s = &self.settings;
+        let side = |v: u32| (2..=8192).contains(&v);
+        let fps = s.fps.num > 0 && s.fps.den > 0 && (1.0..=240.0).contains(&s.fps.as_f64());
+        if !side(s.width) || !side(s.height) || !fps {
+            return Err(Error::Invalid(
+                "the canvas size or frame rate is out of range",
+            ));
+        }
+        if self.next_id >= u64::MAX / 2 {
+            return Err(Error::Invalid("this project's ids are out of range"));
+        }
+        let gain = |g: f32| {
+            GAIN_DB_RANGE
+                .contains(&g)
+                .then_some(())
+                .ok_or(Error::Invalid("gain must be between -96 dB and +24 dB"))
+        };
+        let strip = |m: &Strip| {
+            gain(m.gain_db)?;
+            (-1.0..=1.0)
+                .contains(&m.pan)
+                .then_some(())
+                .ok_or(Error::Invalid("pan must be between -1 and 1"))
+        };
         for m in self.media.iter() {
             m.input_lut.as_ref().map_or(Ok(()), LutRef::check)?;
         }
         let tl = &self.timeline;
-        let free = tl.tracks.iter().flat_map(|t| t.items.iter());
-        let clips = tl.main.iter().chain(free.filter_map(|i| match &i.body {
-            crate::Body::Clip(c) => Some(c),
-            _ => None,
-        }));
-        for c in clips {
+        gain(tl.master_gain_db)?;
+        strip(&tl.main_mix)?;
+        let clip = |c: &crate::Clip| {
+            check_speed(c.speed.num, c.speed.den)?;
+            c.anim.validate()?;
             c.grade.check()?;
-            c.framing.validate()?;
+            c.framing.validate()
+        };
+        for (i, c) in tl.main.iter().enumerate() {
+            clip(c)?;
+            c.out
+                .as_ref()
+                .map_or(Ok(()), |tr| check_transition(self, i, tr))?;
+        }
+        for t in tl.tracks.iter() {
+            strip(&t.mix)?;
+            for item in t.items.iter() {
+                match &item.body {
+                    Body::Clip(c) => clip(c)?,
+                    Body::Title(t) => {
+                        // The UI caps title text at 500 characters; no file needs more.
+                        if t.text.chars().count() > 500 {
+                            return Err(Error::Invalid("a title is longer than 500 characters"));
+                        }
+                        check_title_look(t)?;
+                        t.anim.validate()?;
+                    }
+                    Body::Audio(a) => {
+                        check_speed(a.speed.num, a.speed.den)?;
+                        gain(a.gain_db)?;
+                        a.anim.validate()?;
+                    }
+                }
+            }
         }
         tl.project_grade.as_ref().map_or(Ok(()), Grade::check)
     }

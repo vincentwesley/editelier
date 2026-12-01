@@ -204,9 +204,22 @@ fn av1_cancel_and_error_remove_partial_files() {
     drop(ex);
     assert!(!path.exists(), "failed export left a file");
 
-    // A helper failure surfaces its error line: the output folder doesn't exist.
+    // The output is claimed up front: a missing folder fails before the helper starts, and an
+    // existing file is never touched.
     let path = dir.join("missing").join("helper-failed.mp4");
-    let mut ex = FfmpegExporter::new(&ff, &path, &preset, None, CancelToken::default()).unwrap();
+    let res = FfmpegExporter::new(&ff, &path, &preset, None, CancelToken::default());
+    assert!(matches!(res, Err(ExportError::Io(_))) && !path.exists());
+    let path = dir.join("taken.mp4");
+    std::fs::write(&path, b"keep").unwrap();
+    let res = FfmpegExporter::new(&ff, &path, &preset, None, CancelToken::default());
+    assert!(matches!(res, Err(ExportError::Io(_))));
+    assert_eq!(std::fs::read(&path).unwrap(), b"keep");
+
+    // A helper failure surfaces its error line (ffprobe stands in: it refuses ffmpeg's options).
+    let path = dir.join("helper-failed.mp4");
+    let _ = std::fs::remove_file(&path);
+    let probe = ff.with_file_name(format!("ffprobe{}", std::env::consts::EXE_SUFFIX));
+    let mut ex = FfmpegExporter::new(&probe, &path, &preset, None, CancelToken::default()).unwrap();
     let frame = pattern(320, 180, 0);
     let res = (0..30)
         .try_for_each(|_| ex.push_video_nv12(&frame))
