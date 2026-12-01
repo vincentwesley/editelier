@@ -702,7 +702,8 @@ mod tests {
                     media: core.lib.read().unwrap().clone(),
                     project: project.clone(),
                     preset: preset_for(ui, &project).unwrap(),
-                    path: tmp.join("bench.mp4"),
+                    // Exports never overwrite: a fresh file per run.
+                    path: tmp.join(format!("bench{}.mp4", label.replace(' ', "-"))),
                     range: (Tick::ZERO, fps.tick_of(1800)),
                     cancel: CancelToken::default(),
                 };

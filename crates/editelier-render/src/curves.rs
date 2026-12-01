@@ -129,7 +129,12 @@ mod tests {
             }
         }
         assert_eq!(f32_to_f16(1.0 + 1.0 / 4096.0), 0x3c00, "ties to even");
-        assert_eq!(f32_to_f16(1.0 + 3.0 / 4096.0), 0x3c02);
+        assert_eq!(
+            f32_to_f16(1.0 + 3.0 / 2048.0),
+            0x3c02,
+            "1.5 ulp ties to even"
+        );
+        assert_eq!(f32_to_f16(1.0 + 3.0 / 4096.0), 0x3c01, "0.75 ulp rounds up");
         assert_eq!(f32_to_f16(70000.0), 0x7c00);
         assert_eq!(f32_to_f16(1e-9), 0);
         assert_eq!(f32_to_f16(f32::NAN) & 0x7e00, 0x7e00);
@@ -150,7 +155,8 @@ mod tests {
         let at = |i: usize| crate::f16_to_f32(u16::from_le_bytes([bytes[i * 2], bytes[i * 2 + 1]]));
         let w = WIDTH as usize;
         // Tone row: r/g/b identity, luma 0.1 -> 0.9 at the ends.
-        assert_eq!((at(0), at(3)), (0.0, 0.1));
+        // 0.1 isn't a half: compare with its f16 rounding.
+        assert_eq!((at(0), at(3)), (0.0, crate::f16_to_f32(f32_to_f16(0.1))));
         assert!((at((w - 1) * 4) - 1.0).abs() < 1e-3 && (at((w - 1) * 4 + 3) - 0.9).abs() < 1e-3);
         // Lum-vs-sat neutral (1), hue sat 1.5 everywhere (one point), hue shift 0.
         assert_eq!(at(w * 4), 1.0);

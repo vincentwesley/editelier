@@ -6,6 +6,35 @@ Perf ids run on the reference laptop (i5-1335U / Iris Xe / 16 GB, plugged in, ba
 
 Fixtures: `F-*` are self-generated and committed (`test-media/synthetic/`); `C-*` are fetched corpus files (see Import corpus).
 
+## Last run (M4+M5, 2026-12-01)
+
+Big test round on main + the 2026-12 security pass (branch `m5-test-round`), reference laptop, run in groups (`CARGO_BUILD_JOBS=2`). `cargo test --workspace`: 232 pass, 0 fail, 5 ignored (benches + contact sheets). A-CUT, A-QUAL-01..10 and A-IMPORT ran just before the security pass was merged; the workspace tests, A-COL, A-PERF, A-MSIX, A-LEGAL and the UI specs ran after it.
+
+| Id | Result | Number / note |
+|---|---|---|
+| A-CUT-01..09 | pass | same partials as M3 |
+| A-QUAL-01/02/03/06/07 | pass | same partials as M3 |
+| A-QUAL-08 | pass | carousel slicing, numbering, never-overwrite |
+| A-QUAL-10 | pass | GPU scopes vs `filmcraft-scopes` ±1 count / ±1 px |
+| A-IMPORT-01/02/04 | pass (partial) | local corpus; no HEIC/AVIF or CC0 camera photos |
+| A-COL-01, 04 | pass | |
+| A-COL-02, 03 | pass (partial) | synthetic charts |
+| A-COL-05 | pass | Sunlit Film 100 % + film p95 4.63 ms (budget 5; was 3.36 at M2, now with wheels/curves/LUT hooks) |
+| A-COL-06 | pass (partial) | malformed corpus, 10k mini fuzz, GPU tetrahedral vs CPU; 10-min cargo-fuzz not run |
+| A-COL-07, 08 | pass (partial) | synthetic charts |
+| A-PERF-01 | pass | 1080p30 29.5 fps (60 s); first run hot after a release build 28.7 (marginal, re-run cool) |
+| A-PERF-02 | pass | 4K60 via proxy 40.2–54.2 fps (≥ 30; was 59.7 at M2, varies with heat) |
+| A-PERF-03/04 | pass | export 1080p 2.82×, graded 2.47×; 4K 1.47×, graded 1.13–1.15× |
+| A-PERF-10 | pass | 2 layers + dissolve 30.0 fps |
+| A-PERF-11 | pass | scopes compute p95 0.48 ms (budget 1) |
+| A-UI-01..08 + Advanced | 36 pass | per spec file: welcome 3, flows 9, looks 1, multitrack 7, walkthrough 3, photos 1, advanced 1, recovery 11 (10 kills) |
+| A-MSIX-01 | pass | except "version bumped" (0.3.1) |
+| A-MSIX-02..04 | pass | dev cert trusted; packaged `--measure` ran every phase (its fps verdict is A-PERF's); removed, no leftovers |
+| A-LEGAL-01, 04, 05 | pass | 01 on the packaged layout; 04 release exe has no `editelier-automation` |
+| Look contact sheets | ok | real footage (`qa-output/looks`): skin natural at 100 %, no neon; Sunlit Film 150 % on the low-light dinner close-up goes orange with heavy grain; Clean Pop / Teal & Ember show faint red chroma in the near-black vignette of the night-city frame |
+
+Fixed in this round: `Curve::bake` sampled at `i × step` (last sample could miss 1.0) → exact `i / (n-1)`; stale tests (format v5, f16 tie case, 0.1 in f16, still duration on 29.97 fps, bench export path now that exports never overwrite); xtask packaging and A-LEGAL-04 honour `CARGO_TARGET_DIR`; A-MSIX-03 no longer fails on the bench's fps verdict. New: `e2e-app/test/advanced.spec.mjs` (wheel puck, curve point, every scope, `.editelier-look` save/load via a debug + agent-only dialog hook).
+
 ## Last run (v0.3.1 colour pass, 2026-11-30)
 
 A-COL-01..05, A-QUAL-01/02/03/07, A-CUT-01/08, A-PERF-03/04 (1080p 3.00×, graded 2.55–2.67×; 4K 1.47×, graded 1.03–1.10×), A-MSIX-01, A-LEGAL-01/04 pass; UI specs flows 9, looks 1, welcome 3 pass.
