@@ -10,6 +10,7 @@ Easy, really good colour-graded cinematic video AND photos (vibrant, film-like, 
 
 ## How to work here
 - **Never `rm -rf` a worktree folder.** Builders junction `third_party/`/`test-media/` into worktrees; `rm -rf` follows the junction and wipes the main checkout's copy (happened 2026-12-01: `third_party/` lost, restored from the v0.3.1 release assets). Use `git worktree remove --force --force`; if it fails, remove junctions first with `cmd /c rmdir <junction>` (no /s), then retry.
+- **Disk:** each extra builder target dir (`target-m4`, `target-tr`, …) grows to 1–12 GB. Delete it (`cmd /c rmdir /s /q target-xx`) as soon as that builder's branch is merged; keep only `target/`. If `target/` passes ~25 GB, delete `target/debug/incremental`. (2026-12-04: 59 GB → ~20 GB.)
 - Orchestrate only; all subagents on Opus (D17). Dispatch builders with `isolation: worktree`, each told to `git reset --hard main` first, a branch name, allowed folders, exact checks, "no push". Run the Agent tool from inside the repo (cwd must be the repo, or worktree creation fails).
 - Merge with `git merge --no-ff <branch>`; if code conflicts, abort and dispatch a builder to resolve (don't hand-merge code).
 - Builders sometimes switch the main checkout's branch; check `git branch --show-current` is `main` before merging.
