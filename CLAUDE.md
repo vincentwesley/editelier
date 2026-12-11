@@ -56,3 +56,9 @@ Before a session ends, update `docs/next-session.md`. Both of Vin's Claude accou
 - Waiting on Vin: anything only Vin can do, or "nothing"
 
 Commit it with the session's work. Skip this only when the session changed nothing.
+
+## Done when
+
+A signed Windows build (Microsoft Store or GitHub Release) can import clips, trim, split and join them on one track, add a title and music, and export a 1080p MP4, with a landing page and README with a demo video.
+
+Once this is met, the project is finished: don't add features or polish, only fix real bugs.
