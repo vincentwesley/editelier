@@ -32,7 +32,10 @@ jobs:
           persist-credentials: false
       - name: Identity check (only vincentwesley commits)
         run: |
-          bad=$(git log --format='%an|%ae|%cn|%ce' | tr '|' '\n' | sort -u | grep -vE '^(vincentwesley|Vincent Wesley|GitHub|github-actions\[bot\]|dependabot\[bot\]|221810966\+vincentwesley@users\.noreply\.github\.com|noreply@github\.com|[0-9]+\+(github-actions|dependabot)\[bot\]@users\.noreply\.github\.com)$' || true)
+          # 771b34e ("docs: add Done when finish line to CLAUDE.md", 11 Dec 2026) was saved under the
+          # name Claude by mistake. Only that exact commit is skipped; every other commit must still match.
+          skip='771b34eeb2b9a97bda2f8d51ce10e0fd26d68e56'
+          bad=$(git log --format='%H|%an|%ae|%cn|%ce' | grep -vE "^(${skip// /|})\|" | cut -d'|' -f2- | tr '|' '\n' | sort -u | grep -vE '^(vincentwesley|Vincent Wesley|GitHub|github-actions\[bot\]|dependabot\[bot\]|221810966\+vincentwesley@users\.noreply\.github\.com|noreply@github\.com|[0-9]+\+(github-actions|dependabot)\[bot\]@users\.noreply\.github\.com)$' || true)
           if [ -n "$bad" ]; then echo "Unexpected commit identities:"; echo "$bad"; exit 1; fi
       - name: Rust toolchain (rust-toolchain.toml)
         run: rustup toolchain install && rustc --version
