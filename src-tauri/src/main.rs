@@ -62,7 +62,7 @@ const EXTERNAL: &[&str] = &[
     "https://github.com/vincentwesley/editelier/",
     "https://vwesley.dev/",
     "https://www.instagram.com/",
-    "https://x.com/Vin_Koe",
+    "https://x.com/Vinnql_",
 ];
 
 fn external_allowed(url: &tauri::Url) -> bool {
