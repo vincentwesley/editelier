@@ -55,6 +55,8 @@ Before a session ends, update `docs/next-session.md`. Both of Vin's Claude accou
 - Next step: the single next thing to do
 - Waiting on Vin: anything only Vin can do, or "nothing"
 
+At the end of every session, before reporting, update this project's row in its source tab of Vin's Projects (Focus Projects, Autopilot Projects or IRL & Robotics): status, next step, open PRs and progress toward Done when. Never edit the Now or Shipped & Upkeep tabs.
+
 Commit it with the session's work. Skip this only when the session changed nothing.
 
 ## Done when
