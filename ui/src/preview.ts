@@ -1,10 +1,8 @@
 // The viewer: report the #preview box's physical-pixel rect to Rust, which positions a native wgpu child HWND over it (D1).
 // HTML can never draw over that HWND (airspace), so while a modal or popover is open the viewer is sent a zero rect.
-// No-op outside Tauri.
-
-interface TauriGlobal {
-  core: { invoke: (cmd: string, args?: Record<string, unknown>) => Promise<unknown> };
-}
+// No-op outside Tauri. Calls go through api/commands.ts (Tauri's internal IPC object), so the app doesn't need
+// `withGlobalTauri` and no `window.__TAURI__` API object is exposed to page scripts.
+import { inTauri, previewSetRect, uiKey } from "./api/commands";
 
 /** CSS-pixel rect → physical pixels, rounding edges (not sizes) so adjacent rects never gap. */
 function toPhysical(r: { left: number; top: number; right: number; bottom: number }, dpr: number) {
@@ -14,8 +12,7 @@ function toPhysical(r: { left: number; top: number; right: number; bottom: numbe
 }
 
 export function mountPreview(box: HTMLElement): void {
-  const tauri = (window as unknown as { __TAURI__?: TauriGlobal }).__TAURI__;
-  if (!tauri) return;
+  if (!inTauri) return;
   let last = "";
   const send = () => {
     const dpr = window.devicePixelRatio;
@@ -24,7 +21,7 @@ export function mountPreview(box: HTMLElement): void {
     const key = JSON.stringify(rect);
     if (key === last) return;
     last = key;
-    void tauri.core.invoke("preview_set_rect", { rect });
+    void previewSetRect(rect);
   };
   new ResizeObserver(send).observe(box);
   new ResizeObserver(send).observe(document.documentElement);
@@ -46,6 +43,6 @@ export function mountPreview(box: HTMLElement): void {
   send();
   // Measure mode sends F24 to check keyboard input still reaches the webview.
   window.addEventListener("keydown", (e) => {
-    if (e.key === "F24") void tauri.core.invoke("ui_key", { key: e.key });
+    if (e.key === "F24") void uiKey(e.key);
   });
 }

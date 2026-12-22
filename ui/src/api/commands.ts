@@ -71,6 +71,11 @@ export const projectRecover = () => backend.invoke<Recovered | null>("project_re
 
 export const importMedia = (paths: string[]) => backend.invoke<Snapshot>("import_media", { paths });
 
+// The native viewer (preview.ts): its physical-pixel rect, and a key press for measure mode.
+export const previewSetRect = (rect: { x: number; y: number; w: number; h: number; dpr: number }) =>
+  backend.invoke<void>("preview_set_rect", { rect });
+export const uiKey = (key: string) => backend.invoke<void>("ui_key", { key });
+
 // Native pickers (file dialogs live in the shell); each resolves null when the user cancels.
 export const pickMedia = () => backend.invoke<string[] | null>("dialog_open_media");
 export const pickProject = () => backend.invoke<string | null>("dialog_open_project");
