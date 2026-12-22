@@ -2,10 +2,10 @@
 
 ## Status
 - Status: Building
-- Updated: 2026-12-21
-- This session: added this Status block so the DevPulse hub can show the project's stage (docs only, in PR #13). Open PRs: #10 security fixes, #14 withGlobalTauri off (into #10's branch), #12 name check on new commits only, #11 X link @Vinnql_, #13 tracker rule.
-- Next step: look polish, then auto captions, once the open PRs are merged.
-- Waiting on Vin: merge #10, then #14 after checking on the PC that the video preview still sits in its box; then #12, #11 and #13. Store steps in `docs/NEEDS-VIN.md` (trademark checks, Partner Center account).
+- Updated: 2026-12-22
+- This session (22 Dec, manager): PR #15 adds a run-by-hand "Deploy site" workflow that publishes `site/` to Cloudflare Pages from the Actions tab (the live page was last published by hand on 1 Dec and still shows @Vin_Koe). Also added `.devpulse.json` so the DevPulse hub shows a cover (the editor screenshot already in `site/public/shots/`) and links the live page `https://editelier.pages.dev` (the repo has no GitHub Website field). #10-#14 are merged.
+- Next step: look polish, then auto captions.
+- Waiting on Vin: merge #15, add the CLOUDFLARE_API_TOKEN and CLOUDFLARE_ACCOUNT_ID secrets, run "Deploy site" (his steps list, row 28). Store steps in `docs/NEEDS-VIN.md` (trademark checks, Partner Center account).
 
 ## Before anything
 1. Read `CLAUDE.md`, then this file, then `docs/HANDOVER.md`. Use `docs/DECISIONS.md` (D1–D22), `docs/PLAN.md`, `docs/ACCEPTANCE.md` as reference. Owner steps: `docs/NEEDS-VIN.md`.
