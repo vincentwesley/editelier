@@ -1,5 +1,12 @@
 # Next session
 
+## Status
+- Status: Building
+- Updated: 2026-12-21
+- This session: added this Status block so the DevPulse hub can show the project's stage (docs only, in PR #13). Open PRs: #10 security fixes, #14 withGlobalTauri off (into #10's branch), #12 name check on new commits only, #11 X link @Vinnql_, #13 tracker rule.
+- Next step: look polish, then auto captions, once the open PRs are merged.
+- Waiting on Vin: merge #10, then #14 after checking on the PC that the video preview still sits in its box; then #12, #11 and #13. Store steps in `docs/NEEDS-VIN.md` (trademark checks, Partner Center account).
+
 ## Before anything
 1. Read `CLAUDE.md`, then this file, then `docs/HANDOVER.md`. Use `docs/DECISIONS.md` (D1–D22), `docs/PLAN.md`, `docs/ACCEPTANCE.md` as reference. Owner steps: `docs/NEEDS-VIN.md`.
 2. `git status` + `git worktree list`: leftover worktrees under `.claude/worktrees/` are stale agent copies; remove them (`git worktree remove --force --force <path>`, then `git worktree prune`) once their branch is merged.
