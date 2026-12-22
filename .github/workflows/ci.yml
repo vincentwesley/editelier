@@ -31,8 +31,24 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
       - name: Identity check (only vincentwesley commits)
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          PR_BASE: ${{ github.event.pull_request.base.sha }}
+          PR_HEAD: ${{ github.event.pull_request.head.sha }}
+          PUSH_BEFORE: ${{ github.event.before }}
         run: |
-          bad=$(git log --format='%an|%ae|%cn|%ce' | tr '|' '\n' | sort -u | grep -vE '^(vincentwesley|Vincent Wesley|GitHub|github-actions\[bot\]|dependabot\[bot\]|221810966\+vincentwesley@users\.noreply\.github\.com|noreply@github\.com|[0-9]+\+(github-actions|dependabot)\[bot\]@users\.noreply\.github\.com)$' || true)
+          # Check only the commits this run adds (a pull request's own commits, or
+          # the commits a push brings), so older history already on the default
+          # branch doesn't fail every new pull request.
+          if [ "$EVENT_NAME" = pull_request ] && [ -n "$PR_BASE" ] && [ -n "$PR_HEAD" ]; then
+            set -- "$PR_BASE..$PR_HEAD"
+          elif [ "$EVENT_NAME" = push ] && [ -n "$PUSH_BEFORE" ] && git cat-file -e "$PUSH_BEFORE^{commit}" 2>/dev/null; then
+            set -- "$PUSH_BEFORE..$GITHUB_SHA"
+          else
+            set -- -1 "$GITHUB_SHA"
+          fi
+          echo "Checking commits: $*"
+          bad=$(git log --format='%an|%ae|%cn|%ce' "$@" | tr '|' '\n' | sort -u | grep -vE '^(vincentwesley|Vincent Wesley|GitHub|github-actions\[bot\]|dependabot\[bot\]|221810966\+vincentwesley@users\.noreply\.github\.com|noreply@github\.com|[0-9]+\+(github-actions|dependabot)\[bot\]@users\.noreply\.github\.com)$' || true)
           if [ -n "$bad" ]; then echo "Unexpected commit identities:"; echo "$bad"; exit 1; fi
       - name: Rust toolchain (rust-toolchain.toml)
         run: rustup toolchain install && rustc --version
