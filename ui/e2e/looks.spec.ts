@@ -25,7 +25,7 @@ test("apply a look; thumbnails load; arrow keys move through the strip", async (
   await expect(panel.locator("#looks-target")).toHaveText("Beach day 4K.mp4");
   await expect(tile(panel, "Golden Hour").locator("img")).toHaveAttribute("src", /^data:image\/svg/);
   await expect(tile(panel, "None")).toHaveAttribute("aria-pressed", "true");
-  await expect(panel.getByLabel("Strength")).toBeDisabled();
+  await expect(panel.getByLabel("Strength", { exact: true })).toBeDisabled();
   await tile(panel, "Golden Hour").click();
   await expect(tile(panel, "Golden Hour")).toHaveAttribute("aria-pressed", "true");
   await expect(tile(panel, "None")).toHaveAttribute("aria-pressed", "false");
@@ -43,7 +43,7 @@ test("apply a look; thumbnails load; arrow keys move through the strip", async (
 test("strength drag is live and one undo step; detent at 100 %; double-click resets", async ({ page }) => {
   const panel = await openLooks(page);
   await tile(panel, "Neon Night").click();
-  const slider = panel.getByLabel("Strength");
+  const slider = panel.getByLabel("Strength", { exact: true });
   await expect(slider).toBeEnabled();
   await expect(panel.locator("#looks-strength-out")).toHaveText("100 %");
   await slider.scrollIntoViewIfNeeded();
@@ -69,7 +69,7 @@ test("strength drag is live and one undo step; detent at 100 %; double-click res
 test("Light & colour sliders, skin protect, copy / paste with parts", async ({ page }) => {
   const panel = await openLooks(page);
   await tile(panel, "Faded Memory").click();
-  await panel.locator("summary").click();
+  await panel.locator("summary", { hasText: "Light & colour" }).click();
   await panel.getByRole("slider", { name: "Light" }).fill("1");
   await expect(panel.locator("#looks-exposure-out")).toHaveText("+1.00 EV");
   await panel.getByLabel("Warmth").fill("30");
@@ -158,7 +158,7 @@ test("before/after: hold \\ shows the original, split view shows the divider", a
 test("Natural runs auto fix once; Auto fills Light & colour; show protected area follows skin protect", async ({ page }) => {
   const panel = await openLooks(page);
   await expect(tile(panel, "None").locator("img")).toHaveAttribute("src", /^data:image\/svg/);
-  await panel.locator("summary").click();
+  await panel.locator("summary", { hasText: "Light & colour" }).click();
   await tile(panel, "Natural").click();
   await expect(tile(panel, "Natural")).toHaveAttribute("aria-pressed", "true");
   const light = panel.locator("#looks-exposure-out");
@@ -202,7 +202,7 @@ for (const theme of ["dark", "light"] as const) {
   test(`axe + 1280x720 fit with the Looks panel (${theme})`, async ({ page }) => {
     const panel = await openLooks(page, theme);
     await tile(panel, "Blue Hour Room").click();
-    await panel.locator("summary").click();
+    await panel.locator("summary", { hasText: "Light & colour" }).click();
     await panel.getByRole("button", { name: "Split view" }).click();
     await page.waitForTimeout(400);
     const bad = (await new AxeBuilder({ page }).analyze()).violations
