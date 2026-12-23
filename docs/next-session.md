@@ -2,10 +2,10 @@
 
 ## Status
 - Status: Building
-- Updated: 2026-12-21
-- This session: added this Status block so the DevPulse hub can show the project's stage (docs only, in PR #13). Open PRs: #10 security fixes, #14 withGlobalTauri off (into #10's branch), #12 name check on new commits only, #11 X link @Vinnql_, #13 tracker rule.
+- Updated: 2026-12-23
+- This session: bug hunt. The UI browser suite (`ui/e2e`, not run in CI) had 12 failing Looks tests on main: the LUT section added a second "Strength" slider and a second `<summary>`, so the tests' locators matched two elements. Tests now name the exact slider and the "Light & colour" section (branch `fix/looks-e2e-after-lut`); 76/76 UI e2e, 69 UI unit, site check, core crate tests (66) pass. PRs #10 to #14 are merged; #15 (site deploy workflow) and #16 (hub site link) are open drafts.
 - Next step: look polish, then auto captions, once the open PRs are merged.
-- Waiting on Vin: merge #10, then #14 after checking on the PC that the video preview still sits in its box; then #12, #11 and #13. Store steps in `docs/NEEDS-VIN.md` (trademark checks, Partner Center account).
+- Waiting on Vin: on the PC, check the video preview still sits in its box now that #14 (withGlobalTauri off) is merged; store steps in `docs/NEEDS-VIN.md` (trademark checks, Partner Center account).
 
 ## Before anything
 1. Read `CLAUDE.md`, then this file, then `docs/HANDOVER.md`. Use `docs/DECISIONS.md` (D1–D22), `docs/PLAN.md`, `docs/ACCEPTANCE.md` as reference. Owner steps: `docs/NEEDS-VIN.md`.
