@@ -10,14 +10,20 @@ use editelier_core::{
 use editelier_render::*;
 use std::path::{Path, PathBuf};
 
+/// One device for the whole test binary. A device per test made the Vulkan loader crash now and then on
+/// Linux: it isn't safe to name objects on one instance while another thread takes a second one down.
 fn gpu() -> Option<Gpu> {
-    // CI sets EDITELIER_REQUIRE_GPU so a missing driver fails instead of skipping every test.
-    Gpu::headless()
-        .map_err(|e| match std::env::var_os("EDITELIER_REQUIRE_GPU") {
-            Some(_) => panic!("{e}"),
-            None => eprintln!("SKIP: {e}"),
-        })
-        .ok()
+    static GPU: std::sync::OnceLock<Option<Gpu>> = std::sync::OnceLock::new();
+    GPU.get_or_init(|| {
+        // CI sets EDITELIER_REQUIRE_GPU so a missing driver fails instead of skipping every test.
+        Gpu::headless()
+            .map_err(|e| match std::env::var_os("EDITELIER_REQUIRE_GPU") {
+                Some(_) => panic!("{e}"),
+                None => eprintln!("SKIP: {e}"),
+            })
+            .ok()
+    })
+    .clone()
 }
 
 /// Smooth in-gamut test image: hue/value ramps that stay away from clipping.
