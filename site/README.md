@@ -16,3 +16,5 @@ npx wrangler pages deploy dist --project-name editelier --branch main
 - No analytics, no third-party hosts, no secrets. Strict CSP in `public/_headers`.
 
 Provided as is, no warranty. MIT (repo `LICENSE`); logos and credits art are all rights reserved (`NOTICE.md`).
+
+A merge into `main` that changes `site/` publishes it by itself (`.github/workflows/deploy-site.yml`), once the two Cloudflare secrets named there are set.
