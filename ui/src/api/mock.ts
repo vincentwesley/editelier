@@ -235,7 +235,7 @@ export function createMock({ tick = 120 }: MockOptions = {}): Backend {
     };
     const track = (tid: string) => tl.tracks.find((t) => t.id === tid) ?? fail("not_found", "That track is gone.");
     const newTrack = (kind: Track["kind"], name: string, index = tl.tracks.length): Track => {
-      const t: Track = { id: id("tr"), kind, name, mix: { gain_db: 0, pan: 0, mute: false, solo: false }, items: [] };
+      const t: Track = { id: id("tr"), kind, name, mix: { gain_db: 0, pan: 0, mute: false, solo: false }, locked: false, items: [] };
       tl.tracks.splice(index, 0, t);
       return t;
     };
@@ -517,6 +517,12 @@ export function createMock({ tick = 120 }: MockOptions = {}): Backend {
         tl.tracks.splice(tl.tracks.indexOf(tr), 1);
         tl.tracks.splice(index, 0, tr);
         return "Move track";
+      }
+      case "track.set_lock": {
+        const { track_id, locked } = a as CommandMap["track.set_lock"];
+        if (typeof locked !== "boolean") fail("invalid", "locked is true or false");
+        track(track_id).locked = locked;
+        return "Track lock";
       }
       case "item.add": {
         const { track_id, media_id, start, anchor = true } = a as CommandMap["item.add"];

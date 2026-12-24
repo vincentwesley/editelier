@@ -51,6 +51,12 @@ impl std::error::Error for RenderError {}
 
 pub type Result<T> = std::result::Result<T, RenderError>;
 
+const BACKENDS: wgpu::Backends = if cfg!(windows) {
+    wgpu::Backends::DX12
+} else {
+    wgpu::Backends::VULKAN
+};
+
 /// A wgpu instance, adapter, device and queue. Clones share the device; the preview makes its
 /// surface from `instance` so it can present with the same device.
 #[derive(Clone)]
@@ -71,10 +77,11 @@ impl Gpu {
                 | wgpu::Features::TIMESTAMP_QUERY)
     }
 
-    /// DX12 device on the high-performance adapter (any DX12 adapter can present to an HWND).
+    /// DX12 device on the high-performance adapter (any DX12 adapter can present to an HWND);
+    /// Vulkan off Windows, where only the tests run.
     pub fn headless() -> Result<Gpu> {
         let instance = wgpu::Instance::new(wgpu::InstanceDescriptor {
-            backends: wgpu::Backends::DX12,
+            backends: BACKENDS,
             ..wgpu::InstanceDescriptor::new_without_display_handle()
         });
         let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {

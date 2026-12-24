@@ -113,3 +113,37 @@ jobs:
           --skip lut_shaper_and_3d_match_cpu
           --skip creative_lut_strength_zero_is_no_change
           --skip input_lut_identity_keeps_sdr
+
+  # The checks that need an FFmpeg but no Windows: every frame of a multi-track timeline against
+  # plain ffmpeg (A-CUT-08), and where sounds land at changed speeds (A-CUT-09). Ubuntu's own
+  # ffmpeg package stands in for the helper; it is a test tool here and never ships. The colour and
+  # look tests run too, on Mesa's software Vulkan driver (the Windows runner has no usable GPU).
+  frames-sound-colour:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      EDITELIER_FFMPEG_DIR: /usr/bin
+      EDITELIER_ORACLE_FFMPEG: /usr/bin/ffmpeg
+      EDITELIER_REQUIRE_GPU: 1
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: FFmpeg, Vulkan software driver and Rust
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq --no-install-recommends ffmpeg libvulkan1 mesa-vulkan-drivers
+          ffmpeg -hide_banner -version | head -1
+          rustup toolchain install
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - run: cargo test -p editelier-core -p editelier-media -- --nocapture
+      # Skipped: GPU timings, and the three "fused pass draws exactly the same" tests, which compare
+      # how the hardware rounds to 16-bit floats (the software driver rounds differently).
+      - name: Colour, looks and scopes
+        run: >
+          cargo test -p editelier-render --
+          --skip grade_cost_1080p
+          --skip scopes_cost_480x270
+          --skip fused_neutral_upload_matches_the_grade_pass
+          --skip fused_look_upload_matches_the_grade_pass
+          --skip fused_wheels_and_curves_match_the_grade_pass

@@ -2,7 +2,7 @@
 
 Editelier is a free video and photo editor for Windows by Vin's Atelier. Trim and arrange clips, touch up photos and export, in a fast native app built with Tauri 2 (Rust core, TypeScript + Vite UI) and packaged as MSIX. Everything happens on your machine: no account, no cloud, no uploads.
 
-Status: early scaffold (M0). The UI shell lives in `ui/`; the Rust core arrives next. Plan and decisions: `docs/PLAN.md`, `docs/DECISIONS.md`; privacy policy: `docs/PRIVACY.md`.
+Status: test builds. The latest is [v0.5.0](https://github.com/vincentwesley/editelier/releases/tag/v0.5.0) (photos and pro colour), unsigned, for testers. How it gets to the Microsoft Store: `docs/RELEASE.md`. Plan and decisions: `docs/PLAN.md`, `docs/DECISIONS.md`; privacy policy: `docs/PRIVACY.md`.
 
 Website: https://editelier.pages.dev (source in `site/`, see `site/README.md`).
 

@@ -1,7 +1,7 @@
 // Shared spec helpers. Plain execute() where possible: @wdio/tauri-service probes for its plugin
 // before every $/click/find.
-import AxeBuilder from "@axe-core/webdriverio";
 import { browser, expect } from "@wdio/globals";
+import axeCore from "axe-core";
 
 export const until = (fn, what, timeout = 20_000) => browser.waitUntil(fn, { timeout, interval: 100, timeoutMsg: `timed out: ${what}` });
 
@@ -14,11 +14,20 @@ export async function key(...keys) {
   await browser.keys(keys);
 }
 
-/** No serious or critical axe violations on the current page. */
+// As a function, not a string: @wdio/tauri-service rewrites string scripts.
+const loadAxe = new Function(axeCore.source);
+
+/** No serious or critical axe violations on the current page. axe-core runs straight in the page:
+ * its WebdriverIO wrapper still calls executeAsync, which WebdriverIO 10 removed. */
 export async function axe(where) {
-  const r = await new AxeBuilder({ client: browser }).analyze();
-  const bad = r.violations.filter((v) => v.impact === "serious" || v.impact === "critical");
-  expect(bad.map((v) => `${where} ${v.id}: ${v.nodes.map((n) => n.target).join(" ")}`)).toEqual([]);
+  await browser.execute(loadAxe);
+  const bad = await browser.execute(async () => {
+    const { violations } = await window.axe.run();
+    return violations
+      .filter((v) => v.impact === "serious" || v.impact === "critical")
+      .map((v) => `${v.id}: ${v.nodes.map((n) => n.target).join(" ")}`);
+  });
+  expect(bad.map((b) => `${where} ${b}`)).toEqual([]);
 }
 
 const isLight = () => browser.execute(() => document.documentElement.getAttribute("data-theme") === "light");

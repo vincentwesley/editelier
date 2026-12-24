@@ -459,14 +459,16 @@ pub fn stream_audio(
 
 /// Time-stretches a 48 kHz stereo f32 LE file by `tempo` (2 = twice as fast, pitch kept) with
 /// the LGPL `atempo` filter into `dst` (same format). One `atempo` takes 0.5..=100, so slower
-/// tempos chain several.
+/// tempos chain several. Above 2 it would jump over parts of the sound (at 4x half the short
+/// sounds went missing), so faster tempos are chained too.
 ///
 /// A/V sync (A-CUT-09): `atempo` (WSOLA, 2048-sample window at 48 kHz) runs at a steady offset
 /// from the ideal `t / tempo` mapping, so onsets after a pause land ~W/2/tempo early when
 /// slowing down. Compensated here: a -140 dBFS deterministic dither (in digital silence the
 /// alignment search otherwise picks its window edge and drifts), a silent warm-up so the start
 /// runs in that steady state too, and the fitted offset trimmed off the front. What stays is
-/// WSOLA's per-onset jitter (about +-W/4; docs/ACCEPTANCE.md A-CUT-09).
+/// WSOLA's per-onset jitter (about +-W/4, up to 15 ms from half to 10 times speed; below half
+/// speed the later stages stretch the earlier ones' jitter too; docs/ACCEPTANCE.md A-CUT-09).
 pub fn atempo(tools: &Tools, src: &Path, dst: &Path, tempo: f64) -> Result<()> {
     if !(0.01..=100.0).contains(&tempo) {
         return Err(Error::Unsupported(format!("speed {tempo} is out of range")));
@@ -476,6 +478,10 @@ pub fn atempo(tools: &Tools, src: &Path, dst: &Path, tempo: f64) -> Result<()> {
     while t < 0.5 {
         stages.push(0.5);
         t /= 0.5;
+    }
+    while t > 2.0 {
+        stages.push(2.0);
+        t /= 2.0;
     }
     stages.push(t);
     const WARM: u64 = 12_000; // output samples cut from the front: 0.25 s, several windows
@@ -513,21 +519,24 @@ pub fn atempo(tools: &Tools, src: &Path, dst: &Path, tempo: f64) -> Result<()> {
 }
 
 /// How early (output samples) a chain of `atempo` stages places onsets in its steady state.
-/// ponytail: fitted on 10 ms tone bursts at 0.5..2x against FFmpeg 8.1/9.0 af_atempo.c (mean
-/// residual <= ~2 ms); refit if its alignment search changes.
+/// ponytail: fitted on 10 ms tone bursts at 0.5..2x (600 a speed on FFmpeg 6.1, mean residual
+/// <= ~1 ms; the first fit, on 8.1/9.0, agrees at 0.75x and 1.5x); refit if af_atempo.c's
+/// alignment search changes. `cargo test -p editelier-media --test speed_timing` measures it.
 fn atempo_offset(stages: &[f64]) -> f64 {
     const W: f64 = 2048.0; // af_atempo.c window: sample_rate / 24, rounded up to a power of two
     let one = |t: f64| {
         if t < 1.0 {
             W / 2.0 / t - 0.15 * W
         } else {
-            0.1 * W * (1.0 - 1.0 / t)
+            0.17 * W * (t - 1.3)
         }
     };
     // Each stage's offset is shrunk or stretched by the stages after it.
-    (0..stages.len())
+    let sum: f64 = (0..stages.len())
         .map(|k| one(stages[k]) / stages[k + 1..].iter().product::<f64>())
-        .sum()
+        .sum();
+    // Close to half speed the last stage runs a little further ahead.
+    sum + 0.3 * W * stages.last().map_or(0.0, |t| (0.6 - t).max(0.0))
 }
 
 /// Writes `pre` silent stereo frames then `src` (f32 LE) to `dst`, each sample plus a

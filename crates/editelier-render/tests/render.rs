@@ -1,6 +1,6 @@
 //! GPU tests: neutral grade round trip (A-COL-01), look golden frames (A-COL-02), strength
 //! (A-COL-03), skin protect (A-COL-04), grade cost (A-COL-05) and the title golden frame
-//! (A-QUAL-03). Skip with a message when no DX12 adapter is present. `UPDATE_GOLDEN=1` rewrites
+//! (A-QUAL-03). Skip with a message when no GPU adapter is present. `UPDATE_GOLDEN=1` rewrites
 //! goldens.
 
 use editelier_core::{
@@ -11,7 +11,13 @@ use editelier_render::*;
 use std::path::{Path, PathBuf};
 
 fn gpu() -> Option<Gpu> {
-    Gpu::headless().map_err(|e| eprintln!("SKIP: {e}")).ok()
+    // CI sets EDITELIER_REQUIRE_GPU so a missing driver fails instead of skipping every test.
+    Gpu::headless()
+        .map_err(|e| match std::env::var_os("EDITELIER_REQUIRE_GPU") {
+            Some(_) => panic!("{e}"),
+            None => eprintln!("SKIP: {e}"),
+        })
+        .ok()
 }
 
 /// Smooth in-gamut test image: hue/value ramps that stay away from clipping.
@@ -570,6 +576,93 @@ fn skin_protect_keeps_skin_on_the_line() {
     }
     assert!(bad.is_empty(), "skin off the line by > 15 deg: {bad:?}");
     assert!(off_max > on_max, "protect off shows the raw shift");
+}
+
+/// A lit face in a dim room, 20 steps from shade to highlight: at 150 % no look may colour part
+/// of it far more than the source. Sunlit Film turned the lit side of the dinner close-up orange:
+/// code (164, 109, 84), scaled here from 0.5 to 1.05, came out (215, 100, 18).
+#[test]
+fn dim_skin_keeps_its_colour_at_150() {
+    let Some(gpu) = gpu() else { return };
+    let mut r = Renderer::new(&gpu, Fonts::bundled());
+    let steps: Vec<[u8; 3]> = (0..20)
+        .map(|i| {
+            let k = 0.5 + 0.55 * i as f32 / 19.0;
+            [164.0, 109.0, 84.0].map(|v: f32| (v * k).round() as u8)
+        })
+        .collect();
+    let img: Vec<u8> = (0..CW * CH)
+        .flat_map(|i| {
+            let c = steps[i % CW / 8];
+            [c[0], c[1], c[2], 255]
+        })
+        .collect();
+    upload_still(&mut r, 0, &img, CW, CH);
+    let mut bad = Vec::new();
+    for l in Library::builtin().looks() {
+        let mut g = look(&l.id, 1.5, 0.7);
+        g.film = Default::default();
+        let out = graded(&mut r, &g, 0);
+        // OKLCh chroma over lightness, against the source's: how much more colourful it got.
+        let push = (0..20)
+            .map(|i| {
+                let p = &out[(40 * CW + i * 8 + 4) * 4..][..3];
+                let sat = |c: [f32; 3]| {
+                    let [l, c, _] = lch(c);
+                    c / l.max(0.05)
+                };
+                sat([p[0] as f32, p[1] as f32, p[2] as f32]) / sat(steps[i].map(|v| v as f32))
+            })
+            .fold(0.0f32, f32::max);
+        eprintln!("{:<15} skin saturation up to x{push:.2}", l.id);
+        if push > 1.65 {
+            bad.push(format!("{} x{push:.2}", l.id));
+        }
+    }
+    assert!(bad.is_empty(), "skin over-coloured: {}", bad.join(", "));
+}
+
+/// Near-black greys with a trace of red, as in a dark corner: contrast must not turn them red
+/// (Clean Pop and Teal & Ember did). Red may not lead the other channels by more than it did in
+/// the source, for the looks that add no warmth to the shadows.
+#[test]
+fn near_black_gains_no_red() {
+    let Some(gpu) = gpu() else { return };
+    let mut r = Renderer::new(&gpu, Fonts::bundled());
+    let src = |x: usize| -> [u8; 3] {
+        let v = (x / 2) as u8;
+        [v + 4, v, v]
+    };
+    let img: Vec<u8> = (0..CW * CH)
+        .flat_map(|i| {
+            let c = src(i % CW);
+            [c[0], c[1], c[2], 255]
+        })
+        .collect();
+    upload_still(&mut r, 0, &img, CW, CH);
+    let mut bad = Vec::new();
+    for id in ["clean-pop", "teal-and-ember", "print-classic", "natural"] {
+        for strength in [1.0, 1.5] {
+            let mut g = look(id, strength, 0.7);
+            g.film = Default::default();
+            let out = graded(&mut r, &g, 0);
+            let lead = (0..CW)
+                .map(|x| {
+                    let p = &out[(40 * CW + x) * 4..][..3];
+                    p[0] as i32 - p[1].max(p[2]) as i32
+                })
+                .max()
+                .unwrap();
+            eprintln!(
+                "{id:<15} at {:.0} %: red leads by up to {lead}",
+                strength * 100.0
+            );
+            if lead > 6 {
+                bad.push(format!("{id} at {strength}: {lead}"));
+            }
+        }
+    }
+    assert!(bad.is_empty(), "red in near-black: {}", bad.join(", "));
 }
 
 #[test]

@@ -1,13 +1,19 @@
 //! GPU scopes (D28): parity with the vendored `filmcraft-scopes` CPU reference (A-QUAL-10), a
 //! grey ramp's straight waveform, pure red in its vectorscope target box, and the compute cost
-//! (A-PERF-11). Skip with a message when no DX12 adapter is present.
+//! (A-PERF-11). Skip with a message when no GPU adapter is present.
 
 use editelier_render::scopes::{self, ScopeCounts};
 use editelier_render::*;
 use filmcraft_scopes as cpu;
 
 fn gpu() -> Option<Gpu> {
-    Gpu::headless().map_err(|e| eprintln!("SKIP: {e}")).ok()
+    // CI sets EDITELIER_REQUIRE_GPU so a missing driver fails instead of skipping every test.
+    Gpu::headless()
+        .map_err(|e| match std::env::var_os("EDITELIER_REQUIRE_GPU") {
+            Some(_) => panic!("{e}"),
+            None => eprintln!("SKIP: {e}"),
+        })
+        .ok()
 }
 
 /// A display-linear Rgba32Float frame holding exactly the code values `px` (RGBA8).

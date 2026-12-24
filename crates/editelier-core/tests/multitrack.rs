@@ -836,6 +836,49 @@ fn v1_and_v2_files_migrate_to_tracks_and_save_as_v3() {
 }
 
 #[test]
+fn track_lock_saves_and_older_files_open_unlocked() {
+    // A project saved by the last v5 build: two free tracks, no lock field anywhere.
+    let v5 = include_str!("fixtures/v5.json");
+    assert!(v5.contains("\"version\": 5") && !v5.contains("locked"));
+    let p = from_json(v5).unwrap();
+    assert_eq!(p.timeline.tracks.len(), 2);
+    assert!(p.timeline.tracks.iter().all(|t| !t.locked));
+    // Saving it again changes nothing but the version.
+    assert_eq!(
+        to_json(&p).trim_end(),
+        v5.replace("\"version\": 5", &format!("\"version\": {FORMAT_VERSION}"))
+            .trim_end()
+    );
+
+    let id = p.timeline.tracks[1].id;
+    let mut s = Session::new(p);
+    ok(&mut s, Command::SetTrackLock { id, locked: true });
+    let back = from_json(&to_json(s.project())).unwrap();
+    assert_eq!(back, **s.project());
+    assert_eq!(
+        back.timeline
+            .tracks
+            .iter()
+            .map(|t| t.locked)
+            .collect::<Vec<_>>(),
+        [false, true]
+    );
+    assert_eq!(s.undo(), Some("set_track_lock"));
+    assert!(!s.project().timeline.tracks[1].locked);
+    // No such track.
+    assert!(
+        s.execute(&Command::SetTrackLock {
+            id: 9999,
+            locked: true
+        })
+        .is_err()
+    );
+    // A lock that isn't true or false is a broken file, not a guess.
+    let bad = to_json(&back).replace("\"locked\": true", "\"locked\": \"yes\"");
+    assert!(from_json(&bad).is_err());
+}
+
+#[test]
 fn new_commands_round_trip_through_json() {
     let cmds = [
         r#"{"cmd":"add_track","kind":"video","name":null,"index":null}"#,
@@ -849,6 +892,9 @@ fn new_commands_round_trip_through_json() {
         r#"{"cmd":"set_speed","id":2,"num":1,"den":2,"keep_pitch":true}"#,
         r#"{"cmd":"set_track_mix","track":null,"mix":{"gain_db":-3.0,"pan":0.0,"mute":false,"solo":true},"drag":null}"#,
         r#"{"cmd":"set_master_gain","gain_db":-1.0,"drag":null}"#,
+        r#"{"cmd":"set_track_lock","id":4,"locked":true}"#,
+        // From a journal written before music sliders sent a gesture number.
+        r#"{"cmd":"set_music_gain","id":5,"gain_db":-3.0,"fade_in":0,"fade_out":0}"#,
     ];
     for c in cmds {
         let cmd: Command = serde_json::from_str(c).unwrap_or_else(|e| panic!("{c}: {e}"));

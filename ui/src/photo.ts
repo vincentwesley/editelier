@@ -6,6 +6,7 @@ import type { Ease, Framing, FramingSource, MediaRef, Rect } from "./api/types";
 import { $, announce, h } from "./dom";
 import { CROP_ASPECTS, cropFromPercent, DEFAULT_PAN, dragCrop, fitAspect, FULL, type Handle, isIdentity, NO_FRAMING, panParams, panRect, ratioOf, shownRect, type Size } from "./framing";
 import { EASES } from "./model";
+import { range as slideRange } from "./slide";
 import { edit, state } from "./state";
 import { showError } from "./toast";
 
@@ -17,7 +18,7 @@ export interface FrameTarget {
 }
 
 const sizeOf = (m: MediaRef): Size => ({ w: Math.max(1, m.probe.width), h: Math.max(1, m.probe.height) });
-const set = (id: string, framing: Framing) => void edit("framing.set", { clip_id: id, framing });
+const set = (id: string, framing: Framing, drag?: number) => edit("framing.set", { clip_id: id, framing, ...(drag ? { drag } : {}) });
 const pct = (v: number) => Math.round(v * 1000) / 10;
 
 // <details> stay open across Inspector re-renders.
@@ -32,22 +33,12 @@ function numberField(id: string, label: string, value: number, min: number, max:
   );
 }
 
-function range(id: string, label: string, value: number, min: number, max: number, step: number, fmt: (v: number) => string, commit: (v: number) => void): HTMLElement {
+function range(id: string, label: string, value: number, min: number, max: number, step: number, fmt: (v: number) => string, commit: (v: number, drag: number) => unknown): HTMLElement {
   return h(
     "div",
     { class: "field" },
     h("span", {}, h("label", { for: id }, label), h("output", { id: `${id}-out`, for: id, class: "mono" }, fmt(value))),
-    h("input", {
-      id,
-      type: "range",
-      class: "range",
-      min,
-      max,
-      step,
-      value,
-      oninput: (e: Event) => ($(`#${id}-out`).textContent = fmt(Number((e.target as HTMLInputElement).value))),
-      onchange: (e: Event) => commit(Number((e.target as HTMLInputElement).value)),
-    }),
+    slideRange({ id, min, max, step, value, show: fmt, commit }),
   );
 }
 
@@ -71,7 +62,7 @@ export function framingSection(t: FrameTarget): HTMLElement {
           name: "crop-aspect",
           value: a.id,
           checked: a.id === f.aspect,
-          onchange: () => set(t.id, { ...f, aspect: a.id, crop: a.ratio === null ? f.crop : fitAspect(FULL, a.ratio, size) }),
+          onchange: () => void set(t.id, { ...f, aspect: a.id, crop: a.ratio === null ? f.crop : fitAspect(FULL, a.ratio, size) }),
         }),
         h("span", {}, a.label),
       ),
@@ -81,12 +72,12 @@ export function framingSection(t: FrameTarget): HTMLElement {
   const kids: (HTMLElement | null)[] = [
     h("h4", {}, "Crop & framing"),
     aspects,
-    range("in-straighten", "Straighten", f.angle, -45, 45, 0.5, deg, (v) => set(t.id, { ...f, angle: v })),
+    range("in-straighten", "Straighten", f.angle, -45, 45, 0.5, deg, (v, drag) => set(t.id, { ...f, angle: v }, drag)),
     h(
       "div",
       { class: "row" },
       h("button", { type: "button", class: "tbtn", id: "crop-edit", "aria-pressed": String(editing), onclick: () => (cropping === t.id ? closeCropEditor() : void openCropEditor(t)) }, editing ? "Done cropping" : "Crop on the picture"),
-      isIdentity(f) ? null : h("button", { type: "button", class: "tbtn", id: "crop-reset", onclick: () => set(t.id, structuredClone(NO_FRAMING)) }, "Reset"),
+      isIdentity(f) ? null : h("button", { type: "button", class: "tbtn", id: "crop-reset", onclick: () => void set(t.id, structuredClone(NO_FRAMING)) }, "Reset"),
       still ? h("button", { type: "button", class: "tbtn", "data-action": "savePhoto" }, "Save photo") : null,
     ),
   ];
@@ -109,7 +100,7 @@ export function framingSection(t: FrameTarget): HTMLElement {
       ).map(([id, label, v], i) =>
         numberField(id, label, pct(v), i < 2 ? 0 : 2, i < 2 ? 98 : 100, 0.1, () => {
           const n = (k: string) => Number($<HTMLInputElement>(`#in-crop-${k}`).value);
-          set(t.id, { ...f, crop: cropFromPercent(n("x"), n("y"), n("w"), n("h")) });
+          void set(t.id, { ...f, crop: cropFromPercent(n("x"), n("y"), n("w"), n("h")) });
         }),
       ),
     ),
@@ -121,7 +112,7 @@ export function framingSection(t: FrameTarget): HTMLElement {
     h(
       "label",
       { class: "field field--check" },
-      h("input", { type: "checkbox", id: "in-pan", class: "hs-check", checked: !!pan, onchange: (e: Event) => set(t.id, { ...f, pan: (e.target as HTMLInputElement).checked ? DEFAULT_PAN() : null }) }),
+      h("input", { type: "checkbox", id: "in-pan", class: "hs-check", checked: !!pan, onchange: (e: Event) => void set(t.id, { ...f, pan: (e.target as HTMLInputElement).checked ? DEFAULT_PAN() : null }) }),
       h("span", {}, "Move slowly across the picture"),
     ),
   ];
@@ -131,15 +122,15 @@ export function framingSection(t: FrameTarget): HTMLElement {
       ["to", "End", panParams(pan.to)],
     ] as const;
     for (const [key, label, v] of ends) {
-      const put = (patch: Partial<typeof v>) => {
+      const put = (patch: Partial<typeof v>, drag: number) => {
         const n = { ...v, ...patch };
-        set(t.id, { ...f, pan: { ...pan, [key]: panRect(n.zoom, n.px, n.py) } });
+        return set(t.id, { ...f, pan: { ...pan, [key]: panRect(n.zoom, n.px, n.py) } }, drag);
       };
       panKids.push(
         h("p", { class: "muted" }, label),
-        range(`in-pan-${key}-zoom`, "Zoom", v.zoom * 100, 100, 300, 5, zoomPct, (z) => put({ zoom: z / 100 })),
-        range(`in-pan-${key}-x`, "Left to right", v.px * 100, -100, 100, 5, (p) => `${Math.round(p)}`, (p) => put({ px: p / 100 })),
-        range(`in-pan-${key}-y`, "Top to bottom", v.py * 100, -100, 100, 5, (p) => `${Math.round(p)}`, (p) => put({ py: p / 100 })),
+        range(`in-pan-${key}-zoom`, "Zoom", v.zoom * 100, 100, 300, 5, zoomPct, (z, drag) => put({ zoom: z / 100 }, drag)),
+        range(`in-pan-${key}-x`, "Left to right", v.px * 100, -100, 100, 5, (p) => `${Math.round(p)}`, (p, drag) => put({ px: p / 100 }, drag)),
+        range(`in-pan-${key}-y`, "Top to bottom", v.py * 100, -100, 100, 5, (p) => `${Math.round(p)}`, (p, drag) => put({ py: p / 100 }, drag)),
       );
     }
     panKids.push(
@@ -149,7 +140,7 @@ export function framingSection(t: FrameTarget): HTMLElement {
         h("span", {}, "Easing"),
         h(
           "select",
-          { id: "in-pan-ease", class: "hs-select", onchange: (e: Event) => set(t.id, { ...f, pan: { ...pan, ease: (e.target as HTMLSelectElement).value as Ease } }) },
+          { id: "in-pan-ease", class: "hs-select", onchange: (e: Event) => void set(t.id, { ...f, pan: { ...pan, ease: (e.target as HTMLSelectElement).value as Ease } }) },
           ...EASES.filter((e) => e.id !== "hold").map((e) => h("option", { value: e.id, selected: e.id === pan.ease }, e.label)),
         ),
       ),
@@ -290,7 +281,7 @@ export function initCropEditor(): void {
     if (!drag) return;
     const { t, start } = drag;
     drag = null;
-    if (live.some((v, i) => Math.abs(v - start[i]!) > 1e-6)) set(t.id, { ...t.framing, crop: live });
+    if (live.some((v, i) => Math.abs(v - start[i]!) > 1e-6)) void set(t.id, { ...t.framing, crop: live });
   };
   frame.addEventListener("pointerup", end);
   frame.addEventListener("pointercancel", end);

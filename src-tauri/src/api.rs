@@ -183,6 +183,7 @@ struct TrackOut {
     kind: TrackKind,
     name: String,
     mix: Strip,
+    locked: bool,
     items: Vec<ItemOut>,
 }
 
@@ -274,6 +275,7 @@ pub fn label(name: &'static str) -> &'static str {
         "add_track" => "Add track",
         "remove_track" => "Remove track",
         "move_track" => "Move track",
+        "set_track_lock" => "Track lock",
         "add_item" => "Add clip",
         "move_item" => "Move clip",
         "trim_item" => "Trim",
@@ -444,6 +446,7 @@ pub fn snapshot(
                         kind: tr.kind,
                         name: tr.name.clone(),
                         mix: tr.mix,
+                        locked: tr.locked,
                         items: tr.items.iter().filter_map(|i| item_out(p, i)).collect(),
                     })
                     .collect(),
@@ -925,6 +928,7 @@ pub fn translate(p: &Project, name: &str, a: &Value) -> ApiResult<Vec<Command>> 
                     gain_db: gain.map_or(c.gain_db, |g| g.clamp(-60.0, 12.0) as f32),
                     fade_in,
                     fade_out,
+                    drag: drag(a)?,
                 });
             }
             out
@@ -991,6 +995,13 @@ pub fn translate(p: &Project, name: &str, a: &Value) -> ApiResult<Vec<Command>> 
         "track.move" => vec![Command::MoveTrack {
             id: id_of(a, "track_id")?,
             index: opt_index(a)?.ok_or_else(|| invalid("index is missing"))?,
+        }],
+        "track.set_lock" => vec![Command::SetTrackLock {
+            id: id_of(a, "track_id")?,
+            locked: a
+                .get("locked")
+                .and_then(Value::as_bool)
+                .ok_or_else(|| invalid("locked is true or false"))?,
         }],
         "item.add" => {
             let media = id_of(a, "media_id")?;
@@ -1286,6 +1297,18 @@ mod tests {
             (mc.gain_db, mc.fade_in, mc.fade_out),
             (-6.0, Tick(sec), Tick(9 * sec))
         );
+        // One slider gesture is one undo step.
+        let steps = s.depth().0;
+        for g in [-5, -4, -3] {
+            run(
+                &mut s,
+                "music.update",
+                json!({"id": m, "gain_db": g, "drag": 7}),
+            );
+        }
+        assert_eq!(s.depth().0, steps + 1);
+        s.undo();
+        assert_eq!(s.project().music()[0].gain_db, -6.0);
         run(&mut s, "project.set_canvas", json!({"aspect": "9:16"}));
         assert_eq!(s.project().settings.width, 1080);
         assert!(translate(s.project(), "format.disk", &json!({})).is_err());
@@ -1540,6 +1563,16 @@ mod tests {
         );
         run(&mut s, "mix.master", json!({"gain_db": -3}));
         let v = snap(&s);
+        assert_eq!(v["project"]["timeline"]["tracks"][0]["locked"], false);
+        run(
+            &mut s,
+            "track.set_lock",
+            json!({"track_id": tr, "locked": true}),
+        );
+        let locked = snap(&s);
+        assert_eq!(locked["project"]["timeline"]["tracks"][0]["locked"], true);
+        assert_eq!(locked["undo_label"], "Track lock");
+        s.undo();
         assert_eq!(v["project"]["timeline"]["tracks"][0]["mix"]["mute"], true);
         assert_eq!(v["project"]["timeline"]["master_gain_db"], -3.0);
         assert_eq!(v["undo_label"], "Master volume");
@@ -1569,6 +1602,8 @@ mod tests {
             ),
             ("item.move", json!({"item_id": "999", "start": 0})),
             ("track.move", json!({"track_id": tr})),
+            ("track.set_lock", json!({"track_id": tr})),
+            ("track.set_lock", json!({"track_id": tr, "locked": 1})),
         ] {
             assert!(translate(s.project(), name, &bad).is_err(), "{name} {bad}");
         }

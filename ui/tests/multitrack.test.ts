@@ -111,6 +111,11 @@ describe("mock: multi-track edits", () => {
     expect(snap.project.timeline.tracks.find((t) => t.id === v2.id)!.mix).toEqual({ gain_db: -6, pan: 0.5, mute: false, solo: true });
     await expect(run("mix.set", { track_id: v2.id, mix: { gain_db: 99, pan: 0, mute: false, solo: false } })).rejects.toBeTruthy();
 
+    snap = await run("track.set_lock", { track_id: v2.id, locked: true });
+    expect(snap.project.timeline.tracks.map((t) => [t.id, t.locked])).toEqual([[v1.id, false], [v2.id, true]]);
+    expect(snap.undo_label).toBe("Track lock");
+    await expect(run("track.set_lock", { track_id: "gone", locked: true })).rejects.toBeTruthy();
+
     snap = await run("track.remove", { track_id: v1.id });
     expect(snap.project.timeline.tracks.some((t) => t.id === v1.id)).toBe(false);
   });

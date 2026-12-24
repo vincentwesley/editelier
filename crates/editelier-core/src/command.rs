@@ -119,11 +119,14 @@ pub enum Command {
         source_in: Option<Tick>,
         source_out: Option<Tick>,
     },
+    /// `drag` coalesces one slider gesture (absent in journals written before it existed).
     SetMusicGain {
         id: Id,
         gain_db: f32,
         fade_in: Tick,
         fade_out: Tick,
+        #[serde(default)]
+        drag: Option<u64>,
     },
     DeleteMusic {
         id: Id,
@@ -192,6 +195,11 @@ pub enum Command {
     MoveTrack {
         id: Id,
         index: usize,
+    },
+    /// Lock or unlock free track `id` in the editor (saved with the project).
+    SetTrackLock {
+        id: Id,
+        locked: bool,
     },
     /// Put a clip, sound or title on free track `track`. Returns the item id.
     AddItem {
@@ -329,6 +337,7 @@ impl Command {
             Command::AddTrack { .. } => "add_track",
             Command::RemoveTrack { .. } => "remove_track",
             Command::MoveTrack { .. } => "move_track",
+            Command::SetTrackLock { .. } => "set_track_lock",
             Command::AddItem { .. } => "add_item",
             Command::MoveItem { .. } => "move_item",
             Command::TrimItem { .. } => "trim_item",
@@ -352,6 +361,7 @@ impl Command {
         match self {
             Command::TrimStart { drag, .. }
             | Command::TrimEnd { drag, .. }
+            | Command::SetMusicGain { drag, .. }
             | Command::SetGrade { drag, .. }
             | Command::SetProjectGrade { drag, .. }
             | Command::MoveItem { drag, .. }
@@ -588,6 +598,7 @@ impl Command {
                 gain_db,
                 fade_in,
                 fade_out,
+                ..
             } => {
                 let (ti, ii) = audio_loc(p, *id)?;
                 if !GAIN_DB_RANGE.contains(gain_db) {
@@ -789,6 +800,11 @@ impl Command {
             Command::RemoveTrack { id } => {
                 let i = track_index(p, *id)?;
                 Arc::make_mut(&mut p.timeline.tracks).remove(i);
+                Ok(None)
+            }
+            Command::SetTrackLock { id, locked } => {
+                let i = track_index(p, *id)?;
+                Arc::make_mut(&mut p.timeline.tracks)[i].locked = *locked;
                 Ok(None)
             }
             Command::MoveTrack { id, index } => {
@@ -1260,6 +1276,7 @@ fn new_track(p: &mut Project, kind: TrackKind, name: String, index: usize) -> Id
             name,
             items: Arc::default(),
             mix: Strip::default(),
+            locked: false,
         },
     );
     id
