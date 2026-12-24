@@ -838,7 +838,8 @@ fn v1_and_v2_files_migrate_to_tracks_and_save_as_v3() {
 #[test]
 fn track_lock_saves_and_older_files_open_unlocked() {
     // A project saved by the last v5 build: two free tracks, no lock field anywhere.
-    let v5 = include_str!("fixtures/v5.json");
+    // (Git may check the file out with Windows line endings.)
+    let v5 = &include_str!("fixtures/v5.json").replace("\r\n", "\n");
     assert!(v5.contains("\"version\": 5") && !v5.contains("locked"));
     let p = from_json(v5).unwrap();
     assert_eq!(p.timeline.tracks.len(), 2);
