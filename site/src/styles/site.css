@@ -36,13 +36,14 @@ kbd { display: inline-block; padding: 0 0.35em; background: var(--bg); box-shado
 .hero { position: relative; padding-block: var(--s6) calc(var(--s6) * 2); isolation: isolate; }
 .hero__flies { position: absolute; inset: 0; width: 100%; height: 100%; z-index: -1; pointer-events: none; opacity: 0.7; }
 [data-theme="light"] .hero__flies { display: none; } /* glow reads as grey smudges on the mint background */
-.hero__in { display: grid; gap: calc(var(--s6) + var(--s2)); align-items: center; }
+.hero__in { display: grid; grid-template-columns: minmax(0, 1fr); gap: calc(var(--s6) + var(--s2)); align-items: center; }
 @media (min-width: 60rem) { .hero__in { grid-template-columns: minmax(0, 5fr) minmax(0, 7fr); } .hero { padding-top: calc(var(--s6) * 2); } }
 .hero h1 { font-size: clamp(2.5rem, 1.6rem + 4.2vw, 4.75rem); font-weight: 700; letter-spacing: -0.03em; line-height: 1.02; margin-bottom: var(--s5); }
 .hero__lede { font-size: var(--step-1); color: var(--fg-muted); max-width: 34ch; }
 .hero__cta { display: flex; flex-wrap: wrap; gap: var(--s4); margin-block: var(--s5); }
 .hero__dl { font-size: var(--step-1); padding-inline: var(--s5); }
 .hero__cta .hs-btn { white-space: nowrap; }
+@media (max-width: 19.9rem) { .hero__cta .hs-btn { white-space: normal; } } /* a phone with very large browser text (rem follows it here) */
 .i { width: 1.2em; height: 1.2em; background: currentColor; }
 .i--download { -webkit-mask: url("./icons/download.svg") center / contain no-repeat; mask: url("./icons/download.svg") center / contain no-repeat; }
 .hero__note { font-size: var(--step--1); color: var(--fg-muted); margin: var(--s4) 0 0; }
