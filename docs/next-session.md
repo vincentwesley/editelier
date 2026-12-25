@@ -2,10 +2,10 @@
 
 ## Status
 - Status: Building
-- Updated: 2026-12-21
-- This session: added this Status block so the DevPulse hub can show the project's stage (docs only, in PR #13). Open PRs: #10 security fixes, #14 withGlobalTauri off (into #10's branch), #12 name check on new commits only, #11 X link @Vinnql_, #13 tracker rule.
-- Next step: look polish, then auto captions, once the open PRs are merged.
-- Waiting on Vin: merge #10, then #14 after checking on the PC that the video preview still sits in its box; then #12, #11 and #13. Store steps in `docs/NEEDS-VIN.md` (trademark checks, Partner Center account).
+- Updated: 2026-12-25
+- This session (24-25 Dec, builder; all in draft #18): track lock is saved with the project (file format 6), sliders edit while they move (one drag = one undo), speeds above 2x keep short sounds, a frame-exact test of a multi-track edit (A-CUT-08) and a sound-timing test (A-CUT-09), look polish (Sunlit Film's orange faces and red near-black, `docs/images/look-polish-before-after.png`), WebdriverIO 10.2 + tauri-service 2.0, `docs/RELEASE.md`, `docs/DEMO-VIDEO.md`, landing page checked. New Linux CI job `frames-sound-colour` runs the FFmpeg, colour, look and scope tests (Mesa's software Vulkan driver); locally on Linux: `apt install ffmpeg mesa-vulkan-drivers`, then `EDITELIER_FFMPEG_DIR=/usr/bin EDITELIER_ORACLE_FFMPEG=/usr/bin/ffmpeg cargo test -p editelier-core -p editelier-media -p editelier-render`. Also (25 Dec): the README opens with the live link, the stage and a picture. Dependabot now follows house's preset (monthly, one group, a week's wait after a release). The colour tests share one graphics device: one device per test crashed the Linux Vulkan loader on GitHub's runner (42 of 52 runs here in Ubuntu 26.04; 0 of 28 after).
+- Next step: after #18 is merged, on the PC: `cargo xtask accept A-COL-05 A-UI-01` (the look pass costs about 6 % more on the software driver, and its budget was near: 4.63 of 5 ms; the e2e suite moved to WebdriverIO 10 and only its calls were tried here, against the UI in Chrome). Then auto captions (M6).
+- Waiting on Vin: merge draft #18; on the PC, check the video preview still sits in its box now that #14 (withGlobalTauri off) is merged; store steps in `docs/NEEDS-VIN.md` (trademark checks, Partner Center account).
 
 ## Before anything
 1. Read `CLAUDE.md`, then this file, then `docs/HANDOVER.md`. Use `docs/DECISIONS.md` (D1–D22), `docs/PLAN.md`, `docs/ACCEPTANCE.md` as reference. Owner steps: `docs/NEEDS-VIN.md`.
@@ -44,16 +44,16 @@ Goal: anyone can easily make really good cinematic colour on video **and photos*
 ## Current (2026-12-01, v0.5.0)
 - **Released v0.5.0** (pre-release): M4 photos (import, crop/straighten, Save photo, carousel + panorama split) + M5 pro colour (Advanced panel: wheels, curves, hue curves; .cube input + creative LUTs; scopes overlay; `.editelier-look` save/load). Test round + whole-app security pass done: `docs/ACCEPTANCE.md` "Last run (M4+M5)", `docs/SECURITY-REVIEW-2026-12.md`.
 - **Owner rules:** goal = easy, simple editor with really good results, colour grading made easy, clean UI (CLAUDE.md Purpose). Safety is a hard rule (CLAUDE.md Safety). **Dev rounds compile only** (fmt, clippy, `npm run check`, naga shader test); one big test + security round per milestone (root CLAUDE.md §4).
-- **Look polish found in the test round:** Sunlit Film at 150 % on the low-light dinner close-up goes orange with heavy grain; Clean Pop / Teal & Ember show faint red chroma in near-black vignette (night-city frame).
+- **Look polish found in the test round:** done 2026-12-24. Skin is masked before the tone stage as well as after it, near black keeps the source's own colour, grain stops at the look's own amount above 100 %. Not re-judged on the Tears of Steel frames (their host is blocked from the cloud), only on the Netflix ones and the reference tests.
 - **Near budget:** A-COL-05 4.63/5 ms, A-PERF-01 29.5 fps, A-PERF-02 40–54 fps (was 59.7). Watch these when adding grade stages.
 - Not run: 10-min cargo-fuzz (needs nightly). Accepted security items listed in the review doc.
 - UI decisions to revisit with the owner: wheel puck full throw = 25 % of range; Advanced open state is session-only; curve points on the identity line still count as a curve.
 
 ## Next (in order)
-1. Look polish (above), then M6 auto captions (whisper.cpp, on-device).
+1. M6 auto captions (whisper.cpp, on-device).
 2. Colour follow-ups: Warm Close-up / Faded Memory / Natural sit close together on skin; A-COL-05 p95 near budget when the laptop is hot; HLG proxy SSIM headroom 0.0006.
-3. Dependabot PRs (windows-core 0.100 major fails CI: leave; wdio 10.2 + ui minor/patch: verify locally, merge).
-4. M3 leftovers: track lock isn't saved (no core field); sliders commit on release; A-CUT-08 has no full multi-track framemd5; A-CUT-09 per-onset ≤ 15 ms (atempo window).
+3. Dependabot: windows-core 0.100 (major) fails CI, leave it.
+4. A-CUT-09 at quarter speed lands sounds within 41 ms (goal 15): FFmpeg's `atempo` window; a smaller one spoils music.
 
 ## Known gaps
 - 10-bit (P010) frames still go through the CPU on the zero-copy path.

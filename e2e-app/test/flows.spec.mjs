@@ -43,7 +43,7 @@ describe("Editelier real app", () => {
     // Off-screen: never pops up on the owner's desktop.
     expect(await browser.execute(() => window.screenX)).toBeLessThan(-10_000);
     // rAF and painting still run off-screen (occlusion off): a frame callback must land.
-    expect(await browser.executeAsync((done) => requestAnimationFrame(() => done(document.visibilityState)))).toBe("visible");
+    expect(await browser.execute(() => new Promise((done) => requestAnimationFrame(() => done(document.visibilityState))))).toBe("visible");
     await bothThemes("welcome");
     await $("label.fmt*=YouTube video").click();
     await $("#new-project button[type=submit]").click();

@@ -254,12 +254,13 @@ impl Default for Film {
 
 impl Film {
     /// A look's film at `strength`: amounts scale from off; radius, size and matte are kept above 0.
+    /// Grain stops at the look's own amount: pushed past it, dim footage drowned in noise.
     fn at(&self, strength: f32) -> Film {
         let s = fit(strength, STRENGTH, 1.0);
         Film {
             halation: self.halation * s,
             bloom: self.bloom * s,
-            grain: self.grain * s,
+            grain: self.grain * s.min(1.0),
             vignette: self.vignette * s,
             ..if s > 0.0 { *self } else { Film::default() }
         }

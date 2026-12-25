@@ -58,7 +58,7 @@ Owner-approved 2026-11-25. Each entry: decision, why, research link. Research fi
 - **Research:** R05 §C3, R01 §7.
 
 ## D8 E2E testing
-- **Decision:** WebdriverIO + `@wdio/tauri-service` (auto-downloads the matching msedgedriver) + `@axe-core/webdriverio`. The app exposes a debug-only command returning preview frame hashes, because WebDriver sees only the DOM, not the wgpu viewer. WebView2 can't run headless, so E2E runs at milestones only; fast a11y checks run on the Vite-served UI.
+- **Decision:** WebdriverIO + `@wdio/tauri-service` (auto-downloads the matching msedgedriver) + `axe-core` run in the page (its WebdriverIO wrapper stops at version 9). The app exposes a debug-only command returning preview frame hashes, because WebDriver sees only the DOM, not the wgpu viewer. WebView2 can't run headless, so E2E runs at milestones only; fast a11y checks run on the Vite-served UI.
 - **Research:** R05 §B5–B6.
 
 ## D9 Packaging and distribution

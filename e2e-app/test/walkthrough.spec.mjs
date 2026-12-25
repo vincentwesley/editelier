@@ -67,7 +67,7 @@ function png(bmp, w, h) {
 
 async function shot(name) {
   // Two frames out so the last DOM change is painted before the capture.
-  await browser.executeAsync((done) => requestAnimationFrame(() => requestAnimationFrame(done)));
+  await browser.execute(() => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(() => done()))));
   const bmp = join(tmpdir(), `editelier-wt-${name}.bmp`);
   const s = await agent.call("screenshot", { path: bmp });
   writeFileSync(join(QA, `${name}.png`), png(readFileSync(bmp), s.width, s.height));
@@ -100,7 +100,7 @@ describe("Usability walkthroughs", () => {
   it("A: first-time user, buttons only: import, trim, split, delete, title, music, export", async () => {
     await until(() => shown("#welcome"), "welcome");
     // First paint of a fresh window: fonts loaded and two frames out before the capture.
-    await browser.executeAsync((done) => document.fonts.ready.then(() => requestAnimationFrame(() => requestAnimationFrame(done))));
+    await browser.execute(() => document.fonts.ready.then(() => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(() => done())))));
     await browser.pause(1000);
     await shot("a01-welcome");
     await fmt("YouTube video");

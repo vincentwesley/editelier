@@ -13,7 +13,8 @@ use std::sync::Arc;
 /// they read unchanged. The bump keeps older builds from opening (and silently dropping) it.
 /// 5 added grade wheels, curves and a creative LUT, and per-media input LUTs (D28); all absent =
 /// neutral, so v4 files read unchanged. Every load re-checks grades and framing (hostile files).
-pub const FORMAT_VERSION: u32 = 5;
+/// 6 added the track lock; older files have none, so every track in them opens unlocked.
+pub const FORMAT_VERSION: u32 = 6;
 
 #[derive(Serialize)]
 struct Out<'a> {
@@ -127,6 +128,7 @@ fn migrate(mut p: Project, legacy: Legacy) -> Project {
             name: name.into(),
             items: Arc::new(items),
             mix: Strip::default(),
+            locked: false,
         });
     }
     p

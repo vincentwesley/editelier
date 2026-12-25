@@ -31,7 +31,7 @@ Big test round on main + the 2026-12 security pass (branch `m5-test-round`), ref
 | A-MSIX-01 | pass | except "version bumped" (0.3.1) |
 | A-MSIX-02..04 | pass | dev cert trusted; packaged `--measure` ran every phase (its fps verdict is A-PERF's); removed, no leftovers |
 | A-LEGAL-01, 04, 05 | pass | 01 on the packaged layout; 04 release exe has no `editelier-automation` |
-| Look contact sheets | ok | real footage (`qa-output/looks`): skin natural at 100 %, no neon; Sunlit Film 150 % on the low-light dinner close-up goes orange with heavy grain; Clean Pop / Teal & Ember show faint red chroma in the near-black vignette of the night-city frame |
+| Look contact sheets | ok | real footage (`qa-output/looks`): skin natural at 100 %, no neon; fixed 2026-12-24 (`docs/images/look-polish-before-after.png`): Sunlit Film 150 % turned the lit side of the low-light dinner close-up orange with heavy grain; Clean Pop / Teal & Ember went faintly red near black. Reference tests `dim_skin_keeps_its_colour_at_150` (worst skin saturation x1.91 to x1.50 of the source) and `near_black_gains_no_red` (red ahead of the other channels by up to 13 code values, now 6; the source has 4) |
 
 Fixed in this round: `Curve::bake` sampled at `i × step` (last sample could miss 1.0) → exact `i / (n-1)`; stale tests (format v5, f16 tie case, 0.1 in f16, still duration on 29.97 fps, bench export path now that exports never overwrite); xtask packaging and A-LEGAL-04 honour `CARGO_TARGET_DIR`; A-MSIX-03 no longer fails on the bench's fps verdict. New: `e2e-app/test/advanced.spec.mjs` (wheel puck, curve point, every scope, `.editelier-look` save/load via a debug + agent-only dialog hook).
 
@@ -101,6 +101,23 @@ Method: per timeline frame, the debug command `render_frame_hash --stage decoded
 | A-CUT-07 | Seek accuracy: 20 random seeks per fixture (CFR, VFR, B-frames, edit list, HEVC 10-bit, HLG) | returned PTS = `ffprobe -show_frames` PTS for 100% of seeks |
 
 A-CUT-09 notes (keep-pitch, 2026-11-30): varispeed meets ≤ 1 ms on every pulse. Root cause of the old 8–30 ms early audio: in digital silence `atempo`'s cross-correlation is all zero, so its search takes the window edge and runs W/2 (1024 samples) ahead, W/(2·tempo) early in output. `ffmpeg::atempo` dithers at −140 dBFS, warms up on 0.25 s of silence and trims the fitted steady offset (`atempo_offset`). Measured on the 60 s pulse test: mean offset −0.3 ms at 1.5x, +0.07 ms at 0.75x (asserted ≤ 1 ms). Each onset keeps WSOLA's per-fragment jitter (about ±W/4, asserted ≤ 15 ms), inherent to `atempo`'s fixed 2048-sample window and well inside lip-sync tolerance (ITU-R BT.1359: early > 45 ms).
+
+A-CUT-09, every speed (2026-12-24, `editelier-media` `tests/speed_timing.rs`, FFmpeg 6.1.1 on Linux, 120 clicks a speed). Two fixes: one `atempo` stage above 2x jumps over parts of the sound (17 of 40 clicks were gone at 4x), so it is chained in steps of 2; and the offset fit was up to 5 ms out near and above 2x.
+
+| Speed | Worst click | Mean | Clicks kept |
+|---|---|---|---|
+| 1/4 | 40.3 ms | −0.2 ms | 120 of 120 |
+| 1/2 | 15.2 ms | +0.1 ms | 120 of 120 |
+| 3/4 | 10.9 ms | −0.4 ms | 120 of 120 |
+| 5/4 | 10.9 ms | −0.2 ms | 120 of 120 |
+| 3/2 | 10.4 ms | −0.8 ms | 120 of 120 |
+| 2 | 10.0 ms | +0.2 ms | 119 of 120 |
+| 5/2 | 13.0 ms | −0.4 ms | 120 of 120 |
+| 4 | 10.3 ms | 0.0 ms | 117 of 120 |
+
+Below half speed two stages follow each other and the second stretches the first one's jitter, so 1/4x stays near 40 ms, inside the lip-sync limit. Halving the window would bring it under 20 ms, but it ruins music (a chord goes from −12 dB of junk to −2 dB), so it stays as it is.
+
+A-CUT-08 frames (2026-12-24, `editelier-media` `tests/multitrack_frames.rs`): three main clips with a dissolve and a wipe, a clip tied to the third one, a clip at a fixed time and a title, 120 frames; then a ripple delete and an undo. Every decoded frame of every layer equals plain ffmpeg's own cut, byte for byte (stricter than framemd5). Both tests run in CI's Linux job.
 
 ## A-QUAL: output quality and conformance
 

@@ -304,6 +304,7 @@ fn undo_all_and_redo_all_are_byte_exact() {
                 gain_db: -6.5,
                 fade_in: frames(5),
                 fade_out: frames(5),
+                drag: None,
             },
         };
         let before = to_json(s.project());
@@ -379,6 +380,7 @@ fn layers_map_to_source_time() {
         gain_db: -3.0,
         fade_in: frames(10),
         fade_out: Tick::ZERO,
+        drag: None,
     })
     .unwrap();
     let p = s.project();
@@ -481,7 +483,8 @@ fn bad_input_is_refused() {
             id: m,
             gain_db: f32::NAN,
             fade_in: Tick::ZERO,
-            fade_out: Tick::ZERO
+            fade_out: Tick::ZERO,
+            drag: None,
         })
         .is_err()
     );
@@ -490,7 +493,8 @@ fn bad_input_is_refused() {
             id: m,
             gain_db: 0.0,
             fade_in: secs(2),
-            fade_out: Tick(1)
+            fade_out: Tick(1),
+            drag: None,
         })
         .is_err()
     );
@@ -538,10 +542,11 @@ fn commands_and_projects_round_trip_through_json() {
         gain_db: -12.3,
         fade_in: frames(4),
         fade_out: frames(6),
+        drag: None,
     })
     .unwrap();
     let json = to_json(s.project());
-    assert!(json.contains("\"version\": 5"));
+    assert!(json.contains("\"version\": 6"));
     let back = from_json(&json).unwrap();
     assert_eq!(back, **s.project());
     assert_eq!(to_json(&back), json);
@@ -550,11 +555,11 @@ fn commands_and_projects_round_trip_through_json() {
 #[test]
 fn project_load_rejects_future_and_broken_files() {
     let json = to_json(&Project::new(Settings::default()));
-    let future = json.replace("\"version\": 5", "\"version\": 6");
+    let future = json.replace("\"version\": 6", "\"version\": 7");
     assert_eq!(
         from_json(&future),
         Err(Error::UnsupportedVersion {
-            found: 6,
+            found: 7,
             supported: FORMAT_VERSION
         })
     );
@@ -562,10 +567,10 @@ fn project_load_rejects_future_and_broken_files() {
         from_json(&future)
             .unwrap_err()
             .to_string()
-            .contains("version 6")
+            .contains("version 7")
     );
     assert!(matches!(
-        from_json(&json.replace("\"version\": 5,", "")),
+        from_json(&json.replace("\"version\": 6,", "")),
         Err(Error::Json(_))
     ));
     assert!(matches!(from_json("not json"), Err(Error::Json(_))));
@@ -627,6 +632,7 @@ fn split_title_and_music_rename_and_canvas() {
         gain_db: -6.0,
         fade_in: frames(20),
         fade_out: frames(20),
+        drag: None,
     })
     .unwrap();
     s.execute(&Command::SplitMusic {
@@ -695,7 +701,7 @@ fn v1_projects_load_with_neutral_grades_and_resave_as_v3() {
     assert_eq!((r.look, r.film), (LookParams::default(), Film::default()));
     assert_eq!(p.resolved_grade(99, lib), None);
     let json = to_json(&p);
-    assert!(json.contains("\"version\": 5") && json.contains("\"skin_protect\": 0.7"));
+    assert!(json.contains("\"version\": 6") && json.contains("\"skin_protect\": 0.7"));
     assert_eq!(from_json(&json).unwrap(), p);
 }
 
@@ -803,7 +809,7 @@ fn v4_projects_load_with_neutral_wheels_curves_and_luts() {
     );
     assert_eq!(p.media[0].input_lut, None);
     let json = to_json(&p);
-    assert!(json.contains("\"version\": 5"));
+    assert!(json.contains("\"version\": 6"));
     assert!(!json.contains("wheels") && !json.contains("curves") && !json.contains("input_lut"));
     assert_eq!(from_json(&json).unwrap(), p);
 }
@@ -989,7 +995,7 @@ fn v3_projects_load_and_still_framing_is_undoable() {
         })
         .unwrap()
         .unwrap();
-    let v3 = to_json(s.project()).replace("\"version\": 5", "\"version\": 3");
+    let v3 = to_json(s.project()).replace("\"version\": 6", "\"version\": 3");
     assert!(!v3.contains("framing"));
     assert_eq!(from_json(&v3).unwrap(), **s.project());
 
@@ -1030,7 +1036,7 @@ fn v3_projects_load_and_still_framing_is_undoable() {
     let u = p.framing_at(main, frames(149)).unwrap().1;
     assert!((u - 1.0).abs() < 1e-6, "{u}");
     let json = to_json(p);
-    assert!(json.contains("\"version\": 5") && json.contains("\"aspect\": \"4:5\""));
+    assert!(json.contains("\"version\": 6") && json.contains("\"aspect\": \"4:5\""));
     assert_eq!(from_json(&json).unwrap(), **p);
 
     // One drag = one undo step; undo back to the whole picture (and nothing saved).

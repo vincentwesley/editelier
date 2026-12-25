@@ -503,8 +503,10 @@ fn cct_to_lin(y: vec4<f32>) -> vec4<f32> {
 // near black or far above white (scene-linear L). Above L 1.2 (bright SDR highlights, sunlit HDR
 // skin) chroma is read relative to L: Oklab chroma grows with intensity, and the absolute gate
 // left lit faces unprotected.
-fn skin_mask(l: f32, c: f32, h: f32) -> f32 {
-    let dh = abs((h + 485.0) % 360.0 - 180.0);
+fn skin_mask(l: f32, ab: vec2<f32>) -> f32 {
+    let c = length(ab);
+    // Angle to hue 55 deg: (cos, sin) = (0.57357644, 0.81915204).
+    let dh = degrees(acos(clamp(dot(ab, vec2<f32>(0.57357644, 0.81915204)) / max(c, 1e-6), -1.0, 1.0)));
     let wh = 1.0 - smoothstep(15.0, 35.0, dh);
     let cn = c * 1.2 / max(l, 1.2);
     let wc = smoothstep(0.01, 0.03, cn) * (1.0 - smoothstep(0.13, 0.18, cn));
@@ -559,19 +561,23 @@ fn tone(x: vec4<f32>) -> vec4<f32> {
 }
 
 // Half per channel (film-like, contrast adds saturation), half on luminance (ratio and hue
-// preserving), so a contrasty look doesn't also push skin and reds far past its own sat.
+// preserving), so a contrasty look doesn't also push skin and reds far past its own sat. Near
+// black the result keeps its luminance but takes the source's own colour: there contrast drops the
+// weaker channels to 0 before the strongest, and a dark grey with a trace of red came out red.
 fn toned(lin_in: vec3<f32>) -> vec3<f32> {
     let y_in = max(luma709(lin_in), 1e-6);
     let t = tone(vec4<f32>(lin_in, y_in));
-    return mix(t.rgb, lin_in * (t.w / y_in), 0.5);
+    let m = mix(t.rgb, lin_in * (t.w / y_in), 0.5);
+    if (t.w >= y_in) {
+        return m;
+    }
+    return mix(lin_in * (luma709(m) / y_in), m, smoothstep(0.005, 0.03, y_in));
 }
 
-// The skin-protect mask of a linear colour (what look() attenuates).
+// The skin-protect mask of a linear colour.
 fn skin_of(lin: vec3<f32>) -> f32 {
     let lab = to_oklab(lin);
-    var h = degrees(atan2(lab.z, lab.y));
-    h = select(h, h + 360.0, h < 0.0);
-    return skin_mask(lab.x, length(lab.yz), h);
+    return skin_mask(lab.x, lab.yz);
 }
 
 // ACEScct of scene black (linear 0) and the span up to the DRT's scene white (W = 8): the CDL
@@ -606,7 +612,12 @@ fn look(lin_in: vec3<f32>) -> vec3<f32> {
     var c = length(lab.yz);
     var h = degrees(atan2(lab.z, lab.y));
     h = select(h, h + 360.0, h < 0.0);
-    let skin = skin_mask(l, c, h);
+    // Skin before the tone stage stays skin: contrast adds chroma, and a strong look pushed the lit
+    // side of a face out of the mask and coloured it in full.
+    var skin = skin_mask(l, lab.yz);
+    if (gu.tone.x > 1.0) {
+        skin = max(skin, skin_of(lin_in));
+    }
     let keep = 1.0 - skin * gu.col.z;
     // Hue vs hue shift / sat / lum, and lum-vs-sat folded into the sat multiplier.
     var band = vec3<f32>(0.0, 1.0, 0.0);
@@ -758,11 +769,11 @@ fn grade_px(src: vec4<f32>, glow: vec4<f32>, uv: vec2<f32>, pos: vec2<f32>) -> v
     }
     if ((f & F_SKIN_VIEW) != 0u && gu.col.z > 0.0) {
         // "Show protected area" (preview only): lavender zebra over the masked pixels.
-        var t = look_in;
+        // As look() masks it: after the tone stage, and before it when contrast is raised.
+        var m = skin_of(look_in);
         if ((f & F_LOOK) != 0u) {
-            t = toned(look_in);
+            m = max(select(0.0, m, gu.tone.x > 1.0), skin_of(toned(look_in)));
         }
-        let m = skin_of(t);
         let stripe = select(0.0, 1.0, ((u32(pos.x + pos.y) / 4u) & 1u) == 0u);
         out = mix(out, vec3<f32>(0.37, 0.28, 0.73), m * (0.35 + 0.4 * stripe));
     }

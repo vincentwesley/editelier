@@ -256,6 +256,8 @@ export interface Track {
   kind: "video" | "audio";
   name: string;
   mix: Strip;
+  /** Saved with the project; the editor keeps hands off a locked track (absent in old snapshots). */
+  locked?: boolean;
   items: Item[];
 }
 
@@ -418,7 +420,7 @@ export interface CommandMap {
   "title.add": { start: Ticks; duration: Ticks; text: string };
   "title.update": { id: string; start?: Ticks; text?: string; style?: Partial<TitleStyle> };
   "music.add": { media_id: string; start: Ticks };
-  "music.update": { id: string; start?: Ticks; gain_db?: number; fade_in?: Ticks; fade_out?: Ticks };
+  "music.update": { id: string; start?: Ticks; gain_db?: number; fade_in?: Ticks; fade_out?: Ticks; drag?: number };
   /** Set `parts` (default all) of `grade` on main-track clips. Same `drag` number = one undo step (strength drags). */
   "grade.set": { clip_ids: string[]; grade: Grade; parts?: GradeParts; drag?: number };
   "grade.set_project": { grade: Grade | null; drag?: number };
@@ -433,6 +435,7 @@ export interface CommandMap {
   "track.add": { kind: "video" | "audio"; index?: number; name?: string };
   "track.remove": { track_id: string };
   "track.move": { track_id: string; index: number };
+  "track.set_lock": { track_id: string; locked: boolean };
   /** Whole media on a free track at `start`; connected to the main clip under `start` unless `anchor` is false. */
   "item.add": { track_id: string; media_id: string; start: Ticks; anchor?: boolean };
   /** Move to `start` (connected items stay connected), optionally onto another track of the same kind. */

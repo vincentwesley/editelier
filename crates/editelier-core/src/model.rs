@@ -374,6 +374,10 @@ pub struct Track {
     pub items: Arc<Vec<Item>>,
     #[serde(default)]
     pub mix: Strip,
+    /// Locked in the editor (format v6): its items can be selected but not moved, trimmed, split,
+    /// deleted or dropped on. A guard for hands, so the editor enforces it, not the commands.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub locked: bool,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]

@@ -32,7 +32,8 @@ a missing field is identity, so files list only what the look changes.
 | `film.matte` | bar aspect ratio, 1..3 | none |
 
 Strength (0–150 %) lerps every value from identity and clamps to these ranges; hues, `mix` and
-`matte` are kept as-is for any strength above 0. Film amounts scale with strength too.
+`matte` are kept as-is for any strength above 0. Film amounts scale with strength too, except that
+grain stays at the look's own amount above 100 %.
 
 ## Approximations (R06 values the D24 model has no field for)
 
