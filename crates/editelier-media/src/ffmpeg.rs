@@ -10,6 +10,7 @@ use crate::{
     PixelFormat, ProbeInfo, Rational, Result, VideoStream, detect_vfr,
 };
 use serde_json::Value;
+use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
@@ -357,16 +358,22 @@ pub fn frame_at(
 ) -> Result<Frame> {
     check_royalty_free(&v.codec)?;
     let pts = index.pts[index.frame_at(pts)];
-    let first = index.pts[0];
-    // Seek a hair before the frame; ffmpeg's accurate seek drops everything earlier.
-    let secs = index.time_base.as_f64() * (pts - first) as f64 - 0.0005;
-    let ss = format!("{:.6}", secs.max(0.0));
+    // Seek a hair before the frame, on the file's own clock (`-seek_timestamp`): without it
+    // FFmpeg counts from the start of the file, and in a recording whose sound starts before the
+    // picture that is an earlier frame. Its accurate seek drops everything before the target.
+    let ss = format!("{:.6}", index.time_base.as_f64() * pts as f64 - 0.0005);
+    let seek: &[&OsStr] = if pts == index.pts[0] {
+        &[]
+    } else {
+        os_args!["-seek_timestamp", "1", "-ss", &ss]
+    };
     let map = format!("0:{}", v.index);
     let out = run(
         &tools.ffmpeg,
         &[
-            &os_args!["-v", "error", "-noautorotate", "-ss", &ss, "-i"][..],
-            &[path.as_os_str()],
+            &os_args!["-v", "error", "-noautorotate"][..],
+            seek,
+            &[OsStr::new("-i"), path.as_os_str()],
             os_args![
                 "-map",
                 &map,

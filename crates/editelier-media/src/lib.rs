@@ -456,6 +456,50 @@ pub(crate) fn f32_le(bytes: &[u8]) -> Vec<f32> {
         .collect()
 }
 
+/// How loud each channel of a surround track goes to the left and right of the stereo the app
+/// mixes: `(left, right)` per channel, in the order Windows and FFmpeg both hand them over (front
+/// left, front right, centre, bass, back, sides). The centre is where speech sits on surround
+/// recordings, so it goes to both sides. ITU-R BS.775 proportions, 3 dB down so that front and
+/// centre together don't clip; the bass channel is left out, as usual.
+pub fn stereo_gains(channels: u32, layout: Option<&str>) -> Vec<(f32, f32)> {
+    const FRONT: f32 = std::f32::consts::FRAC_1_SQRT_2;
+    const L: (f32, f32) = (FRONT, 0.0);
+    const R: (f32, f32) = (0.0, FRONT);
+    const C: (f32, f32) = (0.5, 0.5);
+    const BL: (f32, f32) = (0.5, 0.0);
+    const BR: (f32, f32) = (0.0, 0.5);
+    const BC: (f32, f32) = (0.35, 0.35);
+    const LFE: (f32, f32) = (0.0, 0.0);
+    match (channels, layout) {
+        (0 | 1, _) => vec![(1.0, 1.0)],
+        (2, _) => vec![(1.0, 0.0), (0.0, 1.0)],
+        (3, Some("2.1")) => vec![L, R, LFE],
+        (3, _) => vec![L, R, C],
+        (4, Some("4.0")) => vec![L, R, C, BC],
+        (4, Some("3.1")) => vec![L, R, C, LFE],
+        (4, _) => vec![L, R, BL, BR],
+        (5, Some("4.1")) => vec![L, R, C, LFE, BC],
+        (5, _) => vec![L, R, C, BL, BR],
+        (6, _) => vec![L, R, C, LFE, BL, BR],
+        (7, _) => vec![L, R, C, LFE, BC, BL, BR],
+        (8, _) => vec![L, R, C, LFE, BL, BR, BL, BR],
+        // Unknown arrangements: the first two channels as they are.
+        (n, _) => {
+            let mut v = vec![LFE; n as usize];
+            (v[0], v[1]) = ((1.0, 0.0), (0.0, 1.0));
+            v
+        }
+    }
+}
+
+/// One frame of interleaved audio as (left, right), with [`stereo_gains`].
+pub fn to_stereo(frame: &[f32], gains: &[(f32, f32)]) -> (f32, f32) {
+    frame
+        .iter()
+        .zip(gains)
+        .fold((0.0, 0.0), |(l, r), (s, g)| (l + s * g.0, r + s * g.1))
+}
+
 /// Output sample rate for all decoded audio.
 pub const SAMPLE_RATE: u32 = 48_000;
 
