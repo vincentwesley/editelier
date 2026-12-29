@@ -162,9 +162,11 @@ unsafe fn icc_profile(
     const MAX_CONTEXTS: u32 = 8;
     const MAX_PROFILE: u32 = 16 << 20;
     unsafe {
-        // A decoder that can't count them still gets one asked for.
+        // Counted first, with the null pointer Windows documents for it (an empty Rust slice has a
+        // pointer that isn't null). A decoder that can't count them still gets one asked for.
         let mut n = 0;
-        if frame.GetColorContexts(&mut [], &mut n).is_err() {
+        let count = Interface::vtable(frame).GetColorContexts;
+        if count(frame.as_raw(), 0, std::ptr::null_mut(), &mut n).is_err() {
             n = 1;
         }
         let mut all = (0..n.min(MAX_CONTEXTS))
@@ -176,7 +178,10 @@ unsafe fn icc_profile(
                 return None;
             }
             let mut len = 0;
-            c.GetProfileBytes(&mut [], &mut len).ok()?;
+            let size = Interface::vtable(&c).GetProfileBytes;
+            size(c.as_raw(), 0, std::ptr::null_mut(), &mut len)
+                .ok()
+                .ok()?;
             if len == 0 || len > MAX_PROFILE {
                 return None;
             }
@@ -348,19 +353,31 @@ mod tests {
         let first = |icc: Option<moxcms::ColorProfile>| {
             // TIFF: the kind whose profiles Wine reads as they are (see docs/next-session.md).
             let f = dir.join("a.tif");
-            let img = image::RgbImage::from_fn(40, 20, |x, _| image::Rgb([(x * 6) as u8, 128, 30]));
+            let img = image::RgbImage::from_fn(400, 50, |x, _| {
+                image::Rgb([(x * 6).min(234) as u8, 128, 30])
+            });
             let mut out = Vec::new();
             let mut e = image::codecs::tiff::TiffEncoder::new(std::io::Cursor::new(&mut out));
             if let Some(p) = icc {
                 e.set_icc_profile(p.encode().unwrap()).unwrap();
             }
-            e.write_image(img.as_raw(), 40, 20, image::ExtendedColorType::Rgb8)
+            e.write_image(img.as_raw(), 400, 50, image::ExtendedColorType::Rgb8)
                 .unwrap();
+            // The encoder calls the profile's bytes BYTE (1); the standard, and Windows, want UNDEFINED (7).
+            if let Some(i) = out.windows(4).position(|w| w == [0x73, 0x87, 1, 0]) {
+                out[i + 2] = 7;
+            }
             std::fs::write(&f, out).unwrap();
-            let crate::FrameData::Cpu { bytes, .. } = decode_image(&f, 8192).unwrap().data else {
-                panic!()
+            let px = |f: crate::Frame| {
+                let crate::FrameData::Cpu { bytes, .. } = f.data else {
+                    panic!()
+                };
+                <[u8; 4]>::try_from(&bytes[39 * 4..40 * 4]).unwrap()
             };
-            <[u8; 4]>::try_from(&bytes[39 * 4..40 * 4]).unwrap()
+            let windows = px(decode_image(&f, 8192).unwrap());
+            // The Rust decoder reads the same file: both must agree.
+            assert_eq!(windows, px(crate::still::decode(&f, 8192).unwrap().frame));
+            windows
         };
         let plain = first(None);
         assert_eq!(plain, [234, 128, 30, 255]);
