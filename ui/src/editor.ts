@@ -48,6 +48,10 @@ async function importPaths(paths: string[]): Promise<MediaRef[]> {
     applySnap(snap);
     const added = snap.project.media.filter((m) => !before.has(m.id));
     announce(`Imported ${added.length} ${added.length === 1 ? "file" : "files"}`);
+    if (snap.failed.length) {
+      const [first, ...more] = snap.failed;
+      toast(`${first}${more.length ? ` ${more.length} more ${more.length === 1 ? "file" : "files"} couldn't be opened either.` : ""}`, { kind: "warn", ms: 0 });
+    }
     return added;
   } catch (e) {
     showError(e, () => void importPaths(paths));
@@ -628,7 +632,12 @@ export function enterEditor(snap: Snapshot): void {
     zoomFit();
     document.dispatchEvent(new Event("editelier:layout"));
   });
-  $("#save-state").textContent = snap.project.path ? "Saved" : "Autosave on";
+  showSaved(snap);
+}
+
+/** What the top bar says about the project file. An autosave is only a safety net, so it never reads as "Saved". */
+function showSaved(s: Snapshot): void {
+  $("#save-state").textContent = !s.saved ? "Not saved yet" : s.project.path ? "Saved" : "Autosave on";
 }
 
 let lastProject: Project | null = null;
@@ -706,7 +715,8 @@ export function initEditor(): void {
     } else update({ playhead: ticks });
   });
   void api.listen("autosaved", ({ at }) => {
-    $("#save-state").textContent = `Saved ${new Date(at).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}`;
+    if (state.snap?.saved) return;
+    $("#save-state").textContent = `Not saved yet, autosaved ${new Date(at).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}`;
   });
 
   onSettled(() => project() && renderInspector(project()!));
@@ -736,7 +746,7 @@ export function initEditor(): void {
       $("#duration").textContent = tc(timelineEnd(p.timeline));
       $("#preview").dataset.aspect = p.canvas.aspect;
       $("#preview").setAttribute("aria-label", `Preview, ${p.canvas.width} by ${p.canvas.height}`);
-      if (lastProject && lastProject.id === p.id && s.snap!.undo_label) $("#save-state").textContent = "Saving…";
+      showSaved(s.snap!);
     }
     if (p !== lastProject || s.selectedMedia !== lastMedia) renderBin(p);
     // Keyframe toggles follow the playhead when it stops (not every frame while playing).

@@ -200,10 +200,14 @@ export function createMock({ tick = 120 }: MockOptions = {}): Backend {
     const refs = [...p.media.map((m) => m.input_lut), ...grades.map((g) => g?.lut?.file)].filter((r): r is LutRef => !!r);
     return [...new Set(refs.filter((r) => !luts.some((l) => l.hash === r.hash)).map((r) => r.name))].sort();
   };
+  /** What a project file would hold (proxies and thumbnails come and go by themselves). */
+  const content = () => JSON.stringify({ ...need(), media: need().media.map((m) => m.path) });
+  /** `content()` of the project file, or of a new project before its first edit. */
+  let onDisk = "";
   const snap = (): Snapshot => {
     const p = structuredClone(need());
     p.missing_luts = missingLuts(p);
-    return { project: p, undo_label: undoStack.at(-1)?.label ?? null, redo_label: redoStack.at(-1)?.label ?? null };
+    return { saved: content() === onDisk, project: p, undo_label: undoStack.at(-1)?.label ?? null, redo_label: redoStack.at(-1)?.label ?? null };
   };
   const media = (p: Project, mid: string) => p.media.find((m) => m.id === mid) ?? fail("not_found", "That media is no longer in the project.");
 
@@ -356,16 +360,18 @@ export function createMock({ tick = 120 }: MockOptions = {}): Backend {
         const i = mainIndexAt(tl.main, starts, t);
         const c = tl.main[i];
         if (!c || t === starts[i]) return fail("invalid", "Move the playhead inside a clip to trim it.");
-        if (edge === "start") c.source_in += t - starts[i]!;
-        else c.source_out = c.source_in + (t - starts[i]!);
+        const d = Math.floor(((t - starts[i]!) * c.speed.num) / c.speed.den);
+        if (edge === "start") c.source_in += d;
+        else c.source_out = c.source_in + d;
         return edge === "start" ? "Trim start" : "Trim end";
       }
       case "clip.trim": {
         const { clip_id, edge, delta } = a as CommandMap["clip.trim"];
-        const d = quantize(delta, fr);
+        let d = quantize(delta, fr);
         const music = kindOf(clip_id, "audio");
         const c = tl.main.find((x) => x.id === clip_id) ?? music;
         if (c) {
+          if (!music) d = Math.floor((d * c.speed.num) / c.speed.den);
           const dur = media(p, c.media_id!).probe.duration;
           if (edge === "in") {
             // Music keeps its place on the timeline, so its start moves with the in point (never before zero).
@@ -725,6 +731,12 @@ export function createMock({ tick = 120 }: MockOptions = {}): Backend {
     }, tick);
   }
 
+  // The window's X, for tests: the shell asks only when there is something to lose.
+  globalThis.addEventListener?.("editelier:mock-close", () => {
+    const ask = { unsaved: !!project && content() !== onDisk, exporting: jobs.size > 0 };
+    if (ask.unsaved || ask.exporting) emit("close-requested", ask);
+  });
+
   const handlers: Record<string, (a: Record<string, unknown>) => unknown> = {
     project_new(a) {
       const asp = (a.aspect as AspectId) in ASPECTS ? (a.aspect as AspectId) : "16:9";
@@ -741,6 +753,7 @@ export function createMock({ tick = 120 }: MockOptions = {}): Backend {
       };
       undoStack = [];
       redoStack = [];
+      onDisk = content();
       return snap();
     },
     project_open(a) {
@@ -748,24 +761,40 @@ export function createMock({ tick = 120 }: MockOptions = {}): Backend {
       project = structuredClone(p);
       undoStack = [];
       redoStack = [];
+      onDisk = content();
       return snap();
     },
     project_save(a) {
       const p = need();
       p.path = (a.path as string | null) ?? p.path ?? `${p.name}.editelier`;
       saved.set(p.path, structuredClone(p));
+      onDisk = content();
       const i = recent.findIndex((r) => r.path === p.path);
       if (i >= 0) recent.splice(i, 1);
       recent.unshift({ name: p.name, path: p.path, modified: new Date().toISOString() });
       return snap();
     },
+    close_answer(a) {
+      if (a.answer === "save") handlers.project_save!({});
+      document.documentElement.dataset.closed = String(a.answer); // no window to close in a browser
+      return null;
+    },
     recent_projects: () => structuredClone(recent),
-    project_recover: () => null,
+    // Tests put a slow recovery here: `mockRecover = <milliseconds>`.
+    async project_recover() {
+      const ms = (globalThis as { mockRecover?: number }).mockRecover;
+      if (!ms) return null;
+      await new Promise((r) => setTimeout(r, ms));
+      return { snapshot: handlers.project_new!({ name: "Recovered trip" }), at: new Date().toISOString() };
+    },
     run_command: (a) => runCommand(a.name as CommandName, (a.args ?? {}) as Record<string, unknown>),
     import_media(a) {
       const p = need();
-      const paths = (a.paths as string[]).filter((x) => typeof x === "string" && x.length > 0);
-      if (!paths.length) fail("invalid", "Nothing to import.");
+      const all = (a.paths as string[]).filter((x) => typeof x === "string" && x.length > 0);
+      if (!all.length) fail("invalid", "Nothing to import.");
+      const paths = all.filter((x) => !/[.]txt$/i.test(x));
+      const failed = all.filter((x) => !paths.includes(x)).map((x) => `${x}: Editelier can't open this kind of file.`);
+      if (!paths.length) fail("unsupported_codec", failed[0]!);
       paths.forEach((path, i) => {
         const m = fakeMedia(path, nextId++);
         p.media.push(m);
@@ -775,9 +804,10 @@ export function createMock({ tick = 120 }: MockOptions = {}): Backend {
           startProxy(m);
         }
       });
-      return snap();
+      return { ...snap(), failed };
     },
-    dialog_open_media: () => [...SAMPLE_MEDIA],
+    // Tests put their own picks here: `mockPicks = [paths]`.
+    dialog_open_media: () => [...((globalThis as { mockPicks?: string[] }).mockPicks ?? SAMPLE_MEDIA)],
     dialog_open_project: () => recent[0]?.path ?? null,
     dialog_open_lut: () => "C:\\LUTs\\Teal Log to 709.cube",
     lut_import(a) {

@@ -218,3 +218,83 @@ for (const theme of ["dark", "light"] as const) {
     expect(await serious()).toEqual([]);
   });
 }
+
+const pressX = (page: Page) => page.evaluate(() => dispatchEvent(new Event("editelier:mock-close")));
+
+test("the top bar tells an autosave from a saved project", async ({ page }) => {
+  await start(page);
+  const says = page.locator("#save-state");
+  await expect(says).toHaveText("Autosave on");
+  await importAndAppend(page);
+  await expect(says).toHaveText(/^Not saved yet, autosaved \d/);
+  await page.keyboard.press("Control+s");
+  await expect(says).toHaveText("Saved"); // it used to stay on "Saving…"
+  await page.keyboard.press("Control+z");
+  await expect(says).toHaveText(/^Not saved yet/);
+  await page.keyboard.press("Control+Shift+z");
+  await expect(says).toHaveText("Saved");
+});
+
+test("closing the window with unsaved changes asks first", async ({ page }) => {
+  await start(page);
+  const ask = page.getByRole("dialog", { name: "Save your changes?" });
+  const closed = page.locator("html");
+  await pressX(page); // an untouched project: nothing to ask
+  await expect(ask).toBeHidden();
+  await importAndAppend(page);
+
+  await pressX(page);
+  await expect(ask).toContainText(`"Untitled project" has changes that aren't in its project file yet.`);
+  await expect(ask.getByRole("button", { name: "Save and close" })).toBeFocused();
+  expect((await new AxeBuilder({ page }).include("#close-dialog").analyze()).violations).toEqual([]);
+  // Esc, the X of the dialog and Keep editing all stay in the project.
+  await page.keyboard.press("Escape");
+  await expect(ask).toBeHidden();
+  await expect(closed).toHaveAttribute("data-closed", "cancel");
+  await expect(clips(page)).toHaveCount(1);
+
+  await pressX(page);
+  await ask.getByRole("button", { name: "Don't save" }).click();
+  await expect(closed).toHaveAttribute("data-closed", "discard");
+  await pressX(page);
+  await ask.getByRole("button", { name: "Save and close" }).click();
+  await expect(closed).toHaveAttribute("data-closed", "save");
+  await pressX(page); // saved: closes without a question
+  await expect(ask).toBeHidden();
+});
+
+test("closing the window during an export says it would stop", async ({ page }) => {
+  await start(page);
+  await importAndAppend(page);
+  await page.keyboard.press("Control+s");
+  await expect(page.locator("#save-state")).toHaveText("Saved");
+  await page.locator("[data-action=export]").first().click();
+  await page.locator("#export-go").click();
+  await pressX(page);
+  const ask = page.getByRole("dialog", { name: "Stop the export?" });
+  await expect(ask).toContainText("An export is still running and will stop.");
+  await expect(ask.getByRole("button", { name: "Save and close" })).toBeHidden();
+  await expect(ask.getByRole("button", { name: "Keep editing" }).last()).toBeFocused();
+  await ask.getByRole("button", { name: "Stop and close" }).click();
+  await expect(page.locator("html")).toHaveAttribute("data-closed", "discard");
+});
+
+test("files that can't be opened are named, and the others still come in", async ({ page }) => {
+  await page.addInitScript(() => ((globalThis as { mockPicks?: string[] }).mockPicks = ["C:\\Trip\\notes.txt", "C:\\Trip\\beach.mp4", "C:\\Trip\\list.txt"]));
+  await page.goto("/");
+  await page.getByRole("button", { name: "Start editing" }).click();
+  await page.getByRole("button", { name: "Import", exact: true }).first().click();
+  await expect(page.locator(".toast")).toContainText("notes.txt: Editelier can't open this kind of file. 1 more file couldn't be opened either.");
+  await expect(page.getByText("beach.mp4").first()).toBeVisible();
+});
+
+test("a project recovered after a crash is never replaced by a quick click on Start", async ({ page }) => {
+  await page.addInitScript(() => ((globalThis as { mockRecover?: number }).mockRecover = 1200));
+  await page.goto("/");
+  await page.getByRole("button", { name: "Start editing" }).click(); // while the recovery still loads
+  const name = page.getByRole("textbox", { name: "Project name" });
+  await expect(name).toHaveValue("Recovered trip");
+  await page.waitForTimeout(300);
+  await expect(name).toHaveValue("Recovered trip");
+  await expect(page.locator(".toast--recovered")).toBeVisible();
+});

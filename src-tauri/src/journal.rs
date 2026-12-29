@@ -60,7 +60,9 @@ pub fn dir_for(data: &Path, path: Option<&Path>) -> PathBuf {
 
 pub struct Journal {
     dir: PathBuf,
-    file: File,
+    /// Open for appends; `None` only when a checkpoint failed and the old file couldn't be
+    /// opened again (the next checkpoint tries afresh).
+    file: Option<File>,
     unsynced: bool,
     /// Undo/redo depth at the checkpoint: history below it isn't in this journal.
     base: (usize, usize),
@@ -71,7 +73,7 @@ impl Journal {
     pub fn start(dir: PathBuf, s: &Session, path: Option<&Path>, dirty: bool) -> io::Result<Self> {
         std::fs::create_dir_all(&dir)?;
         std::fs::write(dir.join(LOCK), std::process::id().to_string())?;
-        let file = checkpoint_file(&dir, s, path, dirty)?;
+        let file = Some(checkpoint_file(&dir, s, path, dirty)?);
         Ok(Journal {
             dir,
             file,
@@ -87,7 +89,15 @@ impl Journal {
 
     /// Compaction: replace the journal by one checkpoint of `s`.
     pub fn checkpoint(&mut self, s: &Session, path: Option<&Path>, dirty: bool) -> io::Result<()> {
-        self.file = checkpoint_file(&self.dir, s, path, dirty)?;
+        // Closed first: not every Windows file system replaces a file that is open.
+        self.file = None;
+        self.file = match checkpoint_file(&self.dir, s, path, dirty) {
+            Ok(f) => Some(f),
+            Err(e) => {
+                self.file = append(&self.dir.join(JOURNAL)).ok();
+                return Err(e);
+            }
+        };
         self.unsynced = false;
         self.base = s.depth();
         Ok(())
@@ -113,15 +123,20 @@ impl Journal {
         if older {
             return self.checkpoint(s, path, true);
         }
-        self.file.write_all(op.line().as_bytes())?;
+        let Some(f) = &mut self.file else {
+            return self.checkpoint(s, path, true);
+        };
+        f.write_all(op.line().as_bytes())?;
         self.unsynced = true;
         Ok(())
     }
 
     /// Flush to disk if anything was appended since the last sync.
     pub fn sync(&mut self) -> io::Result<()> {
-        if std::mem::take(&mut self.unsynced) {
-            self.file.sync_data()?;
+        if std::mem::take(&mut self.unsynced)
+            && let Some(f) = &self.file
+        {
+            f.sync_data()?;
         }
         Ok(())
     }
@@ -148,6 +163,10 @@ fn checkpoint_file(dir: &Path, s: &Session, path: Option<&Path>, dirty: bool) ->
     f.sync_all()?;
     drop(f);
     std::fs::rename(&tmp, &file)?;
+    append(&file)
+}
+
+fn append(file: &Path) -> io::Result<File> {
     OpenOptions::new().append(true).open(file)
 }
 
@@ -176,6 +195,45 @@ fn alive(pid: u32) -> bool {
         let _ = CloseHandle(h);
         ok && code == STILL_ACTIVE.0 as u32
     }
+}
+
+/// A program with the same file name as this one runs as `pid`. Windows reuses numbers: after a
+/// power cut another program often has the crashed app's, and its edits would never be offered.
+fn ours(pid: u32) -> bool {
+    use windows::Win32::Foundation::CloseHandle;
+    use windows::Win32::System::Threading::{
+        OpenProcess, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION,
+        QueryFullProcessImageNameW,
+    };
+    if !alive(pid) {
+        return false;
+    }
+    let mut buf = [0u16; 1024];
+    let mut len = buf.len() as u32;
+    // SAFETY: plain query handle, closed below; `len` is the buffer's size.
+    let read = unsafe {
+        let Ok(h) = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) else {
+            return false;
+        };
+        let r = QueryFullProcessImageNameW(
+            h,
+            PROCESS_NAME_WIN32,
+            windows::core::PWSTR(buf.as_mut_ptr()),
+            &mut len,
+        );
+        let _ = CloseHandle(h);
+        r.is_ok()
+    };
+    // Can't tell: treat it as ours, so a running app's journal is never taken.
+    if !read {
+        return true;
+    }
+    let path = String::from_utf16_lossy(&buf[..len as usize]);
+    let name = |p: &Path| {
+        p.file_name()
+            .map(|n| n.to_string_lossy().to_ascii_lowercase())
+    };
+    std::env::current_exe().map_or(true, |me| name(&me) == name(Path::new(&path)))
 }
 
 /// Not a link, junction or other reparse point (a folder or file in its own right).
@@ -223,7 +281,7 @@ fn crashed(data: &Path, dir: &Path) -> bool {
         && std::fs::read_to_string(&lock)
             .ok()
             .and_then(|p| p.trim().parse().ok())
-            .is_some_and(|pid| !alive(pid))
+            .is_some_and(|pid| !ours(pid))
 }
 
 /// The newest sidecar whose owner is gone (an unclean shutdown), if any.
@@ -430,6 +488,26 @@ pub(crate) mod tests {
         assert_eq!(find_crashed(&data), Some(real.clone()));
         discard(&data, &real);
         assert!(!real.exists());
+    }
+
+    /// After a restart another program can have the crashed app's process number.
+    #[test]
+    fn a_reused_process_number_does_not_hide_a_crash() {
+        let data = tmp("reused");
+        let dir = data.join("autosave").join("1a-2b");
+        bait(&dir);
+        let mut other = std::process::Command::new("cmd")
+            .args(["/K", "echo off"])
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::null())
+            .spawn()
+            .unwrap();
+        std::fs::write(dir.join(LOCK), other.id().to_string()).unwrap();
+        assert!(alive(other.id()) && !ours(other.id()));
+        assert!(ours(std::process::id()));
+        assert_eq!(find_crashed(&data), Some(dir));
+        let _ = other.kill();
+        let _ = other.wait();
     }
 
     #[test]

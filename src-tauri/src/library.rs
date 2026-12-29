@@ -20,7 +20,7 @@ use windows::Win32::Graphics::Direct3D11::ID3D11Device;
 pub const MEDIA_EXTS: &[&str] = &[
     "mp4", "m4v", "mov", "mkv", "webm", "avi", "mts", "m2ts", "wmv", // video
     "mp3", "wav", "m4a", "aac", "flac", "ogg", "opus", "wma", // audio
-    "jpg", "jpeg", "png", "heic", "heif", "avif", "bmp", "tif", "tiff", "gif",
+    "jpg", "jpeg", "jfif", "png", "heic", "heif", "avif", "bmp", "tif", "tiff", "gif",
     "webp", // stills
 ];
 

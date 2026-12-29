@@ -342,6 +342,8 @@ export interface Project {
 }
 
 export interface Snapshot {
+  /** The project file on disk has every edit (an autosave only guards against a crash). */
+  saved: boolean;
   project: Project;
   undo_label: string | null;
   redo_label: string | null;
@@ -371,6 +373,10 @@ export interface ApiError {
 }
 
 // Events the core emits.
+/** What an import gives back: the project, and a sentence per file that couldn't be opened. */
+export interface Imported extends Snapshot {
+  failed: string[];
+}
 export interface ImportProgress {
   done: number;
   total: number;
@@ -392,6 +398,13 @@ export interface ExportFailed {
   job: string;
   error: ApiError;
 }
+export interface CloseAsk {
+  /** Edits that aren't in the project file. */
+  unsaved: boolean;
+  /** A running export would stop. */
+  exporting: boolean;
+}
+
 export interface EventMap {
   "import-progress": ImportProgress;
   "proxy-progress": ProxyProgress;
@@ -400,6 +413,8 @@ export interface EventMap {
   "export-failed": ExportFailed;
   playhead: { ticks: Ticks; playing: boolean };
   autosaved: { at: string };
+  /** The window's X was pressed with something to lose; answer with `close_answer`. */
+  "close-requested": CloseAsk;
   /** Tauri's own event for files dropped from Explorer (physical-pixel position). */
   "tauri://drag-drop": { paths: string[]; position: { x: number; y: number } };
 }

@@ -243,8 +243,18 @@ struct ProjectOut {
     missing_luts: Vec<String>,
 }
 
+/// The project after an import, and what each file that couldn't be imported said.
+#[derive(Serialize)]
+pub struct Imported {
+    #[serde(flatten)]
+    pub snapshot: Snapshot,
+    pub failed: Vec<String>,
+}
+
 #[derive(Serialize)]
 pub struct Snapshot {
+    /// The user's project file has every edit (set by the shell, which knows the file).
+    pub saved: bool,
     project: ProjectOut,
     undo_label: Option<&'static str>,
     redo_label: Option<&'static str>,
@@ -407,6 +417,7 @@ pub fn snapshot(
         .collect();
     let t = &p.timeline;
     Snapshot {
+        saved: true,
         project: ProjectOut {
             id: doc_id.to_string(),
             name: p.info.name.clone(),
@@ -749,6 +760,8 @@ pub fn translate(p: &Project, name: &str, a: &Value) -> ApiResult<Vec<Command>> 
             let delta = p.settings.fps.snap_nearest(ticks(a, "delta")?);
             let inn = a.get("edge").and_then(Value::as_str) == Some("in");
             if let Some(c) = tl.main.iter().find(|c| c.id == id) {
+                // `delta` is time on the timeline; a sped-up clip uses up its source faster.
+                let delta = c.speed.to_source(delta);
                 if inn {
                     vec![Command::TrimStart {
                         id,
@@ -811,13 +824,13 @@ pub fn translate(p: &Project, name: &str, a: &Value) -> ApiResult<Vec<Command>> 
             if a.get("edge").and_then(Value::as_str) == Some("start") {
                 vec![Command::TrimStart {
                     id: c.id,
-                    source_in: c.source_in + (at - start),
+                    source_in: c.source_in + c.speed.to_source(at - start),
                     drag: None,
                 }]
             } else {
                 vec![Command::TrimEnd {
                     id: c.id,
-                    source_out: c.source_in + (at - start),
+                    source_out: c.source_in + c.speed.to_source(at - start),
                     drag: None,
                 }]
             }
@@ -920,7 +933,9 @@ pub fn translate(p: &Project, name: &str, a: &Value) -> ApiResult<Vec<Command>> 
             let gain = a.get("gain_db").and_then(Value::as_f64);
             let (fi, fo) = (opt_ticks(a, "fade_in")?, opt_ticks(a, "fade_out")?);
             if gain.is_some() || fi.is_some() || fo.is_some() {
-                let len = c.duration();
+                let len = p.find_item(id).map_or(c.duration(), |(ti, ii)| {
+                    tl.tracks[ti].items[ii].len(p.settings.fps)
+                });
                 let fade_in = fi.unwrap_or(c.fade_in).clamp(Tick::ZERO, len);
                 let fade_out = fo.unwrap_or(c.fade_out).clamp(Tick::ZERO, len - fade_in);
                 out.push(Command::SetMusicGain {
@@ -1631,6 +1646,56 @@ mod tests {
         run(&mut s, "item.remove", json!({"item_id": iid}));
         run(&mut s, "track.remove", json!({"track_id": tr}));
         assert!(s.project().timeline.tracks.is_empty());
+    }
+
+    /// Trims on a clip that isn't at normal speed: the edge lands where it was dropped, and
+    /// "trim to the playhead" cuts at the playhead.
+    #[test]
+    fn trims_land_where_they_are_dropped_at_any_speed() {
+        for (num, den) in [(2, 1), (1, 2), (3, 2), (1, 1)] {
+            let (mut s, sec) = (session(), TICKS_PER_SECOND);
+            run(&mut s, "timeline.append", json!({"media_id": "1"}));
+            let id = s.project().timeline.main[0].id;
+            let len = |s: &Session| s.project().timeline.main[0].len(s.project().settings.fps);
+            run(
+                &mut s,
+                "speed.set",
+                json!({"id": id.to_string(), "num": num, "den": den, "keep_pitch": true}),
+            );
+            let (whole, frame) = (len(&s), s.project().settings.fps.frame_duration());
+            let near = |got: Tick, want: Tick| {
+                assert!(
+                    (got.0 - want.0).abs() <= frame.0,
+                    "{num}/{den}: {} s, want {} s",
+                    got.0 as f64 / sec as f64,
+                    want.0 as f64 / sec as f64
+                );
+            };
+            let trim = |s: &mut Session, edge: &str, d: i64| {
+                run(
+                    s,
+                    "clip.trim",
+                    json!({"clip_id": id.to_string(), "edge": edge, "delta": d}),
+                )
+            };
+            trim(&mut s, "out", -sec);
+            near(len(&s), whole - Tick(sec));
+            trim(&mut s, "in", sec);
+            near(len(&s), whole - Tick(2 * sec));
+            let cut = Tick(sec);
+            run(
+                &mut s,
+                "clip.ripple_trim",
+                json!({"at": cut.0, "edge": "start"}),
+            );
+            near(len(&s), whole - Tick(3 * sec));
+            run(
+                &mut s,
+                "clip.ripple_trim",
+                json!({"at": cut.0, "edge": "end"}),
+            );
+            near(len(&s), cut);
+        }
     }
 
     #[test]

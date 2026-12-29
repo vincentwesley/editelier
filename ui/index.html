@@ -361,6 +361,19 @@
     </form>
   </dialog>
 
+  <dialog id="close-dialog" class="hs-dialog dlg" aria-labelledby="h-close" aria-describedby="close-text">
+    <div class="dlg__head">
+      <h1 id="h-close">Save your changes?</h1>
+      <button type="button" class="dlg__close" data-close aria-label="Keep editing"><span class="hs-icon i-close" aria-hidden="true"></span></button>
+    </div>
+    <p id="close-text"></p>
+    <div class="dlg__actions">
+      <button type="button" class="hs-btn hs-btn--ghost" data-close>Keep editing</button>
+      <button type="button" class="hs-btn hs-btn--secondary" id="close-discard">Don't save</button>
+      <button type="button" class="hs-btn" id="close-save">Save and close</button>
+    </div>
+  </dialog>
+
   <dialog id="shortcuts-dialog" class="hs-dialog dlg dlg--wide" aria-labelledby="h-shortcuts">
     <div class="dlg__head">
       <h1 id="h-shortcuts">Keyboard shortcuts</h1>
