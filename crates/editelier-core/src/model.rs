@@ -115,12 +115,10 @@ impl Speed {
         }
     }
 
-    /// Timeline length of a source span: the span itself at 1/1, else `span * den / num` rounded
-    /// up to a whole timeline frame.
+    /// Timeline length of a source span: `span * den / num` rounded up to a whole timeline frame.
+    /// At 1/1 too: a clip cut while it ran at another speed has a cut between two frames, and
+    /// back at 1/1 it must not push everything after it off the frame grid.
     pub fn timeline_len(self, span: Tick, fps: FrameRate) -> Tick {
-        if self.num == self.den {
-            return span;
-        }
         let (n, d) = (i128::from(self.num), i128::from(self.den));
         let exact = -((-(i128::from(span.0) * d)).div_euclid(n));
         let exact = Tick(exact.clamp(0, i128::from(Tick::MAX.0)) as i64);

@@ -708,10 +708,6 @@ impl Project {
                 match &item.body {
                     Body::Clip(c) => clip(c)?,
                     Body::Title(t) => {
-                        // The UI caps title text at 500 characters; no file needs more.
-                        if t.text.chars().count() > 500 {
-                            return Err(Error::Invalid("a title is longer than 500 characters"));
-                        }
                         check_title_look(t)?;
                         t.anim.validate()?;
                     }

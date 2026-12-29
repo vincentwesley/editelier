@@ -1118,3 +1118,315 @@ fn free_track_clips_follow_the_project_look() {
     assert_eq!(p.grade_of(pip), Some(&look), "free-track clip follows too");
     assert_eq!(p.grade_of(9999), None);
 }
+
+/// A title longer than a project file may hold is refused, not saved into a file that won't open.
+#[test]
+fn a_title_too_long_to_reopen_is_refused() {
+    let mut s = session();
+    let add = |text: String| Command::AddTitle {
+        start: f(0),
+        duration: f(30),
+        text,
+        style: None,
+        position: None,
+    };
+    let edit = |id, text: String| Command::EditTitle {
+        id,
+        start: None,
+        duration: None,
+        text: Some(text),
+        style: None,
+        position: None,
+    };
+    assert!(s.execute(&add("é".repeat(501))).is_err());
+    let id = ok(&mut s, add("é".repeat(500))).unwrap();
+    assert!(s.execute(&edit(id, "x".repeat(501))).is_err());
+    from_json(&to_json(s.project())).unwrap();
+}
+
+/// Splitting a clip while it is sped up cuts between two frames of its source; back at normal
+/// speed everything after it must still start on a frame.
+#[test]
+fn a_sped_up_split_keeps_the_frame_grid_back_at_normal_speed() {
+    let mut s = session();
+    let a = insert(&mut s, 1, 0, 90);
+    insert(&mut s, 1, 100, 160);
+    let speed = |id, num, den| Command::SetSpeed {
+        id,
+        num,
+        den,
+        keep_pitch: true,
+    };
+    ok(&mut s, speed(a, 3, 2));
+    let b = ok(&mut s, Command::Split { at: f(7) }).unwrap(); // source frame 10.5
+    ok(&mut s, speed(a, 1, 1));
+    ok(&mut s, speed(b, 1, 1));
+    let p = s.project();
+    for (start, c) in p.main_clips() {
+        assert_eq!(
+            FPS.snap(start),
+            start,
+            "clip {} starts between frames",
+            c.id
+        );
+    }
+    assert_eq!(p.duration(), f(11 + 80 + 60));
+}
+
+/// A long session: thousands of random edits, undos and redos on every kind of clip. Whatever
+/// state it reaches must save and open again unchanged, come back from its crash journal, and
+/// answer every question the preview and the mixer ask.
+#[test]
+fn long_random_sessions_always_save_reopen_and_recover() {
+    let rounds = std::env::var("EDITELIER_FUZZ_ROUNDS").map_or(6, |v| v.parse().unwrap());
+    let edits = std::env::var("EDITELIER_FUZZ_EDITS").map_or(700, |v| v.parse().unwrap());
+    let mut applied = 0;
+    for seed in 1..=rounds {
+        let mut x = 0x9E37_79B9_7F4A_7C15u64.wrapping_mul(seed);
+        let mut r = move |n: i64| {
+            x ^= x << 13;
+            x ^= x >> 7;
+            x ^= x << 17;
+            (x % n.max(1) as u64) as i64
+        };
+        let mut s = session();
+        let base = Project::new(s.project().settings.clone());
+        let mut journal: String = (s.project().media.iter())
+            .map(|m| {
+                Op::Do {
+                    cmd: Command::AddMedia {
+                        path: m.path.clone(),
+                        meta: m.meta.clone(),
+                    },
+                }
+                .line()
+            })
+            .collect();
+        for _ in 0..edits {
+            let p = s.project().clone();
+            let media: Vec<Id> = p.media.iter().map(|m| m.id).collect();
+            let main: Vec<Id> = p.timeline.main.iter().map(|c| c.id).collect();
+            let tracks: Vec<Id> = p.timeline.tracks.iter().map(|t| t.id).collect();
+            let items: Vec<Id> = p.items().map(|(_, _, i)| i.id()).collect();
+            let mut pick = |v: &[Id]| v.get(r(v.len() as i64) as usize).copied().unwrap_or(9999);
+            let (m, c, c2, t, i) = (
+                pick(&media),
+                pick(&main),
+                pick(&main),
+                pick(&tracks),
+                pick(&items),
+            );
+            let any = if r(2) == 0 { c } else { i };
+            let end = p.duration().0 + 1;
+            let at = Tick(r(end));
+            let prop = [
+                Prop::Opacity,
+                Prop::X,
+                Prop::Y,
+                Prop::Scale,
+                Prop::Rotation,
+                Prop::Volume,
+            ][r(6) as usize];
+            let (lo, hi) = (*prop.range().start(), *prop.range().end());
+            let v = lo + (hi - lo) * r(1001) as f32 / 1000.0;
+            let drag = (r(3) == 0).then(|| r(4) as u64);
+            let ease = [
+                Ease::Hold,
+                Ease::Linear,
+                Ease::In,
+                Ease::Bezier([0.3, -1.7, 0.9, 2.1]),
+            ][r(4) as usize];
+            let place = if r(2) == 0 {
+                Place::Abs(at)
+            } else {
+                Place::Anchor {
+                    clip: c,
+                    offset: Tick(r(end) - end / 2),
+                }
+            };
+            let op = match r(40) {
+                0..=3 => Op::Undo,
+                4..=5 => Op::Redo,
+                k => Op::Do {
+                    cmd: match k {
+                        6..=9 => {
+                            let a = r(500);
+                            Command::InsertClip {
+                                media: m,
+                                source_in: f(a),
+                                source_out: f(a + 1 + r(200)),
+                                index: (r(2) == 0).then(|| r(main.len() as i64 + 1) as usize),
+                            }
+                        }
+                        10 => Command::TrimStart {
+                            id: c,
+                            source_in: Tick(r(end)),
+                            drag,
+                        },
+                        11 => Command::TrimEnd {
+                            id: c,
+                            source_out: Tick(r(end)),
+                            drag,
+                        },
+                        12..=14 => Command::Split { at },
+                        15 => Command::Join { id: c },
+                        16 => Command::RippleDelete { id: c },
+                        17 => Command::MoveClip {
+                            id: c,
+                            index: r(main.len() as i64) as usize,
+                        },
+                        18 => Command::AddTitle {
+                            start: at,
+                            duration: f(r(90)),
+                            text: ["", "Hi", "👩‍👩‍👧 مرحبا\n", "\u{0}\u{feff}\u{202e}"][r(4) as usize]
+                                .into(),
+                            style: None,
+                            position: None,
+                        },
+                        19 => Command::SplitTitle { id: i, at },
+                        20 => Command::SplitMusic { id: i, at },
+                        21 => Command::AddTrack {
+                            kind: if r(2) == 0 {
+                                TrackKind::Video
+                            } else {
+                                TrackKind::Audio
+                            },
+                            name: None,
+                            index: None,
+                        },
+                        22 if r(6) == 0 => Command::RemoveTrack { id: t },
+                        22 => Command::MoveTrack {
+                            id: t,
+                            index: r(tracks.len() as i64) as usize,
+                        },
+                        23..=25 => {
+                            let a = r(500);
+                            Command::AddItem {
+                                track: t,
+                                at: place,
+                                item: NewItem::Media {
+                                    media: m,
+                                    source_in: f(a),
+                                    source_out: f(a + 1 + r(200)),
+                                },
+                            }
+                        }
+                        26 => Command::MoveItem {
+                            id: i,
+                            track: (r(2) == 0).then_some(t),
+                            at: place,
+                            drag,
+                        },
+                        27..=28 => Command::TrimItem {
+                            id: i,
+                            edge: if r(2) == 0 { Edge::Start } else { Edge::End },
+                            to: at,
+                            drag,
+                        },
+                        29 => Command::AnchorItem { id: i, clip: c },
+                        30 => Command::UnanchorItem { id: i },
+                        31 => Command::SetParam {
+                            target: any,
+                            prop,
+                            v,
+                            drag,
+                        },
+                        32 => Command::SetKey {
+                            target: any,
+                            prop,
+                            t: at,
+                            v,
+                            ease: Some(ease),
+                            drag,
+                        },
+                        33 => Command::RemoveItem { id: i },
+                        34..=35 => Command::SetTransition {
+                            clip: c,
+                            transition: Some(Transition {
+                                kind: TransitionKind::Dissolve,
+                                duration: f(r(30)),
+                                ease,
+                            }),
+                            drag,
+                        },
+                        36..=37 => Command::SetSpeed {
+                            id: any,
+                            num: 1 + r(12) as u32,
+                            den: 1 + r(12) as u32,
+                            keep_pitch: r(2) == 0,
+                        },
+                        38 => Command::SetMusicGain {
+                            id: i,
+                            gain_db: r(120) as f32 - 96.0,
+                            fade_in: f(r(40)),
+                            fade_out: f(r(40)),
+                            drag,
+                        },
+                        _ => Command::SetGrade {
+                            clips: vec![c, c2],
+                            grade: Grade {
+                                look: Some("golden-hour".into()),
+                                strength: r(151) as f32 / 100.0,
+                                ..Grade::default()
+                            },
+                            parts: GradeParts::Look,
+                            drag,
+                        },
+                    },
+                },
+            };
+            let done = match &op {
+                Op::Do { cmd } => s.execute(cmd).is_ok(),
+                Op::Undo => s.undo().is_some(),
+                Op::Redo => s.redo().is_some(),
+            };
+            if !done {
+                continue;
+            }
+            applied += 1;
+            journal.push_str(&op.line());
+            let p = s.project();
+            let json = to_json(p);
+            let back = from_json(&json)
+                .unwrap_or_else(|e| panic!("seed {seed}: {op:?} made a file that won't open: {e}"));
+            assert_eq!(back, **p, "seed {seed}: {op:?} changed by saving");
+            // Nothing starts before 0 or is shorter than a frame; every anchor has its clip.
+            let frame = p.settings.fps.frame_duration();
+            for tr in p.timeline.tracks.iter() {
+                for it in tr.items.iter() {
+                    assert!(
+                        p.resolve(it.at).is_some(),
+                        "seed {seed}: {op:?} left an orphan"
+                    );
+                    assert!(
+                        it.len(p.settings.fps) >= frame,
+                        "seed {seed}: {op:?} empty item"
+                    );
+                }
+            }
+            for c in p.timeline.main.iter() {
+                assert!(
+                    c.len(p.settings.fps) >= frame,
+                    "seed {seed}: {op:?} empty clip"
+                );
+                assert_eq!(
+                    p.settings.fps.snap(c.len(p.settings.fps)),
+                    c.len(p.settings.fps),
+                    "seed {seed}: {op:?} left the frame grid"
+                );
+                assert!(
+                    c.source_in >= Tick::ZERO && c.source_out <= p.media(c.media).unwrap().end()
+                );
+            }
+            let end = p.duration();
+            for t in [Tick::ZERO, Tick(r(end.0 + 1)), end - Tick(1), end] {
+                p.layers_at(t);
+            }
+        }
+        let (got, n) = Session::replay(base, journal.lines());
+        assert_eq!(n, journal.lines().count(), "seed {seed}");
+        assert_eq!(got.project(), s.project(), "seed {seed}: recovered project");
+        assert_eq!(got.depth(), s.depth());
+    }
+    assert!(applied > 1000, "{applied}");
+}

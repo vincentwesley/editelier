@@ -426,7 +426,8 @@ impl Command {
             Command::TrimStart { id, source_in, .. } => {
                 let i = main_index(p, *id)?;
                 let c = &mut Arc::make_mut(&mut p.timeline.main)[i];
-                c.source_in = snap(*source_in).clamp(Tick::ZERO, c.source_out - frame);
+                c.source_in =
+                    snap(*source_in).clamp(Tick::ZERO, (c.source_out - frame).max(Tick::ZERO));
                 Ok(None)
             }
             Command::TrimEnd { id, source_out, .. } => {
@@ -1487,7 +1488,14 @@ fn title_len(duration: Tick, p: &Project) -> Result<Tick, Error> {
     Ok(d)
 }
 
+/// Longest title text, in characters: what the UI's box takes, and what opening a project file
+/// accepts, so no edit can make a file that won't open again.
+pub(crate) const MAX_TITLE: usize = 500;
+
 pub(crate) fn check_title_look(t: &Title) -> Result<(), Error> {
+    if t.text.chars().count() > MAX_TITLE {
+        return Err(Error::Invalid("a title is longer than 500 characters"));
+    }
     let size_ok = t.style.size.is_finite() && t.style.size > 0.0;
     if !size_ok || !t.position.iter().all(|v| v.is_finite()) {
         return Err(Error::Invalid(
