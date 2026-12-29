@@ -21,11 +21,16 @@ Store: ms-windows-store://pdp/?ProductId=9MVZQVXJBQ9V";
 
 /// The Store-extension hint for formats that need one, else `fallback`.
 fn codec_help(path: &Path, fallback: impl FnOnce() -> String) -> Error {
-    let ext = path
-        .extension()
-        .and_then(|e| e.to_str())
-        .unwrap_or("")
-        .to_ascii_lowercase();
+    // A HEIC saved as `.jpg` needs the same extension: the content counts before the name.
+    let ext = crate::still::heif_kind(path).map_or_else(
+        || {
+            path.extension()
+                .and_then(|e| e.to_str())
+                .unwrap_or("")
+                .to_ascii_lowercase()
+        },
+        Into::into,
+    );
     Error::Unsupported(match ext.as_str() {
         "heic" | "heif" => HEIF_HELP.into(),
         "avif" => AVIF_HELP.into(),
@@ -149,6 +154,42 @@ pub fn decode_image(path: &Path, max_side: u32) -> Result<crate::Frame> {
     })
 }
 
+/// The frame's embedded colour profile when it is an RGB one other than sRGB; bad ones are ignored.
+unsafe fn icc_profile(
+    factory: &IWICImagingFactory,
+    frame: &IWICBitmapFrameDecode,
+) -> Option<moxcms::ColorProfile> {
+    const MAX_CONTEXTS: u32 = 8;
+    const MAX_PROFILE: u32 = 16 << 20;
+    unsafe {
+        // A decoder that can't count them still gets one asked for.
+        let mut n = 0;
+        if frame.GetColorContexts(&mut [], &mut n).is_err() {
+            n = 1;
+        }
+        let mut all = (0..n.min(MAX_CONTEXTS))
+            .map(|_| factory.CreateColorContext().ok().map(Some))
+            .collect::<Option<Vec<_>>>()?;
+        frame.GetColorContexts(&mut all, &mut n).ok()?;
+        all.into_iter().flatten().find_map(|c| {
+            if c.GetType().ok()? != WICColorContextProfile {
+                return None;
+            }
+            let mut len = 0;
+            c.GetProfileBytes(&mut [], &mut len).ok()?;
+            if len == 0 || len > MAX_PROFILE {
+                return None;
+            }
+            let mut b = vec![0u8; len as usize];
+            c.GetProfileBytes(&mut b, &mut len).ok()?;
+            moxcms::ColorProfile::new_from_slice(&b)
+                .ok()
+                .filter(|p| p.color_space == moxcms::DataColorSpace::Rgb)
+                .filter(|p| !crate::still::is_srgb(p))
+        })
+    }
+}
+
 fn decode_wic(path: &Path, max_side: u32) -> Result<crate::Frame> {
     unsafe {
         let factory: IWICImagingFactory =
@@ -218,6 +259,10 @@ fn decode_wic(path: &Path, max_side: u32) -> Result<crate::Frame> {
         let mut bytes = vec![0u8; stride * height as usize];
         conv.CopyPixels(std::ptr::null(), stride as u32, &mut bytes)
             .map_err(err("image pixels"))?;
+        // WIC hands out the file's own code values: iPhone HEICs are Display P3.
+        if let Some(p) = icc_profile(&factory, &frame) {
+            crate::still::convert_8(&p, &mut bytes);
+        }
         Ok(crate::Frame {
             pts: 0,
             width,
@@ -286,5 +331,44 @@ pub fn probe_image(path: &Path) -> Result<ProbeInfo> {
                 camera: Default::default(),
             }),
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use image::ImageEncoder;
+
+    /// Windows hands out a photo's own colours; the profile (iPhone photos are Display P3) is
+    /// applied here.
+    #[test]
+    fn windows_decoded_photos_use_their_profile() {
+        let dir = std::env::temp_dir().join("editelier-wic-profile");
+        std::fs::create_dir_all(&dir).unwrap();
+        let first = |icc: Option<moxcms::ColorProfile>| {
+            // TIFF: the kind whose profiles Wine reads as they are (see docs/next-session.md).
+            let f = dir.join("a.tif");
+            let img = image::RgbImage::from_fn(40, 20, |x, _| image::Rgb([(x * 6) as u8, 128, 30]));
+            let mut out = Vec::new();
+            let mut e = image::codecs::tiff::TiffEncoder::new(std::io::Cursor::new(&mut out));
+            if let Some(p) = icc {
+                e.set_icc_profile(p.encode().unwrap()).unwrap();
+            }
+            e.write_image(img.as_raw(), 40, 20, image::ExtendedColorType::Rgb8)
+                .unwrap();
+            std::fs::write(&f, out).unwrap();
+            let crate::FrameData::Cpu { bytes, .. } = decode_image(&f, 8192).unwrap().data else {
+                panic!()
+            };
+            <[u8; 4]>::try_from(&bytes[39 * 4..40 * 4]).unwrap()
+        };
+        let plain = first(None);
+        assert_eq!(plain, [234, 128, 30, 255]);
+        let p3 = moxcms::ColorProfile::new_display_p3();
+        let mut want = plain;
+        crate::still::convert_8(&p3, &mut want);
+        assert_ne!(want, plain);
+        assert_eq!(first(Some(p3)), want);
+        assert_eq!(first(Some(moxcms::ColorProfile::new_srgb())), plain);
     }
 }

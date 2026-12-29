@@ -208,7 +208,7 @@ pub struct ProbeInfo {
 }
 
 const IMAGE_EXTS: &[&str] = &[
-    "jpg", "jpeg", "png", "heic", "heif", "avif", "bmp", "tif", "tiff", "gif", "webp",
+    "jpg", "jpeg", "jfif", "png", "heic", "heif", "avif", "bmp", "tif", "tiff", "gif", "webp",
 ];
 
 /// Probes any supported file: JPEG/PNG/WebP/TIFF stills in [`still`], other stills through WIC,

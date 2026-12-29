@@ -9,8 +9,10 @@
 use crate::{Error, Frame, FrameData, ImageInfo, MediaKind, PixelFormat, ProbeInfo, Result};
 use image::imageops::FilterType;
 use image::{ColorType, DynamicImage, ImageDecoder, ImageReader, Limits};
+use moxcms::{ColorProfile, DataColorSpace, Layout, TransformExecutor};
 use std::io::Cursor;
 use std::path::Path;
+use std::sync::Arc;
 
 /// Largest still accepted, per side and in total.
 pub const MAX_SIDE: u32 = 16384;
@@ -21,8 +23,9 @@ pub const UPLOAD_SIDE: u32 = 8192;
 const MAX_FILE: u64 = 1 << 30;
 const MAX_ALLOC: u64 = 2 << 30;
 
-/// Extensions decoded here (the rest of the still extensions go through WIC).
-pub const EXTS: &[&str] = &["jpg", "jpeg", "png", "webp", "tif", "tiff"];
+/// Extensions decoded here (the rest of the still extensions go through WIC). `jfif` is what
+/// browsers on Windows call many JPEGs they save.
+pub const EXTS: &[&str] = &["jpg", "jpeg", "jfif", "png", "webp", "tif", "tiff"];
 
 /// Camera facts from EXIF, as display strings (absent when the file doesn't say).
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -37,10 +40,30 @@ pub struct Camera {
     pub taken: Option<String>,
 }
 
+/// True for the files this module decodes: by extension, unless the content is HEIF/AVIF (phone
+/// photos sent on as `.jpg` often still are), which only WIC reads.
 pub fn handles(path: &Path) -> bool {
     path.extension()
         .and_then(|e| e.to_str())
         .is_some_and(|e| EXTS.contains(&e.to_ascii_lowercase().as_str()))
+        && heif_kind(path).is_none()
+}
+
+/// `"heic"` or `"avif"` when the file's own header says so, whatever its name.
+pub fn heif_kind(path: &Path) -> Option<&'static str> {
+    use std::io::Read;
+    let mut head = [0u8; 12];
+    std::fs::File::open(path).ok()?.read_exact(&mut head).ok()?;
+    if &head[4..8] != b"ftyp" {
+        return None;
+    }
+    match &head[8..] {
+        b"heic" | b"heix" | b"heim" | b"heis" | b"hevc" | b"hevx" | b"mif1" | b"msf1" => {
+            Some("heic")
+        }
+        b"avif" | b"avis" => Some("avif"),
+        _ => None,
+    }
 }
 
 fn too_big(w: u32, h: u32) -> Error {
@@ -192,7 +215,8 @@ pub fn decode(path: &Path, max_side: u32) -> Result<Still> {
 /// Decodes a still, downscaled so neither side exceeds `max_side`. 8-bit sources give
 /// [`PixelFormat::Rgba8`] code values, 16-bit ones [`PixelFormat::RgbaF16`] code values (the SDR
 /// path without 8-bit banding), float ones [`PixelFormat::RgbaF16Linear`] scene-linear Rec.709
-/// (headroom above 1 kept, D20). An embedded ICC profile is converted to sRGB / linear Rec.709.
+/// (headroom above 1 kept, D20). An embedded ICC profile is converted to sRGB / linear Rec.709,
+/// the print (CMYK) profile of a JPEG and the grey one of a black-and-white photo included.
 pub fn decode_bytes(bytes: &[u8], max_side: u32) -> Result<Still> {
     guarded(|| {
         let mut d = open(bytes)?;
@@ -204,7 +228,18 @@ pub fn decode_bytes(bytes: &[u8], max_side: u32) -> Result<Still> {
             .filter(|p| !is_srgb(p));
         let (orientation, _) = exif(bytes);
         let color = d.color_type();
-        let img = DynamicImage::from_decoder(d).map_err(bad)?;
+        // A profile only describes pixels of its own kind. `image` hands CMYK out as RGB, so a
+        // print profile needs the inks themselves.
+        let (icc, print) = match icc {
+            Some(p) if p.color_space == DataColorSpace::Cmyk => (None, Some(p)),
+            Some(p) if p.color_space == DataColorSpace::Gray && color.has_color() => (None, None),
+            p => (p, None),
+        };
+        let inks = print.and_then(|p| Some((jpeg_inks(bytes)?, p)));
+        let (img, print) = match inks {
+            Some((inks, p)) => (DynamicImage::ImageRgba8(inks), Some(p)),
+            None => (DynamicImage::from_decoder(d).map_err(bad)?, None),
+        };
         let (w, h) = (img.width(), img.height());
         let s = (max_side.max(1) as f64 / w.max(h) as f64).min(1.0);
         let size = (
@@ -227,6 +262,9 @@ pub fn decode_bytes(bytes: &[u8], max_side: u32) -> Result<Still> {
             (PixelFormat::RgbaF16, f16_bytes(&px, |v| v as f32 / 65535.0))
         } else {
             let mut px = fit(img.into_rgba8(), size).into_raw();
+            if let Some(p) = &print {
+                convert_inks(p, &mut px);
+            }
             if let Some(p) = &icc {
                 convert_8(p, &mut px);
             }
@@ -321,7 +359,7 @@ pub fn encode(rgba: &[u8], (w, h): (u32, u32), format: Encode) -> Result<Vec<u8>
 /// sRGB primaries (the TRC is almost always sRGB's too): no conversion, so 8-bit sRGB photos
 /// keep their exact code values (A-COL-01).
 // ponytail: colorants only; an sRGB-primaries profile with another curve passes unconverted.
-fn is_srgb(p: &moxcms::ColorProfile) -> bool {
+pub(crate) fn is_srgb(p: &moxcms::ColorProfile) -> bool {
     let s = moxcms::ColorProfile::new_srgb();
     let near = |a: &moxcms::Xyzd, b: &moxcms::Xyzd| {
         (a.x - b.x).abs() < 2e-3 && (a.y - b.y).abs() < 2e-3 && (a.z - b.z).abs() < 2e-3
@@ -335,37 +373,117 @@ fn opts() -> moxcms::TransformOptions {
     moxcms::TransformOptions::default()
 }
 
-fn convert_8(p: &moxcms::ColorProfile, px: &mut [u8]) {
-    use moxcms::Layout;
-    let dst = moxcms::ColorProfile::new_srgb();
-    if let Ok(t) = p.create_transform_8bit(Layout::Rgba, &dst, Layout::Rgba, opts()) {
-        let src = px.to_vec();
+/// The CMYK inks of a four-colour JPEG (0 = no ink), or `None` when `bytes` isn't one. The
+/// caller has already checked the size.
+fn jpeg_inks(bytes: &[u8]) -> Option<image::RgbaImage> {
+    use zune_core::{bytestream::ZCursor, colorspace::ColorSpace, options::DecoderOptions};
+    let opts = DecoderOptions::default()
+        .set_strict_mode(false)
+        .set_max_width(MAX_SIDE as usize)
+        .set_max_height(MAX_SIDE as usize);
+    let mut d = zune_jpeg::JpegDecoder::new_with_options(ZCursor::new(bytes), opts);
+    d.decode_headers().ok()?;
+    let space = d.input_colorspace()?;
+    if !matches!(space, ColorSpace::CMYK | ColorSpace::YCCK) {
+        return None;
+    }
+    let (w, h) = d.dimensions()?;
+    d.set_options(opts.jpeg_set_out_colorspace(space));
+    let mut px = d.decode().ok()?;
+    // Four-colour JPEGs store the inks upside down (255 = none); YCCK also keeps C, M and Y as
+    // the YCbCr of what is left of the light.
+    for p in px.as_chunks_mut::<4>().0 {
+        if space == ColorSpace::YCCK {
+            let (y, cb, cr) = (
+                f32::from(p[0]),
+                f32::from(p[1]) - 128.0,
+                f32::from(p[2]) - 128.0,
+            );
+            let c = |v: f32| v.round().clamp(0.0, 255.0) as u8;
+            p[0] = c(y + 1.402 * cr);
+            p[1] = c(y - 0.344_136 * cb - 0.714_136 * cr);
+            p[2] = c(y + 1.772 * cb);
+        } else {
+            p[..3].iter_mut().for_each(|v| *v = 255 - *v);
+        }
+        p[3] = 255 - p[3];
+    }
+    image::RgbaImage::from_raw(w as u32, h as u32, px)
+}
+
+/// CMYK inks to opaque sRGB, in place.
+fn convert_inks(p: &ColorProfile, px: &mut [u8]) {
+    let dst = ColorProfile::new_srgb();
+    let src = px.to_vec();
+    let done = p
+        .create_transform_8bit(Layout::Rgba, &dst, Layout::Rgba, opts())
+        .is_ok_and(|t| t.transform(&src, px).is_ok());
+    for (d, s) in px
+        .as_chunks_mut::<4>()
+        .0
+        .iter_mut()
+        .zip(src.as_chunks::<4>().0)
+    {
+        if !done {
+            // A broken profile: the plain mix every viewer without one shows.
+            let light = |i: usize| (255 - u32::from(s[i])) * (255 - u32::from(s[3])) / 255;
+            *d = [light(0) as u8, light(1) as u8, light(2) as u8, 255];
+        }
+        d[3] = 255;
+    }
+}
+
+/// Runs the transform `make` builds for profile `p` over RGBA pixels: colour as it is, a grey
+/// profile on the grey (all three channels are equal). Anything else, or a profile the CMM
+/// refuses, leaves the pixels alone.
+fn convert<T: Copy + Default, X: TransformExecutor<T> + ?Sized>(
+    p: &ColorProfile,
+    px: &mut [T],
+    make: impl Fn(Layout) -> Option<Arc<X>>,
+) {
+    let (layout, src): (_, Vec<T>) = match p.color_space {
+        DataColorSpace::Rgb => (Layout::Rgba, px.to_vec()),
+        DataColorSpace::Gray => (
+            Layout::GrayAlpha,
+            px.as_chunks::<4>()
+                .0
+                .iter()
+                .flat_map(|c| [c[0], c[3]])
+                .collect(),
+        ),
+        _ => return,
+    };
+    if let Some(t) = make(layout) {
         let _ = t.transform(&src, px);
     }
 }
 
-fn convert_16(p: &moxcms::ColorProfile, px: &mut [u16]) {
-    use moxcms::Layout;
-    let dst = moxcms::ColorProfile::new_srgb();
-    if let Ok(t) = p.create_transform_16bit(Layout::Rgba, &dst, Layout::Rgba, opts()) {
-        let src = px.to_vec();
-        let _ = t.transform(&src, px);
-    }
+pub(crate) fn convert_8(p: &ColorProfile, px: &mut [u8]) {
+    let dst = ColorProfile::new_srgb();
+    convert(p, px, |l| {
+        p.create_transform_8bit(l, &dst, Layout::Rgba, opts()).ok()
+    });
+}
+
+fn convert_16(p: &ColorProfile, px: &mut [u16]) {
+    let dst = ColorProfile::new_srgb();
+    convert(p, px, |l| {
+        p.create_transform_16bit(l, &dst, Layout::Rgba, opts()).ok()
+    });
 }
 
 /// To linear Rec.709 (sRGB primaries, gamma 1).
-fn convert_f32(p: &moxcms::ColorProfile, px: &mut [f32]) {
-    use moxcms::{Layout, ToneReprCurve};
-    let mut dst = moxcms::ColorProfile::new_srgb();
+fn convert_f32(p: &ColorProfile, px: &mut [f32]) {
+    use moxcms::ToneReprCurve;
+    let mut dst = ColorProfile::new_srgb();
     let lin = ToneReprCurve::Parametric(vec![1.0]);
     dst.red_trc = Some(lin.clone());
     dst.green_trc = Some(lin.clone());
     dst.blue_trc = Some(lin);
     dst.cicp = None;
-    if let Ok(t) = p.create_transform_f32(Layout::Rgba, &dst, Layout::Rgba, opts()) {
-        let src = px.to_vec();
-        let _ = t.transform(&src, px);
-    }
+    convert(p, px, |l| {
+        p.create_transform_f32(l, &dst, Layout::Rgba, opts()).ok()
+    });
 }
 
 #[cfg(test)]
@@ -497,6 +615,93 @@ mod tests {
         let conv = px(&jpeg_with(None, Some(p3)));
         assert_ne!(conv, plain);
         assert!(conv[0] >= plain[0], "{conv:?} vs {plain:?}");
+    }
+
+    fn pixel(bytes: &[u8], x: usize) -> [u8; 4] {
+        let s = decode_bytes(bytes, 8192).unwrap();
+        let FrameData::Cpu { bytes, stride } = s.frame.data else {
+            panic!()
+        };
+        let i = s.frame.height as usize / 2 * stride + x * 4;
+        bytes[i..i + 4].try_into().unwrap()
+    }
+
+    /// Four-colour (print) JPEGs, both ways Photoshop and other tools write them, with their own
+    /// profile: the inks go through it. (It used to be run over the already mixed RGB, which
+    /// turned every such photo almost black.)
+    #[test]
+    fn cmyk_photos_with_a_profile_keep_their_colours() {
+        // White, red, green, black, skin: what LittleCMS makes of the same file.
+        let want = [
+            [255, 255, 255],
+            [255, 49, 51],
+            [51, 255, 51],
+            [22, 22, 22],
+            [255, 214, 183],
+        ];
+        for (name, j) in [
+            ("cmyk", &include_bytes!("../tests/fixtures/cmyk.jpg")[..]),
+            ("ycck", &include_bytes!("../tests/fixtures/ycck.jpg")[..]),
+        ] {
+            for (i, w) in want.iter().enumerate() {
+                let got = pixel(j, 8 + 16 * i);
+                assert!(
+                    (0..3).all(|c| got[c].abs_diff(w[c]) <= 12) && got[3] == 255,
+                    "{name} patch {i}: {got:?}, want {w:?}"
+                );
+            }
+            // Scaled down too.
+            let s = decode_bytes(j, 40).unwrap();
+            assert_eq!((s.frame.width, s.frame.height), (40, 8));
+        }
+    }
+
+    /// A black-and-white photo's own curve counts, and a grey or CMYK profile left behind on a
+    /// colour photo is ignored instead of taking its colours away.
+    #[test]
+    fn grey_profiles_count_on_grey_photos_only() {
+        let gray = moxcms::ColorProfile::new_gray_with_gamma(1.8);
+        let icc = || Some(gray.encode().unwrap());
+        let mut j = Vec::new();
+        let mut e = image::codecs::jpeg::JpegEncoder::new_with_quality(&mut j, 95);
+        e.set_icc_profile(icc().unwrap()).unwrap();
+        e.write_image(&[128; 16 * 16], 16, 16, image::ExtendedColorType::L8)
+            .unwrap();
+        // 128/255 at gamma 1.8 is 0.289 of the light: 147 in sRGB.
+        let got = pixel(&j, 8);
+        assert!(got[0].abs_diff(147) <= 2 && got[0] == got[1] && got[1] == got[2]);
+        assert_eq!(got[3], 255);
+
+        assert_eq!(
+            pixel(&jpeg_with(None, icc()), 39),
+            pixel(&jpeg_with(None, None), 39)
+        );
+    }
+
+    /// Phone photos sent on as `.jpg` are often still HEIC, and browsers save JPEGs as `.jfif`.
+    #[test]
+    fn a_wrong_name_does_not_decide_the_decoder() {
+        let dir = std::env::temp_dir().join(format!("editelier-names-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = |name: &str, bytes: &[u8]| {
+            let p = dir.join(name);
+            std::fs::write(&p, bytes).unwrap();
+            p
+        };
+        let heic = file("IMG_0001.jpg", b"\0\0\0\x24ftypheic\0\0\0\0mif1heic");
+        assert!(!handles(&heic));
+        assert_eq!(heif_kind(&heic), Some("heic"));
+        let avif = file("b.PNG", b"\0\0\0\x20ftypavif\0\0\0\0mif1avif");
+        assert_eq!((handles(&avif), heif_kind(&avif)), (false, Some("avif")));
+        let j = jpeg_with(None, None);
+        for name in ["photo.jfif", "photo.JPG", "really-a-jpeg.png"] {
+            let p = file(name, &j);
+            assert!(handles(&p), "{name}");
+            assert_eq!(decode(&p, 8192).unwrap().frame.width, 40);
+        }
+        // Not there (yet), or too short to say: the name decides.
+        assert!(handles(&dir.join("gone.jpg")) && handles(&file("x.jpg", b"ab")));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// Malformed corpus (A-IMPORT-04): plain errors, never a panic.
