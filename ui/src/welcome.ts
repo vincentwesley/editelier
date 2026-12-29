@@ -6,14 +6,17 @@ import { enterEditor } from "./editor";
 import { ASPECTS } from "./model";
 import { showError, toast } from "./toast";
 
-/** After a crash the shell replays the journal: reopen that project with a one-line banner. */
-async function recover(): Promise<void> {
+/** After a crash the shell replays the journal: reopen that project with a one-line banner. True when it did. */
+async function recover(): Promise<boolean> {
   const r = await api.projectRecover().catch(() => null);
-  if (!r) return;
+  if (!r) return false;
   enterEditor(r.snapshot);
   const at = new Date(r.at).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
   toast(`Recovered your unsaved changes from ${at}.`, { kind: "ok", ms: 0 }).classList.add("toast--recovered");
+  return true;
 }
+/** Settles before any project opens: opening one while the recovered one loads would replace it, edits and all. */
+let recovering: Promise<boolean> = Promise.resolve(false);
 
 const COMING: [KeymapId, string, string][] = [
   ["editelier", "New to editing, or CapCut", "Simple single keys"],
@@ -22,7 +25,7 @@ const COMING: [KeymapId, string, string][] = [
 ];
 
 async function open(path: string | null): Promise<void> {
-  if (!path) return;
+  if (!path || (await recovering)) return;
   try {
     enterEditor(await api.projectOpen(path));
   } catch (e) {
@@ -74,6 +77,7 @@ export function initWelcome(): void {
     e.preventDefault();
     const f = new FormData(form);
     const aspect = (f.get("aspect") as AspectId) ?? "16:9";
+    if (await recovering) return;
     try {
       const snap = await api.projectNew({
         name: String(f.get("name") || "Untitled project"),
@@ -88,5 +92,5 @@ export function initWelcome(): void {
   });
   $("#open-project").addEventListener("click", async () => open(await api.pickProject().catch((e) => (showError(e), null))));
   void renderRecent();
-  void recover();
+  recovering = recover();
 }

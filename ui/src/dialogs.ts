@@ -1,7 +1,7 @@
 // Export, Keyboard shortcuts and About dialogs (native <dialog>, opened with showModal()).
 import { version } from "../package.json";
 import * as api from "./api/commands";
-import type { CarouselMode, Clip, KeymapId, MediaRef, PresetId, Project, Speed } from "./api/types";
+import type { CarouselMode, Clip, CloseAsk, KeymapId, MediaRef, PresetId, Project, Speed } from "./api/types";
 import { $, announce, h } from "./dom";
 import { panoramaRegion, shownRect } from "./framing";
 import { ACTIONS, displayChord, KEYMAPS, type Action } from "./keymap";
@@ -280,7 +280,43 @@ async function applySpeed(num: number, den: number): Promise<void> {
   if (await edit("speed.set", { id: speedFor, num, den, keep_pitch: $<HTMLInputElement>("#speed-pitch").checked })) dlg("speed-dialog").close();
 }
 
+// ---- closing the window ----
+/** The X with something to lose: save, close without saving, or keep editing (also Esc and the backdrop). */
+function askClose({ unsaved, exporting }: CloseAsk): void {
+  const name = state.snap?.project.name ?? "";
+  $("#h-close").textContent = unsaved ? "Save your changes?" : "Stop the export?";
+  $("#close-text").textContent = [unsaved ? `"${name}" has changes that aren't in its project file yet.` : "", exporting ? "An export is still running and will stop." : ""].filter(Boolean).join(" ");
+  $("#close-save").hidden = !unsaved;
+  $("#close-discard").textContent = unsaved ? "Don't save" : "Stop and close";
+  const d = dlg("close-dialog");
+  if (d.open) return;
+  d.showModal();
+  (unsaved ? $("#close-save") : $("[data-close]:not(.dlg__close)", d)).focus();
+}
+
+function initClose(): void {
+  const d = dlg("close-dialog");
+  let answered = false;
+  const answer = async (a: "save" | "discard") => {
+    answered = true;
+    d.close();
+    try {
+      await api.closeAnswer(a);
+    } catch (e) {
+      showError(e); // saving failed: the window stays open with everything in it
+    }
+  };
+  $("#close-save").addEventListener("click", () => void answer("save"));
+  $("#close-discard").addEventListener("click", () => void answer("discard"));
+  d.addEventListener("close", () => {
+    if (!answered) void api.closeAnswer("cancel").catch(showError);
+    answered = false;
+  });
+  void api.listen("close-requested", askClose);
+}
+
 export function initDialogs(): void {
+  initClose();
   $("#speed-form").addEventListener("submit", (e) => {
     e.preventDefault();
     const v = Number($<HTMLInputElement>("#speed-custom").value);

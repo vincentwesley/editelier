@@ -47,7 +47,7 @@ function png(bmp, w, h) {
 }
 
 async function shot(name) {
-  await browser.executeAsync((done) => requestAnimationFrame(() => requestAnimationFrame(done)));
+  await browser.execute(() => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(() => done()))));
   await browser.pause(700); // the native preview renders the new grade
   const bmp = join(tmpdir(), `editelier-shot-${name}.bmp`);
   rmSync(bmp, { force: true });

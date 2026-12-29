@@ -730,6 +730,7 @@ mod tests {
                 gain_db: -6.0206,
                 fade_in: sec,
                 fade_out: Tick::ZERO,
+                drag: None,
             },
         );
         ok(

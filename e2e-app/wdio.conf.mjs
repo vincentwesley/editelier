@@ -67,6 +67,8 @@ export const config = {
   mochaOpts: { ui: "bdd", timeout: 600_000 },
   reporters: ["spec"],
   waitforTimeout: 20_000,
+  // WebdriverIO 10 throws when $() matches more than one element; keep taking the first, as before.
+  strictSelectors: false,
   services: [["@wdio/tauri-service", { driverProvider: "external", appBinaryPath: app, autoDownloadEdgeDriver: true }]],
   capabilities: [{ browserName: "tauri", "tauri:options": { application: app } }],
   onPrepare() {

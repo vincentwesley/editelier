@@ -664,8 +664,9 @@ fn plan(id: &str) -> Option<(Vec<Act>, &'static str)> {
                     "editelier",
                     "speed_keeps_av_sync_over_60s_at_1_5x",
                 ]),
+                core(&["test", "-p", "editelier-media", "--test", "speed_timing"]),
             ],
-            "partial: audio only (count, pitch at 2x/0.5x both modes, A/V at 1.5x)",
+            "partial: audio (count, pitch at 2x/0.5x both modes, A/V at 1.5x, every onset at 1/4x to 4x)",
         ),
         "A-CUT-08" => (
             vec![
@@ -685,10 +686,17 @@ fn plan(id: &str) -> Option<(Vec<Act>, &'static str)> {
                     "multitrack",
                     "transitions_sit_on_cuts_use_handles_and_keep_length",
                 ]),
+                core(&[
+                    "test",
+                    "-p",
+                    "editelier-media",
+                    "--test",
+                    "multitrack_frames",
+                ]),
                 gpu("pip_golden_frame"),
                 gpu("transitions_match_cpu_reference"),
             ],
-            "partial: model ripple/anchor shifts + transition placement; PiP golden and transition frames vs CPU reference on synthetic frames; no framemd5 of a full multi-track export",
+            "every decoded frame of a multi-track timeline vs ffmpeg's own cut, byte for byte; PiP golden and transition frames vs CPU reference on synthetic frames",
         ),
         "A-QUAL-07" => (
             vec![core(&[

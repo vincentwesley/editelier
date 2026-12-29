@@ -113,6 +113,7 @@ fn main() {
             commands::project_new,
             commands::project_open,
             commands::project_save,
+            commands::close_answer,
             commands::recent_projects,
             commands::project_recover,
             commands::import_media,
@@ -254,10 +255,22 @@ fn main() {
         })
         .build(tauri::generate_context!())
         .expect("error while building tauri application")
-        .run(|app, ev| {
+        .run(move |app, ev| {
+            // The X with unsaved edits or a running export: ask first (measure runs have nobody
+            // to ask).
+            if let RunEvent::WindowEvent {
+                event: tauri::WindowEvent::CloseRequested { api, .. },
+                ..
+            } = &ev
+                && !measure
+                && let Some(ask) = app.state::<AppState>().core.close_asks()
+            {
+                api.prevent_close();
+                let _ = app.emit("close-requested", ask);
+            }
             if let RunEvent::Exit = ev {
                 let state = app.state::<AppState>();
-                state.core.close_journal();
+                state.core.quit();
                 state.core.engine.shutdown();
                 #[cfg(all(feature = "agent", debug_assertions))]
                 agent::stop();

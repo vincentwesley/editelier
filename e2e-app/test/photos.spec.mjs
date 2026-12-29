@@ -25,7 +25,7 @@ const fill = (sel, v) =>
     v,
   );
 const shot = async (name) => {
-  await browser.executeAsync((done) => requestAnimationFrame(() => requestAnimationFrame(done)));
+  await browser.execute(() => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(() => done()))));
   await browser.saveScreenshot(join(QA, `${name}.png`));
 };
 /** Width and height from a PNG's IHDR. */

@@ -40,8 +40,11 @@ struct Entry {
     drag: Option<u64>,
 }
 
+/// Undo steps kept; the oldest go first. Each step can hold its own copy of the track it changed
+/// (about 280 bytes a clip), so a day of edits on a long film would otherwise fill the memory.
+pub const MAX_UNDO: usize = 1000;
+
 /// The open project plus its history. Every edit goes through [`Session::execute`].
-// ponytail: unbounded history; cap it (drop oldest) if memory ever matters, snapshots share Arcs.
 pub struct Session {
     project: Arc<Project>,
     undo: Vec<Entry>,
@@ -75,6 +78,9 @@ impl Session {
                 .is_some_and(|e| e.drag == drag && e.label == cmd.name());
         let before = std::mem::replace(&mut self.project, Arc::new(next));
         if !coalesce {
+            if self.undo.len() >= MAX_UNDO {
+                self.undo.remove(0);
+            }
             self.undo.push(Entry {
                 label: cmd.name(),
                 state: before,
@@ -218,6 +224,27 @@ mod tests {
             assert_eq!(a.undo(), Some(l));
             assert_eq!(to_json(a.project()), to_json(b.project()));
         }
+    }
+
+    #[test]
+    fn a_very_long_history_drops_its_oldest_steps_and_still_recovers() {
+        let mut s = Session::new(base());
+        let mut text = String::new();
+        let n = MAX_UNDO + 40;
+        for i in 0..n {
+            let cmd = Command::Rename {
+                name: format!("v{i}"),
+            };
+            s.execute(&cmd).unwrap();
+            text += &Op::Do { cmd }.line();
+        }
+        assert_eq!(s.depth(), (MAX_UNDO, 0));
+        let (mut back, k) = Session::replay(base(), text.lines());
+        assert_eq!((k, back.depth()), (n, s.depth()));
+        while back.undo().is_some() {}
+        assert_eq!(back.project().info.name, "v39");
+        while back.redo().is_some() {}
+        assert_eq!(to_json(back.project()), to_json(s.project()));
     }
 
     #[test]

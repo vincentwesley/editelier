@@ -12,6 +12,7 @@ import { framingSection, initCropEditor, syncCropEditor } from "./photo";
 import { NO_FRAMING } from "./framing";
 import { mountPreview } from "./preview";
 import { applySnap, edit, setKeymap, state, subscribe, update } from "./state";
+import { nextDrag, onSettled, range, sliding } from "./slide";
 import { formatTimecode } from "./timecode";
 import { initMixer } from "./mixer";
 import { addTrack, initTimeline, isLocked, setDropMedia, setZoom, stackAt, zoomFit } from "./timeline";
@@ -47,6 +48,10 @@ async function importPaths(paths: string[]): Promise<MediaRef[]> {
     applySnap(snap);
     const added = snap.project.media.filter((m) => !before.has(m.id));
     announce(`Imported ${added.length} ${added.length === 1 ? "file" : "files"}`);
+    if (snap.failed.length) {
+      const [first, ...more] = snap.failed;
+      toast(`${first}${more.length ? ` ${more.length} more ${more.length === 1 ? "file" : "files"} couldn't be opened either.` : ""}`, { kind: "warn", ms: 0 });
+    }
     return added;
   } catch (e) {
     showError(e, () => void importPaths(paths));
@@ -91,6 +96,7 @@ export async function run(action: Action): Promise<void> {
     case "clearInOut":
       return update({ markIn: null, markOut: null });
     case "split":
+      if (lockedSelection(p)) return;
       return void edit("clip.split", { at: state.playhead, ...(state.selection ? { clip_id: state.selection } : {}) });
     case "rippleTrimStart":
     case "rippleTrimEnd": {
@@ -100,6 +106,7 @@ export async function run(action: Action): Promise<void> {
       return;
     }
     case "rippleDelete": {
+      if (lockedSelection(p)) return;
       const id = state.selection ?? mainAtPlayhead(p).clip?.id;
       if (!id) return void toast("Select a clip, or move the playhead over one, to delete it.");
       return void edit("clip.delete", { clip_id: id });
@@ -163,7 +170,7 @@ export async function run(action: Action): Promise<void> {
     case "nudgeRight": {
       const it = selectedItem(p);
       if (!it) return void toast("Select a clip on a video or audio track to move it. Main track clips stay packed: drag them to reorder.");
-      if (isLocked(it.track.id)) return void toast(`${it.track.name} is locked.`);
+      if (lockedSelection(p)) return;
       return void edit("item.move", { item_id: it.item.id, start: Math.max(0, it.item.start + (action === "nudgeLeft" ? -frame : frame)) });
     }
     case "linkItem": {
@@ -177,7 +184,7 @@ export async function run(action: Action): Promise<void> {
       if (state.playhead < tg.start || state.playhead >= tg.start + tg.duration) return void toast("Move the playhead over the selected clip first.");
       const t = mediaTime(tg.base, tg.speed, tg.start, state.playhead);
       const props: Prop[] = tg.sound ? ["volume"] : visualProps;
-      const drag = ++gesture; // one undo step for the whole set
+      const drag = nextDrag(); // one undo step for the whole set
       for (const prop of props) if (!(await edit("key.set", { target: tg.id, prop, t, v: paramAt(tg.anim, prop, t), drag }))) return;
       return;
     }
@@ -205,7 +212,13 @@ export async function run(action: Action): Promise<void> {
   }
 }
 
-let gesture = Date.now();
+/** Says so and answers true when the selection sits on a locked track. */
+function lockedSelection(p: Project): boolean {
+  const it = selectedItem(p);
+  if (!it || !isLocked(it.track.id)) return false;
+  toast(`${it.track.name} is locked. Its L button unlocks it.`);
+  return true;
+}
 
 function selectedItem(p: Project) {
   for (const track of p.timeline.tracks) for (const item of track.items) if (item.id === state.selection) return { track, item };
@@ -324,11 +337,8 @@ function animSection(p: Project, tg: Target, title: string, props: Prop[]): HTML
     const keyed = hasKeys(tg.anim, prop);
     const fmt = (v: number) => `${+v.toFixed(1)}${d.unit}`;
     const shown = paramAt(tg.anim, prop, t) * d.scale;
-    const set = (v: number) => {
-      if (!keyed) return void edit("param.set", { target: tg.id, prop, v });
-      if (!inside) return void toast("Move the playhead over the clip to change a keyframed value.");
-      void edit("key.set", { target: tg.id, prop, t: key?.t ?? t, v });
-    };
+    const set = (v: number, drag: number) => (keyed ? edit("key.set", { target: tg.id, prop, t: key?.t ?? t, v, drag }) : edit("param.set", { target: tg.id, prop, v, drag }));
+    const locked = keyed && !inside;
     return h(
       "div",
       { class: "field" },
@@ -350,16 +360,16 @@ function animSection(p: Project, tg: Target, title: string, props: Prop[]): HTML
           },
           h("span", { class: "kf__diamond", "aria-hidden": "true" }),
         ),
-        h("input", {
+        range({
           id,
-          type: "range",
-          class: "range",
           min: d.min,
           max: d.max,
           step: d.step,
           value: Math.min(d.max, Math.max(d.min, shown)),
-          oninput: (e: Event) => ($(`#${id}-out`).textContent = fmt(Number((e.target as HTMLInputElement).value))),
-          onchange: (e: Event) => set(Number((e.target as HTMLInputElement).value) / d.scale),
+          show: fmt,
+          commit: (v, drag) => set(v / d.scale, drag),
+          disabled: locked,
+          title: locked ? "Move the playhead over the clip to change a keyframed value" : null,
         }),
       ),
       key
@@ -429,17 +439,7 @@ function transitionSection(p: Project, i: number): HTMLElement | null {
       kids.push(
         field(
           "Length",
-          h("input", {
-            id: "in-tr-dur",
-            type: "range",
-            class: "range",
-            min: 1,
-            max: Math.max(max, n),
-            step: 1,
-            value: n,
-            oninput: (e: Event) => ($("#in-tr-dur-out").textContent = fmt(Number((e.target as HTMLInputElement).value))),
-            onchange: (e: Event) => void edit("transition.set", { clip_id: c.id, transition: { ...out, duration: Number((e.target as HTMLInputElement).value) * f } }),
-          }),
+          range({ id: "in-tr-dur", min: 1, max: Math.max(max, n), step: 1, value: n, show: fmt, commit: (v, drag) => edit("transition.set", { clip_id: c.id, transition: { ...out, duration: v * f }, drag }) }),
           h("output", { id: "in-tr-dur-out", for: "in-tr-dur", class: "mono" }, fmt(n)),
         ),
       );
@@ -449,6 +449,7 @@ function transitionSection(p: Project, i: number): HTMLElement | null {
 }
 
 function renderInspector(p: Project): void {
+  if (sliding()) return; // runs again when the slider is let go
   const box = $("#inspector");
   const focused = document.activeElement?.id;
   const sel = state.selection;
@@ -459,7 +460,7 @@ function renderInspector(p: Project): void {
   const item = tl.tracks.flatMap((t) => t.items).find((i) => i.id === sel);
   const itemTarget = (i: Item): Target => ({ id: i.id, anim: i.anim, base: i.key_base, speed: i.speed, start: i.start, duration: i.duration });
   const media = (id: string) => p.media.find((m) => m.id === id);
-  const del = (id: string) => h("button", { type: "button", class: "tbtn", onclick: () => void edit("clip.delete", { clip_id: id }) }, "Delete");
+  const del = (id: string) => h("button", { type: "button", class: "tbtn", onclick: () => void (lockedSelection(p) || edit("clip.delete", { clip_id: id })) }, "Delete");
   let kids: (HTMLElement | null)[];
 
   if (title) {
@@ -489,26 +490,16 @@ function renderInspector(p: Project): void {
     ];
   } else if (music) {
     const out = (id: string, v: string) => h("output", { id: id + "-out", for: id, class: "mono" }, v);
-    const range = (id: string, min: number, max: number, step: number, value: number, fmt: (v: number) => string, commit: (v: number) => void) =>
-      h("input", {
-        id,
-        type: "range",
-        class: "range",
-        min,
-        max,
-        step,
-        value,
-        oninput: (e: Event) => ($(`#${id}-out`).textContent = fmt(Number((e.target as HTMLInputElement).value))),
-        onchange: (e: Event) => commit(Number((e.target as HTMLInputElement).value)),
-      });
+    // Both fades go together: the core shortens the other one to fit, and a drag that passes it must not keep that.
+    const fade = (fade_in: number, fade_out: number, drag: number) => edit("music.update", { id: music.id, fade_in, fade_out, drag });
     const db = (v: number) => `${v > 0 ? "+" : ""}${v.toFixed(1)} dB`;
     const sec = (v: number) => `${v.toFixed(1)} s`;
     const maxFade = Math.min(10, clipLength(music) / S);
     kids = [
       h("h3", {}, media(music.media_id)?.name ?? "Music"),
-      field("Volume", range("in-gain", -30, 12, 0.5, music.gain_db, db, (v) => void edit("music.update", { id: music.id, gain_db: v })), out("in-gain", db(music.gain_db))),
-      field("Fade in", range("in-fin", 0, maxFade, 0.1, music.fade_in / S, sec, (v) => void edit("music.update", { id: music.id, fade_in: v * S })), out("in-fin", sec(music.fade_in / S))),
-      field("Fade out", range("in-fout", 0, maxFade, 0.1, music.fade_out / S, sec, (v) => void edit("music.update", { id: music.id, fade_out: v * S })), out("in-fout", sec(music.fade_out / S))),
+      field("Volume", range({ id: "in-gain", min: -30, max: 12, step: 0.5, value: music.gain_db, show: db, commit: (v, drag) => edit("music.update", { id: music.id, gain_db: v, drag }) }), out("in-gain", db(music.gain_db))),
+      field("Fade in", range({ id: "in-fin", min: 0, max: maxFade, step: 0.1, value: music.fade_in / S, show: sec, commit: (v, drag) => fade(v * S, music.fade_out, drag) }), out("in-fin", sec(music.fade_in / S))),
+      field("Fade out", range({ id: "in-fout", min: 0, max: maxFade, step: 0.1, value: music.fade_out / S, show: sec, commit: (v, drag) => fade(music.fade_in, v * S, drag) }), out("in-fout", sec(music.fade_out / S))),
       h("p", { class: "muted mono" }, `${tc(music.start)} for ${tc(clipLength(music))}`),
       del(music.id),
       ...(item ? [speedRow(item.speed), ...animSections(p, itemTarget(item), media(music.media_id), "audio")] : []),
@@ -524,7 +515,7 @@ function renderInspector(p: Project): void {
         "div",
         { class: "row" },
         h("button", { type: "button", class: "tbtn", "data-action": "linkItem", "aria-pressed": String(!!item.anchor) }, item.anchor ? "Unlink from main clip" : "Link to main clip"),
-        h("button", { type: "button", class: "tbtn", onclick: () => void edit("item.remove", { item_id: item.id }) }, "Delete"),
+        h("button", { type: "button", class: "tbtn", onclick: () => void (lockedSelection(p) || edit("item.remove", { item_id: item.id })) }, "Delete"),
       ),
       m?.kind === "image" ? null : speedRow(item.speed),
       m && m.kind !== "audio" && item.kind === "clip" ? framingSection({ id: item.id, media: m, framing: item.framing ?? structuredClone(NO_FRAMING) }) : null,
@@ -641,7 +632,12 @@ export function enterEditor(snap: Snapshot): void {
     zoomFit();
     document.dispatchEvent(new Event("editelier:layout"));
   });
-  $("#save-state").textContent = snap.project.path ? "Saved" : "Autosave on";
+  showSaved(snap);
+}
+
+/** What the top bar says about the project file. An autosave is only a safety net, so it never reads as "Saved". */
+function showSaved(s: Snapshot): void {
+  $("#save-state").textContent = !s.saved ? "Not saved yet" : s.project.path ? "Saved" : "Autosave on";
 }
 
 let lastProject: Project | null = null;
@@ -719,9 +715,11 @@ export function initEditor(): void {
     } else update({ playhead: ticks });
   });
   void api.listen("autosaved", ({ at }) => {
-    $("#save-state").textContent = `Saved ${new Date(at).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}`;
+    if (state.snap?.saved) return;
+    $("#save-state").textContent = `Not saved yet, autosaved ${new Date(at).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}`;
   });
 
+  onSettled(() => project() && renderInspector(project()!));
   subscribe((s) => {
     const p = s.snap?.project;
     if (!p) return;
@@ -748,7 +746,7 @@ export function initEditor(): void {
       $("#duration").textContent = tc(timelineEnd(p.timeline));
       $("#preview").dataset.aspect = p.canvas.aspect;
       $("#preview").setAttribute("aria-label", `Preview, ${p.canvas.width} by ${p.canvas.height}`);
-      if (lastProject && lastProject.id === p.id && s.snap!.undo_label) $("#save-state").textContent = "Saving…";
+      showSaved(s.snap!);
     }
     if (p !== lastProject || s.selectedMedia !== lastMedia) renderBin(p);
     // Keyframe toggles follow the playhead when it stops (not every frame while playing).

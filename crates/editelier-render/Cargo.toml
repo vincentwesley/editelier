@@ -26,6 +26,10 @@ windows = { version = "0.62.2", features = [
 ] }
 windows-core = "0.62.2"
 
+# The app is Windows-only; elsewhere the colour tests run on Vulkan (CI: Mesa's software driver).
+[target.'cfg(not(windows))'.dependencies]
+wgpu = { version = "30.0.2", default-features = false, features = ["vulkan"] }
+
 [dev-dependencies]
 # Same version wgpu uses (already in the tree): validates shaders.wgsl without a GPU.
 naga = { version = "30.0.2", features = ["wgsl-in"] }

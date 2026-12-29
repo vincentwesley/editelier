@@ -58,7 +58,7 @@ Owner-approved 2026-11-25. Each entry: decision, why, research link. Research fi
 - **Research:** R05 §C3, R01 §7.
 
 ## D8 E2E testing
-- **Decision:** WebdriverIO + `@wdio/tauri-service` (auto-downloads the matching msedgedriver) + `@axe-core/webdriverio`. The app exposes a debug-only command returning preview frame hashes, because WebDriver sees only the DOM, not the wgpu viewer. WebView2 can't run headless, so E2E runs at milestones only; fast a11y checks run on the Vite-served UI.
+- **Decision:** WebdriverIO + `@wdio/tauri-service` (auto-downloads the matching msedgedriver) + `axe-core` run in the page (its WebdriverIO wrapper stops at version 9). The app exposes a debug-only command returning preview frame hashes, because WebDriver sees only the DOM, not the wgpu viewer. WebView2 can't run headless, so E2E runs at milestones only; fast a11y checks run on the Vite-served UI.
 - **Research:** R05 §B5–B6.
 
 ## D9 Packaging and distribution
@@ -164,3 +164,9 @@ Photos are one-frame clips through the same grade pipeline (D20): import, Looks 
 - **UI:** one panel Basic → Advanced → Scopes; double-click reset; grade parts `wheels`/`curves`/`lut` for copy/paste.
 - **Waves:** see `docs/research/10-pro-colour.md` (C1 ‖ C2 ‖ C3, then R1 ‖ R2 ‖ R3, then U1 ‖ U2 ‖ U3).
 - **Scopes follow-up (C3, 2026-11-30):** `filmcraft-scopes` exists upstream (FilmCraft `2d1d1b6`, `crates/scopes`, MIT OR Apache-2.0) and is vendored as a trimmed dev-only CPU reference (`crates/vendor/filmcraft-scopes`, PROVENANCE). GPU side: `editelier_render::scopes` (`Scopes::new/update/draw`, compute on the display-linear canvas, nearest-sample decimation like the reference, 256 levels, vectorscope 255² so neutral is one cell, ±0.6 Cb/Cr). Skin line 123° from ITU-R BT.470-6 Table 2 item 2.9 (I = V axis + 33°), drawn at that angle on the Cb/Cr plane. Acceptance: A-QUAL-10, A-PERF-11 (compute only; draws untimed).
+
+## D29 Closing with unsaved edits (2026-12-30)
+- **Fault:** pressing the window's X deleted the recovery journal with the edits in it, and after an autosave (which only the app itself can read) the top bar said "Saved 3:12". Edits were lost without a word.
+- **Rule:** nothing the user made goes without a choice. X with unsaved edits, or during an export, asks: Save and close, Don't save, Keep editing. X pressed twice, or Windows shutting down, closes without an answer, and then the journal stays and the edits come back at the next start. Only "Don't save" throws edits away.
+- **Where:** `Core::close_asks`, `close_answer`, `quit` (src-tauri), the `close-requested` event, `#close-dialog` (ui). `Snapshot.saved` compares the open project with the one last saved or read, so undoing back to it counts as saved. The top bar says "Not saved yet, autosaved 3:12" until there is a file.
+- **Undo:** 1,000 steps are kept (`MAX_UNDO`), the oldest go first: each step can hold a copy of its track, and a day on a long film would fill the memory.

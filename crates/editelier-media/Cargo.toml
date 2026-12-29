@@ -13,6 +13,9 @@ serde_json = "1.0.154"
 rubato = "=5.1.0"
 # Stills (D27): platform-free decode of JPEG/PNG/WebP/TIFF, EXIF and ICC. Codecs only, no rayon.
 image = { version = "=0.25.10", default-features = false, features = ["jpeg", "png", "webp", "tiff"] }
+# `image`'s own JPEG decoder, asked directly for the inks of a CMYK photo (its RGB is a rough mix).
+zune-core = "=0.5.4"
+zune-jpeg = "=0.5.15"
 kamadak-exif = "=0.6.2"
 moxcms = "=0.8.1"
 # Already in the tree (wgpu/naga): f16 pixels for 16-bit and float stills.

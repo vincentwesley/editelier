@@ -3,6 +3,7 @@
 import * as api from "./api/commands";
 import type { Level, Project, Strip } from "./api/types";
 import { $, h } from "./dom";
+import { onSettled, range, sliding } from "./slide";
 import { edit, state, subscribe } from "./state";
 
 const FADER = { min: -60, max: 12 }; // dB shown on the fader; the core takes -96..+24
@@ -11,22 +12,12 @@ const db = (v: number) => `${v > 0 ? "+" : ""}${v.toFixed(1)} dB`;
 const panText = (v: number) => (Math.abs(v) < 0.005 ? "Centre" : `${v < 0 ? "L" : "R"} ${Math.round(Math.abs(v) * 100)}`);
 const key = (track: string | null) => track ?? "main";
 
-function slider(id: string, label: string, min: number, max: number, step: number, value: number, fmt: (v: number) => string, commit: (v: number) => void): HTMLElement {
+function slider(id: string, label: string, min: number, max: number, step: number, value: number, fmt: (v: number) => string, commit: (v: number, drag: number) => unknown): HTMLElement {
   return h(
     "div",
     { class: "field" },
     h("span", {}, h("label", { for: id }, label), h("output", { id: `${id}-out`, for: id, class: "mono" }, fmt(value))),
-    h("input", {
-      id,
-      type: "range",
-      class: "range",
-      min,
-      max,
-      step,
-      value: Math.min(max, Math.max(min, value)),
-      oninput: (e: Event) => ($(`#${id}-out`).textContent = fmt(Number((e.target as HTMLInputElement).value))),
-      onchange: (e: Event) => commit(Number((e.target as HTMLInputElement).value)),
-    }),
+    range({ id, min, max, step, value: Math.min(max, Math.max(min, value)), show: fmt, commit }),
   );
 }
 
@@ -34,20 +25,21 @@ const meter = (k: string, name: string) => h("meter", { id: `meter-${k}`, class:
 
 function strip(name: string, track: string | null, mix: Strip): HTMLElement {
   const k = key(track);
-  const set = (patch: Partial<Strip>) => void edit("mix.set", { track_id: track, mix: { ...mix, ...patch } });
-  const toggle = (label: string, text: string, on: boolean, patch: Partial<Strip>) => h("button", { type: "button", class: "tbtn", id: `mix-${k}-${text}`, "aria-label": `${label} ${name}`, "aria-pressed": String(on), onclick: () => set(patch) }, text);
+  const set = (patch: Partial<Strip>, drag?: number) => edit("mix.set", { track_id: track, mix: { ...mix, ...patch }, ...(drag ? { drag } : {}) });
+  const toggle = (label: string, text: string, on: boolean, patch: Partial<Strip>) => h("button", { type: "button", class: "tbtn", id: `mix-${k}-${text}`, "aria-label": `${label} ${name}`, "aria-pressed": String(on), onclick: () => void set(patch) }, text);
   return h(
     "section",
     { class: "mixer__strip", "aria-label": `${name} strip` },
     h("h4", { title: name }, name),
     meter(k, name),
-    slider(`mix-${k}-gain`, "Volume", FADER.min, FADER.max, 0.5, mix.gain_db, db, (v) => set({ gain_db: v })),
-    slider(`mix-${k}-pan`, "Pan", -1, 1, 0.05, mix.pan, panText, (v) => set({ pan: v })),
+    slider(`mix-${k}-gain`, "Volume", FADER.min, FADER.max, 0.5, mix.gain_db, db, (v, drag) => set({ gain_db: v }, drag)),
+    slider(`mix-${k}-pan`, "Pan", -1, 1, 0.05, mix.pan, panText, (v, drag) => set({ pan: v }, drag)),
     h("div", { class: "row" }, toggle("Mute", "M", mix.mute, { mute: !mix.mute }), toggle("Solo", "S", mix.solo, { solo: !mix.solo })),
   );
 }
 
 function render(p: Project): void {
+  if (sliding()) return; // runs again when the slider is let go
   const box = $("#mixer");
   const focused = box.contains(document.activeElement) ? document.activeElement!.id : "";
   const tl = p.timeline;
@@ -63,7 +55,7 @@ function render(p: Project): void {
         { class: "mixer__strip mixer__strip--master", "aria-label": "Master strip" },
         h("h4", {}, "Master"),
         meter("master", "Master"),
-        slider("mix-master-gain", "Volume", FADER.min, FADER.max, 0.5, tl.master_gain_db, db, (v) => void edit("mix.master", { gain_db: v })),
+        slider("mix-master-gain", "Volume", FADER.min, FADER.max, 0.5, tl.master_gain_db, db, (v, drag) => edit("mix.master", { gain_db: v, drag })),
       ),
     ),
   );
@@ -98,6 +90,7 @@ async function poll(): Promise<void> {
 export function initMixer(): void {
   let last: Project | null = null;
   let wasPlaying = false;
+  onSettled(() => state.snap && render(state.snap.project));
   subscribe((s) => {
     const p = s.snap?.project ?? null;
     if (p && p !== last) render(p);

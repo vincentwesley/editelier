@@ -32,7 +32,8 @@ let laneCache: { project: Project | null; list: Lane[] } = { project: null, list
 const images = new Map<string, HTMLImageElement>();
 
 const project = () => state.snap?.project ?? null;
-export const isLocked = (track: string | undefined) => !!track && state.locked.includes(track);
+/** Locked free tracks: their clips can be selected but not moved, trimmed, split, deleted or dropped on. */
+export const isLocked = (track: string | undefined) => !!track && !!project()?.timeline.tracks.find((t) => t.id === track)?.locked;
 const laneList = () => {
   const p = project();
   if (laneCache.project !== p) laneCache = { project: p, list: lanes(p?.timeline ?? null) };
@@ -491,10 +492,10 @@ function syncHeaders(p: Project | null): void {
         { class: cls, role: "group", "aria-label": `${tr.name} track` },
         h("span", { class: "tl__name", title: tr.name }, tr.name),
         ...mixButtons(tr.name, tr.id, tr.mix),
-        toggle(`Lock ${tr.name}`, "L", isLocked(tr.id), () => update({ locked: isLocked(tr.id) ? state.locked.filter((x) => x !== tr.id) : [...state.locked, tr.id] })),
+        toggle(`Lock ${tr.name}`, "L", !!tr.locked, () => void edit("track.set_lock", { track_id: tr.id, locked: !tr.locked })),
         btn(`Move ${tr.name} up`, "↑", topmost, () => moveTrack(tr, "up")),
         btn(`Move ${tr.name} down`, "↓", lowest, () => moveTrack(tr, "down")),
-        btn(`Remove ${tr.name}${tr.items.length ? ` and its ${tr.items.length} ${tr.items.length === 1 ? "clip" : "clips"}` : ""}`, "×", false, () => void edit("track.remove", { track_id: tr.id })),
+        btn(`Remove ${tr.name}${tr.items.length ? ` and its ${tr.items.length} ${tr.items.length === 1 ? "clip" : "clips"}` : ""}`, "×", !!tr.locked, () => void edit("track.remove", { track_id: tr.id })),
       );
     }),
   );
@@ -547,13 +548,8 @@ export function initTimeline(seek: (t: Ticks) => void): void {
   let lastProject: Project | null = null;
   let lastPx = 0;
   let lastHeight = height();
-  let lastLocked = state.locked;
   subscribe((s) => {
     const p = s.snap?.project ?? null;
-    if (s.locked !== lastLocked) {
-      lastLocked = s.locked;
-      syncHeaders(p);
-    }
     if (p !== lastProject || s.pxPerSec !== lastPx) {
       if (p !== lastProject) {
         syncList(p);

@@ -20,7 +20,7 @@ use windows::Win32::Graphics::Direct3D11::ID3D11Device;
 pub const MEDIA_EXTS: &[&str] = &[
     "mp4", "m4v", "mov", "mkv", "webm", "avi", "mts", "m2ts", "wmv", // video
     "mp3", "wav", "m4a", "aac", "flac", "ogg", "opus", "wma", // audio
-    "jpg", "jpeg", "png", "heic", "heif", "avif", "bmp", "tif", "tiff", "gif",
+    "jpg", "jpeg", "jfif", "png", "heic", "heif", "avif", "bmp", "tif", "tiff", "gif",
     "webp", // stills
 ];
 
@@ -418,13 +418,19 @@ pub fn load_audio(tools: &Tools, cache_dir: &Path, e: &MediaEntry) -> ApiResult<
             for _ in 0..(-start).max(0) {
                 frame(&mut w, 0.0, 0.0).map_err(io)?;
             }
+            let mut gains = Vec::new();
             win::stream_audio(tools, &e.path, a, &mut |ch, s| {
-                for f in s.chunks_exact(ch.max(1) as usize) {
+                let ch = ch.max(1);
+                if gains.len() != ch as usize {
+                    gains = editelier_media::stereo_gains(ch, a.channel_layout.as_deref());
+                }
+                for f in s.chunks_exact(ch as usize) {
                     if skip > 0 {
                         skip -= 1;
                         continue;
                     }
-                    frame(&mut w, f[0], *f.get(1).unwrap_or(&f[0]))?;
+                    let (l, r) = editelier_media::to_stereo(f, &gains);
+                    frame(&mut w, l, r)?;
                 }
                 Ok(())
             })?;
@@ -454,7 +460,15 @@ pub fn load_audio(tools: &Tools, cache_dir: &Path, e: &MediaEntry) -> ApiResult<
 }
 
 fn audio_file(cache_dir: &Path, e: &MediaEntry, stream: u32) -> ApiResult<PathBuf> {
-    Ok(cache_dir.join(format!("{}.a{stream}.pcm", cache::cache_key(&e.path)?)))
+    // Surround tracks have their own name: files cached before the centre channel was mixed in
+    // are not picked up again.
+    let surround = e
+        .probe
+        .audio
+        .iter()
+        .any(|a| a.index == stream && a.channels > 2);
+    let mix = if surround { ".mix" } else { "" };
+    Ok(cache_dir.join(format!("{}.a{stream}{mix}.pcm", cache::cache_key(&e.path)?)))
 }
 
 /// Renders (or reuses) the speed-changed copy of `e`'s decoded audio for `key` in the disk

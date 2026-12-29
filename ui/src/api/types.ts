@@ -256,6 +256,8 @@ export interface Track {
   kind: "video" | "audio";
   name: string;
   mix: Strip;
+  /** Saved with the project; the editor keeps hands off a locked track (absent in old snapshots). */
+  locked?: boolean;
   items: Item[];
 }
 
@@ -340,6 +342,8 @@ export interface Project {
 }
 
 export interface Snapshot {
+  /** The project file on disk has every edit (an autosave only guards against a crash). */
+  saved: boolean;
   project: Project;
   undo_label: string | null;
   redo_label: string | null;
@@ -369,6 +373,10 @@ export interface ApiError {
 }
 
 // Events the core emits.
+/** What an import gives back: the project, and a sentence per file that couldn't be opened. */
+export interface Imported extends Snapshot {
+  failed: string[];
+}
 export interface ImportProgress {
   done: number;
   total: number;
@@ -390,6 +398,13 @@ export interface ExportFailed {
   job: string;
   error: ApiError;
 }
+export interface CloseAsk {
+  /** Edits that aren't in the project file. */
+  unsaved: boolean;
+  /** A running export would stop. */
+  exporting: boolean;
+}
+
 export interface EventMap {
   "import-progress": ImportProgress;
   "proxy-progress": ProxyProgress;
@@ -398,6 +413,8 @@ export interface EventMap {
   "export-failed": ExportFailed;
   playhead: { ticks: Ticks; playing: boolean };
   autosaved: { at: string };
+  /** The window's X was pressed with something to lose; answer with `close_answer`. */
+  "close-requested": CloseAsk;
   /** Tauri's own event for files dropped from Explorer (physical-pixel position). */
   "tauri://drag-drop": { paths: string[]; position: { x: number; y: number } };
 }
@@ -418,7 +435,7 @@ export interface CommandMap {
   "title.add": { start: Ticks; duration: Ticks; text: string };
   "title.update": { id: string; start?: Ticks; text?: string; style?: Partial<TitleStyle> };
   "music.add": { media_id: string; start: Ticks };
-  "music.update": { id: string; start?: Ticks; gain_db?: number; fade_in?: Ticks; fade_out?: Ticks };
+  "music.update": { id: string; start?: Ticks; gain_db?: number; fade_in?: Ticks; fade_out?: Ticks; drag?: number };
   /** Set `parts` (default all) of `grade` on main-track clips. Same `drag` number = one undo step (strength drags). */
   "grade.set": { clip_ids: string[]; grade: Grade; parts?: GradeParts; drag?: number };
   "grade.set_project": { grade: Grade | null; drag?: number };
@@ -433,6 +450,7 @@ export interface CommandMap {
   "track.add": { kind: "video" | "audio"; index?: number; name?: string };
   "track.remove": { track_id: string };
   "track.move": { track_id: string; index: number };
+  "track.set_lock": { track_id: string; locked: boolean };
   /** Whole media on a free track at `start`; connected to the main clip under `start` unless `anchor` is false. */
   "item.add": { track_id: string; media_id: string; start: Ticks; anchor?: boolean };
   /** Move to `start` (connected items stay connected), optionally onto another track of the same kind. */

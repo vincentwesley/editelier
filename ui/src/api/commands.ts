@@ -7,6 +7,7 @@ import type {
   CarouselMode,
   CommandMap,
   Fix,
+  Imported,
   FramingSource,
   CommandName,
   Grade,
@@ -65,11 +66,13 @@ export const projectNew = ({ export_preset, ...a }: { name: string; aspect: Aspe
   backend.invoke<Snapshot>("project_new", { ...a, exportPreset: export_preset });
 export const projectOpen = (path: string) => backend.invoke<Snapshot>("project_open", { path });
 export const projectSave = (path?: string) => backend.invoke<Snapshot>("project_save", { path: path ?? null });
+/** Answers `close-requested`; `save` and `discard` close the window (saving failed: it stays and this rejects). */
+export const closeAnswer = (answer: "save" | "discard" | "cancel") => backend.invoke<null>("close_answer", { answer });
 export const recentProjects = () => backend.invoke<RecentProject[]>("recent_projects");
 /** Once at launch: the project recovered after a crash, or null. */
 export const projectRecover = () => backend.invoke<Recovered | null>("project_recover");
 
-export const importMedia = (paths: string[]) => backend.invoke<Snapshot>("import_media", { paths });
+export const importMedia = (paths: string[]) => backend.invoke<Imported>("import_media", { paths });
 
 // The native viewer (preview.ts): its physical-pixel rect, and a key press for measure mode.
 export const previewSetRect = (rect: { x: number; y: number; w: number; h: number; dpr: number }) =>

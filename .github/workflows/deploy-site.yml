@@ -1,0 +1,84 @@
+# Publish the landing page (site/) to Cloudflare Pages from the cloud, so nothing has to be cloned to a PC.
+# It runs by itself when a merge into main changes site/, and by hand from the Actions tab:
+# Deploy site > Run workflow > branch main > Run workflow.
+# It only builds site/ and uploads it to the existing "editelier" Pages project (production branch main).
+# The desktop app, its releases and tags are not touched.
+#
+# Repository secrets it needs (Settings > Secrets and variables > Actions), the same pair MossPDF uses:
+#   CLOUDFLARE_API_TOKEN   a Cloudflare API token limited to "Account > Cloudflare Pages > Edit"
+#   CLOUDFLARE_ACCOUNT_ID  the Cloudflare account that owns the "editelier" Pages project
+name: Deploy site
+
+on:
+  push:
+    branches: [main]
+    paths: ['site/**', '.github/workflows/deploy-site.yml']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: deploy-site
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    name: Build site/ and publish to editelier.pages.dev
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    environment:
+      name: site
+      url: https://editelier.pages.dev
+    env:
+      WRANGLER_SEND_METRICS: 'false'
+    defaults:
+      run:
+        working-directory: site
+    steps:
+      - name: Only from main
+        working-directory: .
+        env:
+          REF: ${{ github.ref }}
+        run: |
+          if [ "$REF" != refs/heads/main ]; then echo "::error::Run this workflow from the main branch (picked: $REF)."; exit 1; fi
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version-file: .nvmrc
+          cache: npm
+          cache-dependency-path: site/package-lock.json
+      - run: npm ci --ignore-scripts
+      - run: npm run check
+      - run: npm run build
+      - name: Check the Cloudflare secrets are set
+        id: secrets
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+        run: |
+          missing=""
+          [ -n "$CLOUDFLARE_API_TOKEN" ] || missing="$missing CLOUDFLARE_API_TOKEN"
+          [ -n "$CLOUDFLARE_ACCOUNT_ID" ] || missing="$missing CLOUDFLARE_ACCOUNT_ID"
+          if [ -z "$missing" ]; then echo "set=yes" >> "$GITHUB_OUTPUT"; exit 0; fi
+          if [ "$GITHUB_EVENT_NAME" = push ]; then echo "::notice::Not published: add these repository secrets, then run this workflow by hand:$missing"; exit 0; fi
+          echo "::error::Add these repository secrets first:$missing"; exit 1
+      - name: Upload to Cloudflare Pages (project editelier, branch main)
+        if: ${{ steps.secrets.outputs.set == 'yes' }}
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+        run: npx --yes wrangler@4.165.0 pages deploy dist --project-name editelier --branch main
+      - name: Wait until editelier.pages.dev serves this build
+        if: ${{ steps.secrets.outputs.set == 'yes' }}
+        # Compare one built page with the live copy; Pages can take a little while to switch over.
+        run: |
+          want=$(sha256sum dist/credits.html | cut -d' ' -f1)
+          for _ in $(seq 1 30); do
+            got=$(curl -fsSL --max-time 20 https://editelier.pages.dev/credits.html | sha256sum | cut -d' ' -f1 || true)
+            if [ "$got" = "$want" ]; then echo "Live site serves this build."; exit 0; fi
+            sleep 10
+          done
+          echo "::error::editelier.pages.dev still serves an older page after 5 minutes."; exit 1

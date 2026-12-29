@@ -2,7 +2,7 @@
 //! is untrusted: paths are canonicalised, must exist and have an allowed extension; the only files
 //! written are the chosen project/export paths and the app's own data and cache folders.
 
-use crate::api::{self, ApiError, ApiResult, ProxyState, Snapshot, invalid};
+use crate::api::{self, ApiError, ApiResult, Imported, ProxyState, Snapshot, invalid};
 use crate::engine::Engine;
 use crate::export;
 use crate::journal::{self, Journal};
@@ -18,7 +18,7 @@ use serde::Serialize;
 use serde_json::Value;
 use std::collections::HashMap;
 use std::path::{Component, Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use tauri::{AppHandle, Emitter, Manager, State};
 
@@ -27,11 +27,22 @@ pub struct Doc {
     pub session: Session,
     pub path: Option<PathBuf>,
     pub dirty: bool,
+    /// The project as last saved to (or read from) the user's file; for a new one, as it started.
+    /// `None`: never (recovered after a crash).
+    saved: Option<Arc<Project>>,
     /// Crash journal (D26); `None` if its folder couldn't be written (editing carries on).
     journal: Option<Journal>,
 }
 
 impl Doc {
+    /// There are edits the user's own file doesn't have.
+    fn unsaved(&self) -> bool {
+        let p = self.session.project();
+        self.saved
+            .as_ref()
+            .is_none_or(|s| !Arc::ptr_eq(s, p) && **s != **p)
+    }
+
     /// Journal `op`, just applied; `before` is the history depth before it.
     fn log(&mut self, op: Op, before: (usize, usize)) {
         if let Some(j) = &mut self.journal
@@ -83,6 +94,17 @@ pub struct Core {
     /// Bumped when the project is replaced: background work for the old one stops.
     generation: AtomicU64,
     counter: AtomicU64,
+    /// The window's X was pressed and the "save your changes?" question is up.
+    closing: AtomicBool,
+}
+
+/// Why closing has to ask first (`close-requested`).
+#[derive(Serialize, Clone, Copy, Debug, PartialEq, Eq)]
+pub struct CloseAsk {
+    /// Edits that aren't in the user's project file.
+    unsaved: bool,
+    /// An export that would stop half-way.
+    exporting: bool,
 }
 
 pub const PROJECT_EXT: &str = "editelier";
@@ -167,6 +189,7 @@ impl Core {
             thumbs: Mutex::new(None),
             generation: AtomicU64::new(0),
             counter: AtomicU64::new(1),
+            closing: AtomicBool::new(false),
         })
     }
 
@@ -180,7 +203,9 @@ impl Core {
     }
 
     fn snap(&self, d: &Doc) -> Snapshot {
-        api::snapshot(&d.session, d.path.as_deref(), d.id, &self.lib)
+        let mut s = api::snapshot(&d.session, d.path.as_deref(), d.id, &self.lib);
+        s.saved = !d.unsaved();
+        s
     }
 
     fn with_doc<T>(&self, f: impl FnOnce(&mut Doc) -> ApiResult<T>) -> ApiResult<T> {
@@ -219,6 +244,7 @@ impl Core {
         self.generation.fetch_add(1, Ordering::Relaxed);
         let mut d = Doc {
             id: self.counter.fetch_add(1, Ordering::Relaxed),
+            saved: (!dirty).then(|| session.project().clone()),
             session,
             path,
             dirty,
@@ -234,7 +260,57 @@ impl Core {
         s
     }
 
-    /// Clean close (app exit): the open project's journal goes, nothing to recover.
+    /// The window's X. `None`: close now. Otherwise the question to ask first; pressing X again
+    /// while it is up closes anyway (a stuck page can't hold the app open), and
+    /// [`quit`](Self::quit) then keeps the journal, so the edits come back at the next start.
+    pub fn close_asks(&self) -> Option<CloseAsk> {
+        let ask = CloseAsk {
+            unsaved: self.doc.lock().unwrap().as_ref().is_some_and(Doc::unsaved),
+            exporting: !self.jobs.lock().unwrap().is_empty(),
+        };
+        let again = self.closing.swap(true, Ordering::Relaxed);
+        ((ask.unsaved || ask.exporting) && !again).then_some(ask)
+    }
+
+    /// The answer: `save` (then close), `discard` (close without the edits) or `cancel` (stay).
+    /// `true` means the window may close now.
+    pub fn close_answer(&self, answer: &str) -> ApiResult<bool> {
+        let res = match answer {
+            "save" => self.save(None).map(|_| true),
+            "discard" => {
+                if let Some(d) = self.doc.lock().unwrap().as_mut() {
+                    d.saved = Some(d.session.project().clone());
+                }
+                Ok(true)
+            }
+            "cancel" => Ok(false),
+            _ => Err(invalid("The answer is save, discard or cancel.")),
+        };
+        if !matches!(res, Ok(true)) {
+            self.closing.store(false, Ordering::Relaxed);
+        }
+        res
+    }
+
+    /// App exit. Nothing unsaved: the journal goes. Edits nobody decided about (X pressed twice,
+    /// Windows shutting down): it stays, and the next start brings them back.
+    pub fn quit(&self) {
+        // A running export removes its half-made file before the process ends.
+        self.jobs.lock().unwrap().values().for_each(|c| c.cancel());
+        for _ in 0..60 {
+            if self.jobs.lock().unwrap().is_empty() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+        if self.doc.lock().unwrap().as_ref().is_some_and(Doc::unsaved) {
+            self.sync_journal();
+        } else {
+            self.close_journal();
+        }
+    }
+
+    /// Clean close: the open project's journal goes, nothing to recover.
     pub fn close_journal(&self) {
         if let Some(j) = self
             .doc
@@ -354,32 +430,42 @@ impl Core {
         self: &Arc<Self>,
         app: Option<&AppHandle>,
         paths: &[String],
-    ) -> ApiResult<Snapshot> {
+    ) -> ApiResult<Imported> {
         if paths.is_empty() || paths.len() > 500 {
             return Err(invalid("Pick between 1 and 500 files to import."));
         }
-        let checked: Vec<PathBuf> = paths
-            .iter()
-            .map(|p| library::check_media_path(p).map(plain))
-            .collect::<ApiResult<_>>()?;
         let tools = self.tools()?.clone();
         let mut loaded = Vec::new();
-        let mut failed = None;
-        for (i, path) in checked.iter().enumerate() {
-            match library::load(&tools, &self.dirs.cache, path) {
+        // One file that can't be opened (a text file in a dropped folder's worth of clips) never
+        // costs the others, and is named to the user.
+        let mut failed: Vec<ApiError> = Vec::new();
+        for (i, raw) in paths.iter().enumerate() {
+            let name = Path::new(raw)
+                .file_name()
+                .map_or_else(|| raw.clone(), |n| n.to_string_lossy().into_owned());
+            match library::check_media_path(raw)
+                .and_then(|p| library::load(&tools, &self.dirs.cache, &plain(p)))
+            {
                 Ok(e) => loaded.push(e),
-                Err(e) => failed = Some(e),
+                Err(mut e) => {
+                    if paths.len() > 1 && !e.message.contains(&name) {
+                        e.message = format!("{name}: {}", e.message);
+                    }
+                    failed.push(e);
+                }
             }
             if let Some(app) = app {
-                let name = path.file_name().map(|n| n.to_string_lossy().into_owned());
                 let _ = app.emit(
                     "import-progress",
-                    serde_json::json!({"done": i + 1, "total": checked.len(), "name": name}),
+                    serde_json::json!({"done": i + 1, "total": paths.len(), "name": name}),
                 );
             }
         }
         if loaded.is_empty() {
-            return Err(failed.unwrap_or_else(|| invalid("Nothing to import.")));
+            return Err(failed
+                .into_iter()
+                .next_back()
+                .unwrap_or_else(|| invalid("Nothing to import.")));
         }
         let (snap, ids) = self.with_doc(|d| {
             let mut ids = Vec::new();
@@ -405,7 +491,10 @@ impl Core {
             Ok((self.snap(d), ids))
         })?;
         self.background(app.cloned(), ids);
-        Ok(snap)
+        Ok(Imported {
+            snapshot: snap,
+            failed: failed.into_iter().map(|e| e.message).collect(),
+        })
     }
 
     /// Audio decode (+ waveform) and proxies for `ids`, one at a time, on a worker thread.
@@ -579,6 +668,7 @@ impl Core {
             )?;
             d.path = Some(path.clone());
             d.dirty = false;
+            d.saved = Some(d.session.project().clone());
             // Saved: the journal restarts clean (and moves to the new path's folder).
             d.restart_journal(&self.dirs.data, false);
             Ok((self.snap(d), path))
@@ -1291,6 +1381,20 @@ pub async fn project_save(
     blocking(move || c.save(path.as_deref())).await
 }
 
+/// The answer to `close-requested`; closes the window unless it is `cancel` or saving failed.
+#[tauri::command]
+pub async fn close_answer(
+    state: State<'_, crate::AppState>,
+    app: AppHandle,
+    answer: String,
+) -> Res<()> {
+    let c = core(&state);
+    if blocking(move || c.close_answer(&answer)).await? {
+        app.exit(0);
+    }
+    Ok(())
+}
+
 #[tauri::command]
 pub async fn recent_projects(state: State<'_, crate::AppState>) -> Res<Vec<Recent>> {
     Ok(core(&state).recent())
@@ -1322,7 +1426,7 @@ pub async fn import_media(
     state: State<'_, crate::AppState>,
     app: AppHandle,
     paths: Vec<String>,
-) -> Res<Snapshot> {
+) -> Res<Imported> {
     let c = core(&state);
     blocking(move || c.import(Some(&app), &paths)).await
 }
@@ -1766,6 +1870,44 @@ mod tests {
         );
     }
 
+    /// Files that can't be opened don't cost the others, and each one is named.
+    #[test]
+    fn a_mixed_import_keeps_what_opens_and_names_the_rest() {
+        use editelier_media::still::{self, Encode};
+        let tmp = std::env::temp_dir().join("editelier-mixed-import");
+        let _ = std::fs::remove_dir_all(&tmp);
+        std::fs::create_dir_all(&tmp).unwrap();
+        let c = Core::new(
+            Dirs {
+                cache: tmp.join("cache"),
+                data: tmp.join("data"),
+                videos: None,
+                documents: None,
+            },
+            None,
+        );
+        if c.tools.is_none() {
+            return eprintln!("SKIP: no FFmpeg helper");
+        }
+        c.project_new("Mixed", "16:9", "master", "editelier")
+            .unwrap();
+        let photo = tmp.join("photo.png");
+        std::fs::write(
+            &photo,
+            still::encode(&[90; 30 * 20 * 4], (30, 20), Encode::Png).unwrap(),
+        )
+        .unwrap();
+        let (text, cut) = (tmp.join("notes.txt"), tmp.join("cut.png"));
+        std::fs::write(&text, "hello").unwrap();
+        std::fs::write(&cut, [0x89, b'P', b'N', b'G']).unwrap();
+        let mixed = [&text, &photo, &cut].map(|p| p.display().to_string());
+        let r = c.import(None, &mixed).unwrap();
+        assert_eq!(c.engine.project().media.len(), 1);
+        assert_eq!(r.failed.len(), 2, "{:?}", r.failed);
+        assert!(r.failed[0].contains("notes.txt"), "{:?}", r.failed);
+        assert!(r.failed[1].contains("cut.png"), "{:?}", r.failed);
+    }
+
     /// A-IMPORT-04 export: a framed still exports at its crop resolution, the timeline frame at
     /// the canvas size; both are upright sRGB-tagged files; bad paths and qualities are refused.
     #[test]
@@ -1988,6 +2130,97 @@ mod tests {
         assert_eq!(s["project"]["name"], "Holiday");
         assert!(c.recent().iter().any(|r| r.path.ends_with("t.editelier")));
         assert!(iso_now().ends_with('Z') && iso_now().len() == 20);
+    }
+
+    /// The window's X: edits the project file doesn't have are never dropped without a word.
+    #[test]
+    fn closing_asks_about_unsaved_edits_and_loses_none() {
+        let tmp = std::env::temp_dir().join("editelier-close-test");
+        let _ = std::fs::remove_dir_all(&tmp);
+        let dirs = || Dirs {
+            cache: tmp.join("cache"),
+            data: tmp.join("data"),
+            videos: None,
+            documents: Some(tmp.join("docs")),
+        };
+        let rename = |c: &Core, n: &str| {
+            c.run_command("project.rename", &serde_json::json!({ "name": n }))
+                .unwrap()
+        };
+        let journals = || {
+            ["autosave", "journal"]
+                .iter()
+                .filter_map(|k| std::fs::read_dir(tmp.join("data").join(k)).ok())
+                .flatten()
+                .count()
+        };
+        let ask = CloseAsk {
+            unsaved: true,
+            exporting: false,
+        };
+
+        // No project, or an untouched new one: closes at once and leaves nothing behind.
+        let c = Core::new(dirs(), None);
+        assert_eq!(c.close_asks(), None);
+        let c = Core::new(dirs(), None);
+        assert!(
+            c.project_new("Trip", "16:9", "master", "editelier")
+                .unwrap()
+                .saved
+        );
+        assert_eq!(c.close_asks(), None);
+        c.quit();
+        assert_eq!(journals(), 0);
+
+        // An edit: asks, also after the autosave (which only the app itself can read back).
+        let c = Core::new(dirs(), None);
+        c.project_new("Trip", "16:9", "master", "editelier")
+            .unwrap();
+        assert!(!rename(&c, "One").saved);
+        assert!(c.autosave().is_some());
+        assert_eq!(c.close_asks(), Some(ask));
+        assert!(!c.close_answer("cancel").unwrap());
+        // Undone back to where it started: nothing to save.
+        assert!(c.run_command("history.undo", &Value::Null).unwrap().saved);
+        assert!(!c.run_command("history.redo", &Value::Null).unwrap().saved);
+        assert!(c.close_answer("maybe").is_err());
+        assert_eq!(c.close_asks(), Some(ask));
+        assert!(c.close_answer("save").unwrap());
+        c.quit();
+        assert_eq!(journals(), 0);
+        let file = tmp.join("docs").join("Editelier").join("One.editelier");
+        let saved = || editelier_core::from_json(&std::fs::read_to_string(&file).unwrap()).unwrap();
+        assert_eq!(saved().info.name, "One");
+
+        // Don't save: the edit goes, the file stays as it was.
+        let c = Core::new(dirs(), None);
+        c.install(Session::new(saved()), Some(file.clone()), false);
+        rename(&c, "Two");
+        assert_eq!(c.close_asks(), Some(ask));
+        assert!(c.close_answer("discard").unwrap());
+        c.quit();
+        assert_eq!((saved().info.name.as_str(), journals()), ("One", 0));
+
+        // Saving fails: the window stays, and the question can come up again.
+        let c = Core::new(dirs(), None);
+        c.install(Session::new(saved()), Some(file.join("x.editelier")), false);
+        rename(&c, "Three");
+        assert_eq!(c.close_asks(), Some(ask));
+        assert!(c.close_answer("save").is_err());
+        assert_eq!(c.close_asks(), Some(ask));
+        // X again while it asks: closes, but the journal stays for the next start.
+        assert_eq!(c.close_asks(), None);
+        c.quit();
+        assert_eq!(journals(), 1);
+        let dir = std::fs::read_dir(tmp.join("data").join("journal"))
+            .unwrap()
+            .next()
+            .unwrap()
+            .unwrap()
+            .path();
+        let back = journal::recover(&dir).unwrap();
+        assert_eq!(back.session.project().info.name, "Three");
+        let _ = std::fs::remove_dir_all(&tmp);
     }
 
     #[test]
